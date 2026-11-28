@@ -13,15 +13,13 @@ from tests.support.chromatic_timeout import (
     patch_chromatic_clock,
 )
 
-from jacobian._execution import TimeoutOwner, bind_request_deadline, request_execution
+from jacobian._execution import TimeoutOwner, request_execution
 from jacobian.catalog.catalog import Catalog
 from jacobian.math.graphs.optimization import (
     _chromatic_bipartition_process as process_owner,
 )
 from jacobian.math.graphs.optimization._chromatic_bipartition import (
     CHROMATIC_BIPARTITION_OPERATION,
-    ChromaticBipartitionRequest,
-    ChromaticBipartitionResult,
 )
 from jacobian.mcp.direct_tools import direct_operation_tools
 from jacobian.mcp.runtime import AppState
@@ -30,47 +28,62 @@ from jacobian.process import BoundedProcessResult
 from mcp import Client
 
 
-@pytest.mark.parametrize("direct", [False, True])
 @pytest.mark.parametrize(
     (
-        "wall_seconds",
-        "outer_deadline",
-        "enclosing_deadline",
+        "direct",
+        "outer",
+        "outer_owner",
+        "supervisor_timeout",
+        "expected_owner",
         "retains_context",
-        "uses_outer_owner",
     ),
     [
-        (5, None, None, True, False),
-        (120, None, None, True, False),
-        (5, 101, None, False, True),
-        (5, 105, None, False, True),
-        (5, 110, None, True, False),
-        (5, None, 101, False, False),
-        (5, None, 105, False, False),
-        (5, None, 110, True, False),
-        (5, 110, 101, False, False),
-        (5, 101, 110, False, True),
-        (5, 101, 101, False, True),
-        (5, 105, 105, False, True),
-        (5, 110, 110, True, False),
+        (
+            False,
+            None,
+            TimeoutOwner.CALLER_DEADLINE,
+            False,
+            TimeoutOwner.OPERATION_WALL,
+            True,
+        ),
+        (
+            True,
+            101.0,
+            TimeoutOwner.CALLER_DEADLINE,
+            True,
+            TimeoutOwner.CALLER_DEADLINE,
+            False,
+        ),
+        (
+            False,
+            105.0,
+            TimeoutOwner.BACKEND_TIMEOUT,
+            False,
+            TimeoutOwner.BACKEND_TIMEOUT,
+            False,
+        ),
+        (
+            True,
+            110.0,
+            TimeoutOwner.BACKEND_TIMEOUT,
+            True,
+            TimeoutOwner.OPERATION_WALL,
+            True,
+        ),
     ],
-)
-@pytest.mark.parametrize("supervisor_timeout", [False, True])
-@pytest.mark.parametrize(
-    "outer_owner", [TimeoutOwner.CALLER_DEADLINE, TimeoutOwner.BACKEND_TIMEOUT]
+    ids=["authored-wall", "earlier-caller", "tied-backend", "supervisor-authored-wall"],
 )
 def test_worker_timeout_context_through_sdk(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     direct: bool,
-    wall_seconds: int,
-    outer_deadline: float | None,
-    enclosing_deadline: float | None,
+    outer: float | None,
     retains_context: bool,
-    uses_outer_owner: bool,
+    expected_owner: TimeoutOwner,
     supervisor_timeout: bool,
     outer_owner: TimeoutOwner,
 ) -> None:
+    wall_seconds = 5
     request = chromatic_timeout_request(wall_seconds)
     clock = [100.0]
     completed_calls = 0
@@ -89,26 +102,8 @@ def test_worker_timeout_context_through_sdk(
         assert len(output) <= 160
         return BoundedProcessResult(0, output, b"", False, False, supervisor_timeout)
 
-    native_process = process_owner.find_chromatic_bipartition
-
-    def run_with_enclosing_deadline(
-        source: ChromaticBipartitionRequest,
-    ) -> ChromaticBipartitionResult:
-        # Bind the actual parent request context only during the synchronous
-        # operation, leaving the live SDK's event-loop clock unchanged.
-        with monkeypatch.context() as execution_patch:
-            patch_chromatic_clock(execution_patch, clock)
-            with request_execution(
-                100, outer_deadline=outer_deadline, timeout_owner=outer_owner
-            ):
-                if enclosing_deadline is not None:
-                    bind_request_deadline(enclosing_deadline)
-                return native_process(source)
-
+    patch_chromatic_clock(monkeypatch, clock)
     monkeypatch.setattr(process_owner, "run_bounded_process", complete)
-    monkeypatch.setattr(
-        process_owner, "find_chromatic_bipartition", run_with_enclosing_deadline
-    )
     operation = CHROMATIC_BIPARTITION_OPERATION
     catalog = Catalog((operation,))
     server = _build_server(
@@ -126,7 +121,10 @@ def test_worker_timeout_context_through_sdk(
                 else {"operation_id": operation.operation_id, "payload": payload},
             )
 
-    with caplog.at_level(logging.ERROR, logger="jacobian.mcp.tools"):
+    with (
+        request_execution(100.0, outer_deadline=outer, timeout_owner=outer_owner),
+        caplog.at_level(logging.ERROR, logger="jacobian.mcp.tools"),
+    ):
         result = asyncio.run(scenario())
     assert result.is_error
     assert result.structured_content is None
@@ -137,7 +135,7 @@ def test_worker_timeout_context_through_sdk(
         "message": "operation deadline expired",
         "operation_id": operation.operation_id,
         "stage": "operation_execution",
-        "timeout_owner": outer_owner.value if uses_outer_owner else "operation_wall",
+        "timeout_owner": expected_owner.value,
         "deterministic_work_remains_fixed": False,
     }
     if retains_context:

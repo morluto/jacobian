@@ -28,9 +28,9 @@ from jacobian.mcp.direct_tools import (
     _operation_tool_name,
     direct_operation_tools,
 )
+from jacobian.mcp.invocation import _invalid_request_error
 from jacobian.mcp.runtime import AppState
 from jacobian.mcp.server import _build_server
-from jacobian.mcp.tools import _invalid_request_error
 
 _FIXED_TOOLS = {"math.find", "math.run"}
 

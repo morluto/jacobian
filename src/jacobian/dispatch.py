@@ -88,7 +88,7 @@ def invoke_operation(
         operation_id,
         payload,
         catalog,
-        projector=_operation_result_projector,
+        projector=project_operation_result,
     )
 
 
@@ -154,11 +154,12 @@ def execute_operation[ProjectedT](
         return projected
 
 
-def _operation_result_projector(
+def project_operation_result(
     operation_id: OperationId,
     result: StrictModel,
     started: float,
 ) -> OperationResult:
+    """Encode the shared native and math.run result envelope."""
     output = result.model_dump(mode="json", by_alias=True)
     return OperationResult(
         operation_id=operation_id,

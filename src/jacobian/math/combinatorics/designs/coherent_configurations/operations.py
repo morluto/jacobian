@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from pydantic import ValidationError
 
 from jacobian.catalog.models import OperationDomainValidationError
 
@@ -22,66 +22,6 @@ from .values import (
 )
 
 
-@dataclass(frozen=True)
-class FiberData:
-    relation_id: str
-    points: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class TransposeData:
-    relation_id: str
-    transpose_relation_id: str
-
-
-@dataclass(frozen=True)
-class IntersectionData:
-    left_relation_id: str
-    right_relation_id: str
-    target_relation_id: str
-    value: int
-
-
-@dataclass(frozen=True)
-class DiagonalRelationMixedData:
-    relation_id: str
-    first_pair: tuple[str, str]
-    second_pair: tuple[str, str]
-
-
-@dataclass(frozen=True)
-class TransposeRelationMismatchData:
-    relation_id: str
-    transpose_relation_id: str
-    first_pair: tuple[str, str]
-
-
-@dataclass(frozen=True)
-class NonconstantIntersectionNumberData:
-    left_relation_id: str
-    right_relation_id: str
-    target_relation_id: str
-    first_pair: tuple[str, str]
-    second_pair: tuple[str, str]
-    first_count: int
-    second_count: int
-
-
-type ObstructionData = (
-    DiagonalRelationMixedData
-    | TransposeRelationMismatchData
-    | NonconstantIntersectionNumberData
-)
-
-
-@dataclass(frozen=True)
-class AnalysisData:
-    fibres: tuple[FiberData, ...] = ()
-    transpose_map: tuple[TransposeData, ...] = ()
-    intersection_numbers: tuple[IntersectionData, ...] = ()
-    obstruction: ObstructionData | None = None
-
-
 def _relation_cells(
     source: CoherentConfigurationInput,
 ) -> dict[str, tuple[tuple[int, int], ...]]:
@@ -97,8 +37,8 @@ def _relation_cells(
 def _fiber_data(
     source: CoherentConfigurationInput,
     cells: dict[str, tuple[tuple[int, int], ...]],
-) -> tuple[tuple[FiberData, ...], ObstructionData | None]:
-    fibres: list[FiberData] = []
+) -> tuple[Fiber, ...] | DiagonalRelationMixedObstruction:
+    fibres: list[Fiber] = []
     for relation_id in source.relation_ids:
         relation_cells = cells[relation_id]
         diagonal = tuple(left for left, right in relation_cells if left == right)
@@ -108,7 +48,7 @@ def _fiber_data(
             ((left, right) for left, right in relation_cells if left != right), None
         )
         if off_diagonal is not None:
-            return (), DiagonalRelationMixedData(
+            return DiagonalRelationMixedObstruction(
                 relation_id=relation_id,
                 first_pair=(source.points[diagonal[0]], source.points[diagonal[0]]),
                 second_pair=(
@@ -117,19 +57,19 @@ def _fiber_data(
                 ),
             )
         fibres.append(
-            FiberData(
+            Fiber(
                 relation_id=relation_id,
                 points=tuple(source.points[index] for index in diagonal),
             )
         )
-    return tuple(fibres), None
+    return tuple(fibres)
 
 
 def _transpose_data(
     source: CoherentConfigurationInput,
     cells: dict[str, tuple[tuple[int, int], ...]],
-) -> tuple[tuple[TransposeData, ...], ObstructionData | None]:
-    transpose_map: list[TransposeData] = []
+) -> tuple[TransposeRelation, ...] | TransposeRelationMismatchObstruction:
+    transpose_map: list[TransposeRelation] = []
     for relation_id in source.relation_ids:
         relation_cells = cells[relation_id]
         first_left, first_right = relation_cells[0]
@@ -138,28 +78,28 @@ def _transpose_data(
         partner_cells = set(cells[partner])
         if source_transpose != partner_cells:
             witness = min(source_transpose.symmetric_difference(partner_cells))
-            return (), TransposeRelationMismatchData(
+            return TransposeRelationMismatchObstruction(
                 relation_id=relation_id,
                 transpose_relation_id=partner,
                 first_pair=(source.points[witness[0]], source.points[witness[1]]),
             )
         transpose_map.append(
-            TransposeData(
+            TransposeRelation(
                 relation_id=relation_id,
                 transpose_relation_id=partner,
             )
         )
-    return tuple(transpose_map), None
+    return tuple(transpose_map)
 
 
 def _intersection_data(
     source: CoherentConfigurationInput,
     cells: dict[str, tuple[tuple[int, int], ...]],
-) -> tuple[tuple[IntersectionData, ...], ObstructionData | None]:
+) -> tuple[IntersectionNumber, ...] | NonconstantIntersectionNumberObstruction:
     matrix = source.relation_matrix
     points = source.points
     point_count = len(points)
-    entries: list[IntersectionData] = []
+    entries: list[IntersectionNumber] = []
     for left_relation_id in source.relation_ids:
         for right_relation_id in source.relation_ids:
             for target_relation_id in source.relation_ids:
@@ -177,7 +117,7 @@ def _intersection_data(
                         for middle in range(point_count)
                     )
                     if count != first_count:
-                        return (), NonconstantIntersectionNumberData(
+                        return NonconstantIntersectionNumberObstruction(
                             left_relation_id=left_relation_id,
                             right_relation_id=right_relation_id,
                             target_relation_id=target_relation_id,
@@ -187,128 +127,85 @@ def _intersection_data(
                             second_count=count,
                         )
                 entries.append(
-                    IntersectionData(
+                    IntersectionNumber(
                         left_relation_id=left_relation_id,
                         right_relation_id=right_relation_id,
                         target_relation_id=target_relation_id,
                         value=first_count,
                     )
                 )
-    return tuple(entries), None
+    return tuple(entries)
 
 
-def _analyze(source: CoherentConfigurationInput) -> AnalysisData:
-    """Return complete exact derived data or the first failed coherence axiom."""
-
-    require_analysis_admission(source)
-    cells = _relation_cells(source)
-    fibres, obstruction = _fiber_data(source, cells)
-    if obstruction is not None:
-        return AnalysisData(obstruction=obstruction)
-    transpose_map, obstruction = _transpose_data(source, cells)
-    if obstruction is not None:
-        return AnalysisData(obstruction=obstruction)
-    intersection_numbers, obstruction = _intersection_data(source, cells)
-    if obstruction is not None:
-        return AnalysisData(obstruction=obstruction)
-    return AnalysisData(
-        fibres=fibres,
-        transpose_map=transpose_map,
-        intersection_numbers=intersection_numbers,
-    )
-
-
-def _obstruction_model(obstruction: ObstructionData) -> CoherenceObstruction:
-    if isinstance(obstruction, DiagonalRelationMixedData):
-        return DiagonalRelationMixedObstruction(
-            relation_id=obstruction.relation_id,
-            first_pair=obstruction.first_pair,
-            second_pair=obstruction.second_pair,
-        )
-    if isinstance(obstruction, TransposeRelationMismatchData):
-        return TransposeRelationMismatchObstruction(
-            relation_id=obstruction.relation_id,
-            transpose_relation_id=obstruction.transpose_relation_id,
-            first_pair=obstruction.first_pair,
-        )
-    if isinstance(obstruction, NonconstantIntersectionNumberData):
-        return NonconstantIntersectionNumberObstruction(
-            left_relation_id=obstruction.left_relation_id,
-            right_relation_id=obstruction.right_relation_id,
-            target_relation_id=obstruction.target_relation_id,
-            first_pair=obstruction.first_pair,
-            second_pair=obstruction.second_pair,
-            first_count=obstruction.first_count,
-            second_count=obstruction.second_count,
-        )
-    raise RuntimeError("coherence analysis returned an unknown obstruction")
-
-
-def _computed_analysis_result(
-    source: CoherentConfigurationInput, data: AnalysisData
+def _noncoherent(
+    source: CoherentConfigurationInput, obstruction: CoherenceObstruction
 ) -> CoherentConfigurationAnalyzeResult:
-    """Build a fresh result from one native analysis pass."""
-
-    if data.obstruction is not None:
-        return CoherentConfigurationAnalyzeResult._from_kernel(
-            configuration=source,
-            status="NOT_COHERENT",
-            coherent_configuration=None,
-            fibers=(),
-            transpose_map=(),
-            intersection_numbers=(),
-            obstruction=_obstruction_model(data.obstruction),
-        )
-    return CoherentConfigurationAnalyzeResult._from_kernel(
+    return CoherentConfigurationAnalyzeResult.model_construct(
         configuration=source,
-        status="COHERENT_CONFIGURATION",
-        coherent_configuration=source,
-        fibers=tuple(
-            Fiber(relation_id=fibre.relation_id, points=fibre.points)
-            for fibre in data.fibres
-        ),
-        transpose_map=tuple(
-            TransposeRelation(
-                relation_id=entry.relation_id,
-                transpose_relation_id=entry.transpose_relation_id,
-            )
-            for entry in data.transpose_map
-        ),
-        intersection_numbers=tuple(
-            IntersectionNumber(
-                left_relation_id=entry.left_relation_id,
-                right_relation_id=entry.right_relation_id,
-                target_relation_id=entry.target_relation_id,
-                value=entry.value,
-            )
-            for entry in data.intersection_numbers
-        ),
-        obstruction=None,
+        status="NOT_COHERENT",
+        fibers=(),
+        transpose_map=(),
+        intersection_numbers=(),
+        obstruction=obstruction,
     )
 
 
 def analyze_configuration(
     configuration: CoherentConfigurationInput,
 ) -> CoherentConfigurationAnalyzeResult:
-    """Analyze one complete relation partition with one native kernel pass."""
-
+    """Return complete intersection data or the first failed coherence axiom."""
     try:
-        data = _analyze(configuration)
+        configuration = CoherentConfigurationInput.model_validate(
+            dict(configuration), strict=True
+        )
+    except (ValidationError, TypeError, ValueError) as exc:
+        raise OperationDomainValidationError(
+            location=("configuration",),
+            code="coherent_configuration.invalid_partition",
+            message="configuration must be a bounded complete relation partition",
+        ) from exc
+    try:
+        require_analysis_admission(configuration)
     except CoherentConfigurationAdmissionError as exc:
         raise OperationDomainValidationError(
             location=("configuration",),
             code="coherent_configuration.analysis_not_admitted",
             message=str(exc),
         ) from exc
-    return _computed_analysis_result(configuration, data)
+    cells = _relation_cells(configuration)
+    fibers = _fiber_data(configuration, cells)
+    if isinstance(fibers, DiagonalRelationMixedObstruction):
+        return _noncoherent(configuration, fibers)
+    transpose = _transpose_data(configuration, cells)
+    if isinstance(transpose, TransposeRelationMismatchObstruction):
+        return _noncoherent(configuration, transpose)
+    numbers = _intersection_data(configuration, cells)
+    if isinstance(numbers, NonconstantIntersectionNumberObstruction):
+        return _noncoherent(configuration, numbers)
+    return CoherentConfigurationAnalyzeResult.model_construct(
+        configuration=configuration,
+        status="COHERENT_CONFIGURATION",
+        coherent_configuration=configuration,
+        fibers=fibers,
+        transpose_map=transpose,
+        intersection_numbers=numbers,
+    )
 
 
 def verify_coherent_configuration(claim: CoherentConfigurationAnalyzeResult) -> bool:
     """Verify the complete coherence conclusion against its source table."""
 
     try:
-        return analyze_configuration(claim.configuration) == claim
-    except (OperationDomainValidationError, TypeError, ValueError):
+        if analyze_configuration(claim.configuration) != claim:
+            return False
+        obstruction = claim.obstruction
+        if isinstance(obstruction, NonconstantIntersectionNumberObstruction):
+            return (
+                type(obstruction.first_count) is int
+                and type(obstruction.second_count) is int
+            )
+        return all(type(entry.value) is int for entry in claim.intersection_numbers)
+    except (AttributeError, TypeError, ValueError):
         return False
 
 

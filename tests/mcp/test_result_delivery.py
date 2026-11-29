@@ -587,17 +587,21 @@ def test_concurrent_publications_enforce_aggregate_quotas(*, byte_quota: bool) -
             expected = 1 if byte_quota else 2
             assert sum(not result.is_error for result in results) == expected
             assert delivery.retained_count == expected
-            assert delivery.retained_bytes == expected * size
+            retained_bytes = 0
             for result in results:
                 assert _size(result) <= 4096
                 if not result.is_error:
                     resource = await client.read_resource(
                         result.structured_content["uri"]
                     )
-                    assert (
-                        len(json.loads(_resource_text(resource))["output"]["rows"])
-                        == 9001
-                    )
+                    text = _resource_text(resource)
+                    byte_count = len(text.encode("utf-8"))
+                    assert result.structured_content["byte_count"] == byte_count
+                    assert len(json.loads(text)["output"]["rows"]) == 9001
+                    retained_bytes += byte_count
+            assert (
+                delivery.retained_bytes == retained_bytes <= delivery.max_retained_bytes
+            )
             await _assert_gcd(client)
         assert delivery.retained_count == delivery.retained_bytes == 0
 

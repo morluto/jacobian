@@ -131,9 +131,12 @@ def test_negative_result_is_limited_to_the_declared_cofactor_degree() -> None:
         == result
     )
 
-    mutations: tuple[dict[str, object], ...] = ({"multiplier": "1"}, {"cofactors": []})
-    for mutation in mutations:
-        forged = {**result.model_dump(mode="json"), **mutation}
+    assert verify_ideal_membership_certificate(result)
+    for field, native, wire in (("multiplier", 1, "1"), ("cofactors", (), [])):
+        assert not verify_ideal_membership_certificate(
+            result.model_copy(update={field: native})
+        )
+        forged = {**result.model_dump(mode="json"), field: wire}
         with pytest.raises(ValidationError, match="carries no certificate fields"):
             IdealMembershipCertificateResult.model_validate_json(
                 json.dumps(forged), strict=True

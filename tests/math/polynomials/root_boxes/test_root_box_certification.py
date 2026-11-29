@@ -156,6 +156,90 @@ def test_verified_component_exclusions_require_native_integer_witnesses() -> Non
         assert not verify_real_root_box(forged)
 
 
+def test_root_box_replay_requires_canonical_polynomial_terms_and_endpoints() -> None:
+    system = _map(("x",), ({(1,): 1},))
+    box = _box(("x",), ((-1, 1),))
+    claim = certify_real_root_box(system, box)
+    assert verify_real_root_box(claim)
+    equation = system.output_polynomials[0]
+    (term,) = equation.polynomial.terms
+    (interval,) = box.intervals
+    for malformed in (
+        (term.model_copy(update={"exponents": (True,)}),),
+        (term.model_copy(update={"exponents": (1.0,)}),),
+        (term.model_copy(update={"exponents": ()}),),
+        (
+            term.model_copy(
+                update={
+                    "coefficient": term.coefficient.model_copy(update={"num": True})
+                }
+            ),
+        ),
+        (
+            term.model_copy(
+                update={
+                    "coefficient": term.coefficient.model_copy(
+                        update={"num": 2, "den": 2}
+                    )
+                }
+            ),
+        ),
+        (RationalPolynomialTerm.model_construct(exponents=(1,)),),
+        (term, term),
+    ):
+        sparse = equation.polynomial.model_copy(update={"terms": malformed})
+        retained = system.model_copy(
+            update={
+                "output_polynomials": (
+                    equation.model_copy(update={"polynomial": sparse}),
+                )
+            }
+        )
+        assert not verify_real_root_box(
+            claim.model_copy(update={"polynomial_map": retained})
+        )
+    for forged in (
+        interval.model_copy(
+            update={"upper": interval.upper.model_copy(update={"den": True})}
+        ),
+        interval.model_copy(
+            update={"upper": interval.upper.model_copy(update={"num": 1.0})}
+        ),
+        interval.model_copy(update={"lower": _q(2)}),
+        ClosedRationalInterval.model_construct(lower=_q(-1)),
+    ):
+        retained_box = box.model_copy(update={"intervals": (forged,)})
+        assert not verify_real_root_box(claim.model_copy(update={"box": retained_box}))
+    assert not verify_real_root_box(
+        claim.model_copy(
+            update={"polynomial_map": RationalPolynomialMap.model_construct()}
+        )
+    )
+    assert not verify_real_root_box(
+        claim.model_copy(update={"box": RationalBox.model_construct()})
+    )
+
+
+def test_root_box_replay_propagates_retained_source_resource_refusals() -> None:
+    from jacobian.catalog.models import OperationResourceAdmissionError
+    from jacobian.math.polynomials.root_boxes._models import MAX_ROOT_BOX_TOTAL_DEGREE
+
+    system = _map(("x",), ({(1,): 1},))
+    claim = certify_real_root_box(system, _box(("x",), ((-1, 1),)))
+    outside = _box(("x",), ((0, 10**MAX_ROOT_BOX_ENDPOINT_DIGITS),))
+    for candidate in (
+        claim.model_copy(update={"box": outside}),
+        claim.model_copy(
+            update={
+                "polynomial_map": _map(("x",), ({(MAX_ROOT_BOX_TOTAL_DEGREE + 1,): 1},))
+            }
+        ),
+    ):
+        with pytest.raises(OperationResourceAdmissionError) as exc:
+            verify_real_root_box(candidate)
+        assert exc.value.errors()[0]["type"] == "polynomial.root_box_admission"
+
+
 def test_square_root_two_has_exact_replayable_krawczyk_certificate() -> None:
     polynomial_map = _map(("x",), ({(2,): 1, (0,): -2},))
     box = _box(("x",), ((1, 2),))

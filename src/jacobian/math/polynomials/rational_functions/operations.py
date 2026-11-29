@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import ValidationError
 from pydantic_core import PydanticCustomError
 
 from jacobian._exact import CanonicalRational
@@ -18,6 +17,10 @@ from jacobian.math.polynomials._conversions import (
     rational_function_to_sympy,
     rational_polynomial_to_sympy,
     symbols_for_variables,
+)
+from jacobian.math.polynomials._retained_fields import (
+    RetainedValueLimitError,
+    sparse_fields,
 )
 from jacobian.math.polynomials.rational_functions._models import (
     HermiteReductionResult,
@@ -64,67 +67,26 @@ def _verification_source(value: object) -> RationalFunction | None:
             ("numerator", value.numerator),
             ("denominator", value.denominator),
         ):
-            if (
-                type(polynomial) is not SparseRationalPolynomial
-                or type(polynomial.terms) is not tuple
-            ):
-                return None
-            if len(polynomial.terms) > MAX_RATIONAL_FUNCTION_TERMS:
+            try:
+                parts[key] = sparse_fields(
+                    polynomial,
+                    arity=1,
+                    max_terms=MAX_RATIONAL_FUNCTION_TERMS,
+                    max_degree=MAX_RATIONAL_FUNCTION_REPRESENTATION_EXPONENT,
+                    magnitude_limit=_SOURCE_COMPONENT_LIMIT,
+                )
+            except RetainedValueLimitError as exc:
                 raise OperationResourceAdmissionError(
                     location=("function", key),
                     code="polynomial.rational_function_budget",
-                    message="retained source exceeds the rational-function term bound",
-                )
-            rows = []
-            for term in polynomial.terms:
-                if (
-                    type(term) is not RationalPolynomialTerm
-                    or type(term.exponents) is not tuple
-                    or len(term.exponents) != 1
-                    or type(term.coefficient) is not CanonicalRational
-                ):
-                    return None
-                if (
-                    type(term.coefficient.num) is not int
-                    or type(term.coefficient.den) is not int
-                ):
-                    return None
-                if (
-                    not -_SOURCE_COMPONENT_LIMIT
-                    < term.coefficient.num
-                    < _SOURCE_COMPONENT_LIMIT
-                    or not -_SOURCE_COMPONENT_LIMIT
-                    < term.coefficient.den
-                    < _SOURCE_COMPONENT_LIMIT
-                ):
-                    raise OperationResourceAdmissionError(
-                        location=("function", key),
-                        code="polynomial.rational_function_budget",
-                        message="retained source exceeds the rational-function coefficient bound",
-                    )
-                exponent = term.exponents[0]
-                if type(exponent) is not int or exponent < 0:
-                    return None
-                if exponent > MAX_RATIONAL_FUNCTION_REPRESENTATION_EXPONENT:
-                    raise OperationResourceAdmissionError(
-                        location=("function", key),
-                        code="polynomial.rational_function_budget",
-                        message="retained source exceeds the rational-function exponent bound",
-                    )
-                rows.append(
-                    {
-                        "coefficient": {
-                            "num": term.coefficient.num,
-                            "den": term.coefficient.den,
-                        },
-                        "exponents": term.exponents,
-                    }
-                )
-            parts[key] = {"terms": tuple(rows)}
+                    message=str(exc),
+                ) from exc
         return RationalFunction.model_validate(
             {"variables": value.variables, "domain": value.domain, **parts}, strict=True
         )
-    except (AttributeError, ValidationError):
+    except OperationResourceAdmissionError:
+        raise
+    except (AttributeError, ValueError):
         return None
 
 

@@ -57,6 +57,7 @@ from ._models import (
     RootBoxSingularMidpointAttempt,
     RootBoxUnknown,
 )
+from ._source import root_box_verification_source
 
 type _PreparedRootBox = ComponentExclusionKernelResult | MidpointKernelData
 
@@ -505,13 +506,11 @@ def verify_real_root_box(claim: PolynomialSystemRootBoxResult) -> bool:
         or not {"polynomial_map", "box", "conclusion"} <= vars(claim).keys()
     ):
         return False
-    if (
-        type(claim.polynomial_map) is not RationalPolynomialMap
-        or type(claim.box) is not RationalBox
-    ):
+    source = root_box_verification_source(claim.polynomial_map, claim.box)
+    if source is None:
         return False
     try:
-        expected = certify_real_root_box(claim.polynomial_map, claim.box)
+        expected = certify_real_root_box(*source)
     except OperationResourceAdmissionError:
         raise
     except OperationDomainValidationError:

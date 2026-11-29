@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Literal, Self
 
 from pydantic import Field, StrictInt, model_validator
@@ -35,11 +36,24 @@ class DiscreteLogarithmResult(StrictModel):
 
     @model_validator(mode="after")
     def bind_conclusion(self) -> Self:
+        if self.base >= self.modulus or self.target >= self.modulus:
+            raise _validation_error(
+                "discrete_logarithm_residue_range",
+                "base and target must be residues below the modulus",
+            )
         if self.status == "SOLVED":
             if self.discrete_log is None:
                 raise _validation_error(
                     "solved_discrete_logarithm_requires_an_exponent",
                     "solved discrete logarithm requires an exponent",
+                )
+            if (
+                self.discrete_log >= self.modulus
+                or pow(self.base, self.discrete_log, self.modulus) != self.target
+            ):
+                raise _validation_error(
+                    "discrete_logarithm_invalid_witness",
+                    "exponent must be below the modulus and produce the target residue",
                 )
         elif self.discrete_log is not None:
             raise _validation_error(
@@ -47,6 +61,23 @@ class DiscreteLogarithmResult(StrictModel):
                 "unsolvable discrete logarithm cannot carry an exponent",
             )
         return self
+
+
+def _power_orbit(base: int, modulus: int) -> Iterator[int]:
+    """Visit consecutive powers until every reachable residue has been seen."""
+    value = checkpoint = 1
+    next_checkpoint = 1
+    for exponent in range(modulus):
+        yield value
+        value = value * base % modulus
+        if value == checkpoint:
+            # Multiplication is deterministic, so every later residue has
+            # already occurred since this checkpoint, including for nonunits.
+            break
+        if exponent + 1 == next_checkpoint:
+            # Doubling the window eventually spans the entire periodic tail.
+            checkpoint = value
+            next_checkpoint = 2 * next_checkpoint + 1
 
 
 def _compute(request: DiscreteLogarithmRequest) -> DiscreteLogarithmResult:
@@ -61,32 +92,27 @@ def _compute(request: DiscreteLogarithmRequest) -> DiscreteLogarithmResult:
             code="number_theory.base_and_target_must_be_less_than_the_modulus",
             message="base and target must be less than the modulus",
         )
-    modulus = request.modulus
-    base = request.base % modulus
-    target = request.target % modulus
-    value = 1 % modulus
-    for exponent in range(modulus):
-        if value == target:
-            return DiscreteLogarithmResult(
-                status="SOLVED",
-                base=request.base,
-                target=request.target,
-                modulus=modulus,
-                discrete_log=exponent,
-            )
-        value = (value * base) % modulus
+    exponent = next(
+        (
+            index
+            for index, value in enumerate(_power_orbit(request.base, request.modulus))
+            if value == request.target
+        ),
+        None,
+    )
     return DiscreteLogarithmResult(
-        status="UNSOLVABLE",
+        status="UNSOLVABLE" if exponent is None else "SOLVED",
         base=request.base,
         target=request.target,
-        modulus=modulus,
+        modulus=request.modulus,
+        discrete_log=exponent,
     )
 
 
 DISCRETE_LOGARITHM_OPERATION = MathTool(
     operation_id="modular.compute.discrete_logarithm",
     title="Compute a bounded discrete logarithm",
-    description="Compute a modular discrete logarithm through bounded brute-force search.",
+    description="Find the least nonnegative exponent in the modular power orbit or report that the target is absent.",
     request_type=DiscreteLogarithmRequest,
     result_type=DiscreteLogarithmResult,
     run=_compute,

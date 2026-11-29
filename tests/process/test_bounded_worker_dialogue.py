@@ -5,6 +5,9 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from queue import Queue
 from typing import Any, Never
 
 import pytest
@@ -308,14 +311,38 @@ def test_nested_child_inherits_the_supervising_worker_process_group() -> None:
     assert completed.value == os.getpgrp()
 
 
-def test_dialogue_cannot_be_reused_after_its_callback() -> None:
-    retained: list[BoundedWorkerDialogue] = []
-
-    completed = _run_dialogue(
-        "raise SystemExit(0)\n",
-        lambda dialogue: retained.append(dialogue),
+def test_dialogue_expires_at_callback_return_even_while_child_is_finishing(
+    tmp_path: Path,
+) -> None:
+    # The child's stdin reaches EOF only after the callback returns. Keep it
+    # alive until the test has exercised the escaped handle during that gap.
+    draining = tmp_path / "draining"
+    release = tmp_path / "release"
+    source = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "sys.stdin.buffer.read()\n"
+        "print('draining!', flush=True)\n"
+        f"Path({str(draining)!r}).touch()\n"
+        f"while not Path({str(release)!r}).exists(): time.sleep(0.005)\n"
     )
-
-    assert completed.value is None
+    handles: Queue[BoundedWorkerDialogue] = Queue()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        run = executor.submit(_run_dialogue, source, handles.put, timeout_seconds=5)
+        handle = handles.get(timeout=5)
+        try:
+            deadline = time.monotonic() + 5
+            while not draining.exists():
+                if run.done():
+                    run.result()
+                assert time.monotonic() < deadline, "child did not observe stdin EOF"
+                time.sleep(0.005)
+            with pytest.raises(RuntimeError, match="scope has ended"):
+                handle.send(b"")
+            with pytest.raises(RuntimeError, match="scope has ended"):
+                handle.read_until(b"!", frame_limit=16)
+        finally:
+            release.touch()
+        assert run.result().stdout_bytes == len(b"draining!\n")
     with pytest.raises(RuntimeError, match="scope has ended"):
-        retained[0].send(b"late")
+        handle.send(b"late")

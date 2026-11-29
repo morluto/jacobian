@@ -1211,19 +1211,19 @@ def run_bounded_worker_dialogue[ValueT](
             raise _WorkerDialogueControlError(
                 BoundedWorkerDialogueErrorReason.DEADLINE_EXPIRED
             )
-        value = dialogue(bounded_dialogue)
+        try:
+            value = dialogue(bounded_dialogue)
+        finally:
+            state.deactivate()
         state.finish()
     except _WorkerDialogueControlError as exc:
-        state.deactivate()
         state.cleanup(kill=True)
         raise BoundedWorkerDialogueError(exc.reason, stderr=state.stderr) from None
     except BaseException:
-        state.deactivate()
         state.cleanup(kill=True)
         raise
 
     stdout_bytes = state.stdout_bytes
-    state.deactivate()
     state.cleanup(kill=False)
     return BoundedWorkerDialogueCompleted(value=value, stdout_bytes=stdout_bytes)
 

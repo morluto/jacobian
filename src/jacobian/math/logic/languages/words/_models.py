@@ -50,7 +50,7 @@ class FactorsLengthRequest(StrictModel):
     """Enumerate all distinct factors of one valid length."""
 
     word: FiniteWord
-    factor_length: int = Field(ge=0)
+    factor_length: int = Field(strict=True, ge=0)
 
 
 class FactorsLengthResult(FactorsLengthRequest):
@@ -296,7 +296,7 @@ class SubstitutionFixedPointPrefixRequest(StrictModel):
     """Request one bounded prefix of a certified prolongable substitution."""
 
     source: ProlongableSubstitution
-    prefix_length: int = Field(ge=0, le=MAX_MORPHISM_OUTPUT_LENGTH)
+    prefix_length: int = Field(strict=True, ge=0, le=MAX_MORPHISM_OUTPUT_LENGTH)
 
 
 class SubstitutionFixedPointPrefixResult(SubstitutionFixedPointPrefixRequest):
@@ -416,7 +416,7 @@ class MorphismPowerRequest(StrictModel):
     """Iterate one endomorphism a bounded number of times."""
 
     morphism: WordMorphism
-    exponent: int = Field(ge=0, le=16)
+    exponent: int = Field(strict=True, ge=0, le=16)
 
 
 class MorphismPowerResult(MorphismPowerRequest):
@@ -453,7 +453,7 @@ class MorphismIterateRequest(StrictModel):
 
     morphism: WordMorphism
     word: FiniteWord
-    steps: int = Field(ge=0, le=16)
+    steps: int = Field(strict=True, ge=0, le=16)
 
 
 class MorphismIterateResult(MorphismIterateRequest):
@@ -540,7 +540,7 @@ class FactorComplexityRequest(StrictModel):
     """Complexity prefix p(0)..p(max) of one supplied finite word."""
 
     word: FiniteWord
-    max_order: int = Field(ge=0)
+    max_order: int = Field(strict=True, ge=0)
 
 
 class FactorComplexityResult(FactorComplexityRequest):
@@ -606,7 +606,7 @@ class RauzyGraphRequest(StrictModel):
     """Rauzy graph of one supplied word at one declared order."""
 
     word: FiniteWord
-    order: int = Field(ge=0)
+    order: int = Field(strict=True, ge=0)
 
 
 class RauzyGraphResult(RauzyGraphRequest):
@@ -656,8 +656,8 @@ class SubstitutionFactorComplexityRequest(StrictModel):
     """Factor complexity of a fixed-point prefix with completion data."""
 
     source: ProlongableSubstitution
-    prefix_length: int = Field(ge=0, le=MAX_MORPHISM_OUTPUT_LENGTH)
-    max_order: int = Field(ge=0)
+    prefix_length: int = Field(strict=True, ge=0, le=MAX_MORPHISM_OUTPUT_LENGTH)
+    max_order: int = Field(strict=True, ge=0)
 
 
 class SubstitutionFactorComplexityResult(SubstitutionFactorComplexityRequest):

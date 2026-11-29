@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from typing import Literal
 
@@ -92,10 +93,11 @@ def suffixes(word: FiniteWord) -> tuple[FiniteWord, ...]:
 
 
 def factors_of_length(word: FiniteWord, factor_length: int) -> FactorAnalysis:
-    if not 0 <= factor_length <= len(word.letters):
-        raise PydanticCustomError(
-            "word.factor_length_out_of_range",
-            "factor length must be between zero and the word length",
+    if type(factor_length) is not int or not 0 <= factor_length <= len(word.letters):
+        raise OperationDomainValidationError(
+            location=("factor_length",),
+            code="word.factor_length_out_of_range",
+            message="factor length must be between zero and the word length",
         )
     positions: dict[tuple[str, ...], list[int]] = {}
     for start in range(len(word.letters) - factor_length + 1):
@@ -247,6 +249,12 @@ def _require_steps(steps: int) -> None:
         )
 
 
+def _substitute(
+    letters: tuple[str, ...], images: dict[str, tuple[str, ...]]
+) -> tuple[str, ...]:
+    return tuple(child for symbol in letters for child in images[symbol])
+
+
 def apply_morphism(morphism: WordMorphism, word: FiniteWord) -> FiniteWord:
     _require_morphism(morphism, location=("morphism",))
     _require_word(word, location=("word",))
@@ -262,7 +270,7 @@ def apply_morphism(morphism: WordMorphism, word: FiniteWord) -> FiniteWord:
                 f"{MAX_MORPHISM_OUTPUT_LENGTH})"
             ),
         )
-    letters = tuple(output for letter in word.letters for output in image_map[letter])
+    letters = _substitute(word.letters, image_map)
     return FiniteWord(alphabet=morphism.target_alphabet, letters=letters)
 
 
@@ -272,7 +280,7 @@ def compose_morphisms(first: WordMorphism, second: WordMorphism) -> WordMorphism
     _require_composable(first, second)
     second_map = dict(zip(second.source_alphabet, second.images, strict=True))
     if any(
-        sum(len(second_map[letter]) for letter in image) > MAX_MORPHISM_OUTPUT_LENGTH
+        sum(len(second_map[letter]) for letter in image) > MAX_MORPHISM_IMAGE_LENGTH
         for image in first.images
     ):
         raise OperationResourceAdmissionError(
@@ -280,10 +288,7 @@ def compose_morphisms(first: WordMorphism, second: WordMorphism) -> WordMorphism
             code="word.composed_morphism_image_budget",
             message="composed morphism image exceeds the length bound",
         )
-    images = tuple(
-        tuple(output for letter in image for output in second_map[letter])
-        for image in first.images
-    )
+    images = tuple(_substitute(image, second_map) for image in first.images)
     return WordMorphism(
         source_alphabet=first.source_alphabet,
         target_alphabet=second.target_alphabet,
@@ -387,45 +392,58 @@ def rauzy_graph(word: FiniteWord, order: int) -> RauzyGraphAnalysis:
     )
 
 
+def _iterated_images(
+    morphism: WordMorphism, seeds: tuple[tuple[str, ...], ...], steps: int, limit: int
+) -> tuple[tuple[str, ...], ...] | None:
+    """Expand the final images if every seed fits its result carrier."""
+    if steps == 0 or not any(seeds):
+        return seeds
+    rules = dict(zip(morphism.source_alphabet, morphism.images, strict=True))
+    counts = {symbol: Counter(image) for symbol, image in rules.items()}
+    # Substitution concatenates images, so lengths add with multiplicity. Even
+    # at maximum input and depth, each letter's exact length is at most 10_000**16.
+    lengths = dict.fromkeys(rules, 1)
+    for _ in range(steps):
+        lengths = {
+            symbol: sum(n * lengths[child] for child, n in row.items())
+            for symbol, row in counts.items()
+        }
+    if any(sum(lengths[symbol] for symbol in seed) > limit for seed in seeds):
+        return None
+
+    # Trace the dependencies from the requested roots. At each remaining
+    # depth, every required image occurs inside an admitted final image.
+    needed = [{symbol for seed in seeds for symbol in seed if lengths[symbol]}]
+    for _ in range(steps):
+        needed.append({child for symbol in needed[-1] for child in counts[symbol]})
+    expanded: dict[str, tuple[str, ...]] = {
+        symbol: (symbol,) for symbol in needed.pop()
+    }
+    for layer in reversed(needed):
+        expanded = {symbol: _substitute(rules[symbol], expanded) for symbol in layer}
+    expanded.update((symbol, ()) for symbol in rules if not lengths[symbol])
+    return tuple(_substitute(seed, expanded) for seed in seeds)
+
+
 def morphism_power(morphism: WordMorphism, exponent: int) -> WordMorphism:
     """Return ``morphism ** exponent`` with explicit source/target axes."""
 
     _require_morphism(morphism, location=("morphism",))
     _require_exponent(exponent)
     _require_endomorphism(morphism, location=("morphism",))
-    if exponent == 0:
-        return WordMorphism(
-            source_alphabet=morphism.source_alphabet,
-            target_alphabet=morphism.target_alphabet,
-            images=tuple((symbol,) for symbol in morphism.source_alphabet),
+    seeds = tuple((symbol,) for symbol in morphism.source_alphabet)
+    images = _iterated_images(morphism, seeds, exponent, MAX_MORPHISM_IMAGE_LENGTH)
+    if images is None:
+        raise OperationResourceAdmissionError(
+            location=("morphism", "exponent"),
+            code="word.morphism_power_budget",
+            message=f"morphism power image exceeds the {MAX_MORPHISM_IMAGE_LENGTH}-letter bound",
         )
-    # Preflight exponential image growth before allocating any composition.
-    max_image = max((len(image) for image in morphism.images), default=0)
-    if max_image > 1:
-        bound = max_image**exponent
-        if bound > MAX_MORPHISM_IMAGE_LENGTH:
-            raise OperationResourceAdmissionError(
-                location=("morphism", "exponent"),
-                code="word.morphism_power_budget",
-                message=(
-                    f"morphism power image exceeds the length bound ({bound} > "
-                    f"{MAX_MORPHISM_IMAGE_LENGTH})"
-                ),
-            )
-    result = WordMorphism(
+    return WordMorphism(
         source_alphabet=morphism.source_alphabet,
         target_alphabet=morphism.target_alphabet,
-        images=tuple((symbol,) for symbol in morphism.source_alphabet),
+        images=images,
     )
-    base = morphism
-    remaining = exponent
-    while remaining:
-        if remaining & 1:
-            result = compose_morphisms(result, base)
-        remaining >>= 1
-        if remaining:
-            base = compose_morphisms(base, base)
-    return result
 
 
 def iterate_morphism(
@@ -438,25 +456,16 @@ def iterate_morphism(
     _require_steps(steps)
     _require_endomorphism(morphism, location=("morphism",))
     _require_apply_axis(morphism, word)
-    if steps == 0:
-        return FiniteWord(alphabet=word.alphabet, letters=word.letters)
-    max_image = max((len(image) for image in morphism.images), default=0)
-    if max_image > 1 and word.letters:
-        # Conservative output preflight: |w| * m**steps.
-        bound = len(word.letters) * max_image**steps
-        if bound > MAX_MORPHISM_OUTPUT_LENGTH:
-            raise OperationResourceAdmissionError(
-                location=("word", "morphism", "steps"),
-                code="word.morphism_iterate_budget",
-                message=(
-                    f"morphism iterate output exceeds the length bound ({bound} > "
-                    f"{MAX_MORPHISM_OUTPUT_LENGTH})"
-                ),
-            )
-    current = word
-    for _ in range(steps):
-        current = apply_morphism(morphism, current)
-    return current
+    images = _iterated_images(
+        morphism, (word.letters,), steps, MAX_MORPHISM_OUTPUT_LENGTH
+    )
+    if images is None:
+        raise OperationResourceAdmissionError(
+            location=("word", "morphism", "steps"),
+            code="word.morphism_iterate_budget",
+            message=f"morphism iterate output exceeds the {MAX_MORPHISM_OUTPUT_LENGTH}-letter bound",
+        )
+    return FiniteWord(alphabet=word.alphabet, letters=images[0])
 
 
 def incidence_matrix(morphism: WordMorphism) -> IntegerMatrix:
@@ -666,7 +675,7 @@ def verify_factors_length(claim: FactorsLengthResult) -> bool:
             == tuple(positions[0] for positions in analysis.occurrences)
             and claim.distinct_count == len(analysis.factors)
         )
-    except PydanticCustomError:
+    except OperationDomainValidationError:
         return False
 
 

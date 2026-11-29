@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from tests.error_assertions import error_code
 
 from jacobian.catalog.models import OperationDomainValidationError
@@ -69,6 +69,13 @@ def _raises_code(code: str) -> Iterator[None]:
     with pytest.raises(ValidationError) as error:
         yield
     assert error.value.errors()[0]["type"] == code
+
+
+def _assert_typed_round_trip(result: BaseModel) -> None:
+    assert (
+        type(result).model_validate_json(result.model_dump_json(), strict=True)
+        == result
+    )
 
 
 def _word(letters: str, alphabet: tuple[str, ...] = ("a", "b")) -> FiniteWord:
@@ -187,6 +194,7 @@ def test_narrowed_scalar_symbol_contract_rejects_lone_surrogates() -> None:
 def test_factor_result_is_complete_and_bound_to_the_request() -> None:
     request = FactorsLengthRequest(word=_word("abaab"), factor_length=2)
     result = compute_factors_length(request)
+    _assert_typed_round_trip(result)
     assert result.factors == (("a", "b"), ("b", "a"), ("a", "a"))
     assert result.occurrences == ((0, 3), (1,), (2,))
     assert result.multiplicities == (2, 1, 1)
@@ -215,8 +223,22 @@ def test_factor_length_is_validated_at_operation_time() -> None:
     assert error_code(exc_info.value) == "word.factor_length_out_of_range"
 
 
+@pytest.mark.parametrize("invalid", (True, 1.0, "1"))
+def test_factor_lengths_require_integers_at_both_boundaries(invalid: object) -> None:
+    word = _word("a")
+    with pytest.raises(ValueError) as exc:
+        factors_of_length(word, invalid)  # type: ignore[arg-type]
+    assert error_code(exc.value) == "word.factor_length_out_of_range"
+    with pytest.raises(ValidationError) as wire:
+        FactorsLengthRequest.model_validate_json(
+            json.dumps({"word": word.model_dump(), "factor_length": invalid})
+        )
+    assert wire.value.errors()[0]["type"] == "int_type"
+
+
 def test_periods_distinguish_overlap_period_from_proper_power() -> None:
     repeated = compute_periods(PeriodsRequest(word=_word("ababab")))
+    _assert_typed_round_trip(repeated)
     assert repeated.periods == (2, 4, 6)
     assert repeated.least_period == 2
     assert repeated.is_primitive is False
@@ -283,6 +305,7 @@ def test_fibonacci_incidence_matrix_and_binding() -> None:
         images=(("a", "b"), ("a",)),
     )
     result = compute_incidence_matrix(IncidenceMatrixRequest(morphism=morphism))
+    _assert_typed_round_trip(result)
     assert result.matrix == ((1, 1), (1, 0))
     assert result.orientation == "ROWS_TARGET_COLUMNS_SOURCE"
 
@@ -312,6 +335,7 @@ def test_fibonacci_dependency_graph_retains_positions_and_source() -> None:
     result = compute_substitution_dependency_graph(
         SubstitutionDependencyGraphRequest(substitution=fibonacci)
     )
+    _assert_typed_round_trip(result)
     assert tuple(
         (edge.source, edge.target, edge.multiplicity, edge.positions)
         for edge in result.graph.edges
@@ -365,6 +389,7 @@ def test_primitivity_profile_distinguishes_positive_reducible_and_periodic() -> 
     fibonacci = compute_substitution_primitivity_profile(
         SubstitutionPrimitivityProfileRequest(dependency_graph=fibonacci_graph)
     )
+    _assert_typed_round_trip(fibonacci)
     assert "incidence_matrix" not in fibonacci.model_dump()
     assert fibonacci.strongly_connected_components == (("0", "1"),)
     assert fibonacci.primitive is True
@@ -396,6 +421,7 @@ def test_fixed_point_prefix_uses_the_least_sufficient_iterate() -> None:
     result = compute_substitution_fixed_point_prefix(
         SubstitutionFixedPointPrefixRequest(source=fibonacci, prefix_length=8)
     )
+    _assert_typed_round_trip(result)
     assert result.prefix.letters == tuple("01001010")
     assert result.least_iterate_depth == 4
     assert result.retained_prefix_lengths == (1, 2, 3, 5, 8)

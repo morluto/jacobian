@@ -110,14 +110,18 @@ def run_operation(
     payload = loads_strict_json(source)
     if not isinstance(payload, dict):
         raise _InvalidArgumentError("operation payload must be a JSON object")
+    from pydantic import ValidationError
+
     from jacobian.catalog.catalog import Catalog
     from jacobian.dispatch import invoke_operation
 
-    result = invoke_operation(
-        operation_id,
-        payload,
-        Catalog.open(),
-    )
+    active_catalog = Catalog.open()
+    try:
+        result = invoke_operation(operation_id, payload, active_catalog)
+    except ValidationError as exc:
+        # Dispatch wraps request validation failures before computing. A raw
+        # validation error here is internal and can contain unprojected data.
+        raise RuntimeError("operation returned an invalid typed result") from exc
     _emit(result.model_dump(mode="json"))
 
 

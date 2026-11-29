@@ -4,6 +4,7 @@ import json
 from typing import Never
 
 import pytest
+from pydantic import StrictInt
 from tests.support.rationals import rational_payload as q
 from typer.testing import CliRunner
 
@@ -14,6 +15,9 @@ from jacobian._execution import (
     OperationExecutionTimeoutError,
     OperationResourceExhaustedError,
 )
+from jacobian._models import StrictModel
+from jacobian.catalog.catalog import Catalog
+from jacobian.catalog.models import MathTool
 from jacobian.cli import app
 from jacobian.math.logic import _sat
 
@@ -66,3 +70,51 @@ def test_cli_lp_beyond_old_basis_allowance_returns_exact_result() -> None:
     output = json.loads(result.stdout)
     assert output["output"]["status"] == "INFEASIBLE"
     assert not result.stderr
+
+
+def test_cli_separates_invalid_requests_and_invalid_result_diagnostics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Request(StrictModel):
+        value: StrictInt
+
+    class Result(StrictModel):
+        value: StrictInt
+
+    sentinel = "unprojected-result-" + "q" * 240
+
+    def compute(request: Request) -> Result:
+        if request.value < 0:
+            return Result.model_validate({"value": sentinel})
+        return Result(value=request.value**2)
+
+    catalog = Catalog(
+        (
+            MathTool(
+                operation_id="test.integer.square",
+                title="Square an integer",
+                description="Return the integer square.",
+                request_type=Request,
+                result_type=Result,
+                run=compute,
+            ),
+        )
+    )
+    monkeypatch.setattr(Catalog, "open", lambda: catalog)
+    runner = CliRunner()
+    cases = (("3", None), ('"bad"', "INVALID_ARGUMENT"), ("-3", "COMMAND_FAILED"))
+    for raw, code in cases:
+        result = runner.invoke(
+            app, ["run", "test.integer.square", "--json", '{"value":' + raw + "}"]
+        )
+        if code is None:
+            assert result.exit_code == 0
+            assert json.loads(result.stdout)["output"] == {"value": 9}
+            continue
+        assert result.exit_code == 1
+        assert not result.stdout
+        diagnostic = json.loads(result.stderr)["error"]
+        assert diagnostic["code"] == code
+        assert "unprojected-result-" not in diagnostic["message"]
+        if code == "COMMAND_FAILED":
+            assert diagnostic["message"] == "operation returned an invalid typed result"

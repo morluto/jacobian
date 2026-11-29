@@ -690,3 +690,20 @@ def test_restricting_an_elevated_inactive_axis_preserves_all_coefficients() -> N
     )
     assert restrict_bernstein(parent, child.box) == child
     assert verify_bernstein_restriction(parent, child)
+
+
+def test_verified_parent_propagates_child_restriction_budget() -> None:
+    degree = 512
+    payload = _fixture()
+    payload["polynomial"]["polynomial"]["terms"] = [
+        {"coefficient": _q(1), "exponents": [degree, 0]}
+    ]
+    payload["multidegree"] = [degree, 0]
+    interval = payload["box"]["intervals"][0]
+    interval.update(lower=_q(0), upper=_q(1))
+    parent = _run(payload)
+    assert verify_bernstein_coefficients(parent)
+    interval["upper"] = _q(1, 2)
+    child = _run(payload)
+    with pytest.raises(OperationResourceAdmissionError, match="Bernstein restriction"):
+        verify_bernstein_restriction(parent, child)

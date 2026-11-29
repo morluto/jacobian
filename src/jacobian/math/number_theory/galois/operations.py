@@ -36,7 +36,6 @@ from jacobian.math.number_theory.galois._models import (
     AutomorphismResult,
     ElementAutomorphismImage,
     ElementEmbeddingOrbitResult,
-    FiniteFieldFactor,
     FinitePermutationGroup,
     FrobeniusCycleResult,
     GaloisAutomorphismSubgroup,
@@ -212,20 +211,7 @@ def galois_factor(
         lambda: _admit_factor(field_order, coefficients),
         location=("field_order", "coefficients"),
     )
-    unit, factor_polys = factor_mod_prime(field_order, coefficients)
-    result_factors = tuple(
-        FiniteFieldFactor(
-            coefficients=factor_poly,
-            multiplicity=int(multiplicity),
-        )
-        for factor_poly, multiplicity in factor_polys
-    )
-    return GaloisFactorResult._from_kernel(
-        field_order=field_order,
-        source_coefficients=coefficients,
-        unit=int(unit) % field_order,
-        factors=result_factors,
-    )
+    return factor_mod_prime(field_order, coefficients)
 
 
 def frobenius_cycle(

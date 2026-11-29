@@ -4,16 +4,17 @@ import json
 import math
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
 
 from jacobian._execution import (
-    OperationExecutionCancelledError,
+    BackendFailureReason,
+    OperationBackendError,
     OperationExecutionTimeoutError,
-    RequestExecutionEnvelope,
-    bind_request_deadline,
+    OperationPhaseLease,
     current_request_execution,
+    lease_operation_phases,
     request_checkpoint,
     request_execution,
 )
@@ -21,6 +22,8 @@ from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.number_theory.galois._models import (
     MAX_FACTOR_DEGREE,
     MAX_FIELD_ORDER,
+    FiniteFieldFactor,
+    GaloisFactorResult,
 )
 from jacobian.process import (
     ProcessResourceLimits,
@@ -31,11 +34,10 @@ from jacobian.process import (
 MAX_FACTOR_WORK = 1_000_000_000
 FACTOR_WALL_SECONDS = 60.0
 _FACTOR_WORKER = Path(__file__).resolve().with_name("_factor_worker.py")
+_RESPONSE_BYTES = 16_384
 
 
-def factor_mod_prime(
-    prime: int, coefficients: tuple[int, ...]
-) -> tuple[int, tuple[tuple[tuple[int, ...], int], ...]]:
+def factor_mod_prime(prime: int, coefficients: tuple[int, ...]) -> GaloisFactorResult:
     """Admit once, then retain units and square-free multiplicities.
 
     SymPy's deterministic Berlekamp implementation scans at most d kernel
@@ -64,53 +66,38 @@ def factor_mod_prime(
             code="galois_theory.factor_work_bound",
             message=f"factor degree={degree}, prime={prime}, work={work}; limits: degree {MAX_FACTOR_DEGREE}, prime {MAX_FIELD_ORDER}, work {MAX_FACTOR_WORK}",
         )
-    execution = current_request_execution()
-    if execution is None:
-        with request_execution(time.monotonic()) as execution:
-            return _factor_with_execution(prime, coefficients, execution)
-    return _factor_with_execution(prime, coefficients, execution)
+    if current_request_execution() is None:
+        with request_execution(time.monotonic()):
+            return _factor_polynomial(prime, coefficients)
+    return _factor_polynomial(prime, coefficients)
 
 
-def _factor_with_execution(
-    prime: int,
-    coefficients: tuple[int, ...],
-    execution: RequestExecutionEnvelope,
-) -> tuple[int, tuple[tuple[tuple[int, ...], int], ...]]:
-    deadline = execution.started_at + FACTOR_WALL_SECONDS
-    if execution.deadline is not None:
-        deadline = min(deadline, execution.deadline)
-    bind_request_deadline(deadline)
-    request_checkpoint("before finite-field factorization")
-    result = _factor_polynomial(prime, coefficients, deadline=deadline)
-    request_checkpoint("after finite-field factorization")
-    return result
-
-
-def _decode_factor_result(value: object) -> list[Any]:
-    if not isinstance(value, list):
-        raise ValueError("finite-field factorization result must be a list")
-    return value
-
-
-def _factor_polynomial(
-    prime: int, coefficients: tuple[int, ...], *, deadline: float
-) -> tuple[int, tuple[tuple[tuple[int, ...], int], ...]]:
+def _factor_polynomial(prime: int, coefficients: tuple[int, ...]) -> GaloisFactorResult:
+    degree = len(coefficients) - 1
+    # Reconstruction stays within degree d. The distinct-degree tests work on
+    # factors whose total degree is at most d, each with bounded modular
+    # composition and gcd over a one-word prime.
+    lease = lease_operation_phases(
+        FACTOR_WALL_SECONDS,
+        admitted_response_bytes=_RESPONSE_BYTES,
+        validation_work=degree**3,
+    )
     input_bytes = json.dumps([prime, coefficients]).encode("utf-8")
     try:
         with TemporaryDirectory(prefix="jacobian-finite-field-") as directory:
-            request_checkpoint("before finite-field worker startup")
-            remaining = deadline - time.monotonic()
+            request_checkpoint("before finite-field worker startup", lease=lease)
+            remaining = lease.backend_deadline - time.monotonic()
             if remaining <= 0:
                 raise OperationExecutionTimeoutError(
                     "finite-field factorization expired"
                 )
-            payload = run_checked_worker_process(
+            result = run_checked_worker_process(
                 [sys.executable, str(_FACTOR_WORKER)],
                 input_bytes=input_bytes,
                 timeout_seconds=remaining,
                 environment=worker_environment(locale="C.UTF-8"),
                 # At most 2*d residue coefficients plus d multiplicities.
-                stdout_limit=16_384,
+                stdout_limit=_RESPONSE_BYTES,
                 stderr_limit=16_384,
                 resource_limits=ProcessResourceLimits(
                     cpu_seconds=math.ceil(FACTOR_WALL_SECONDS) + 1,
@@ -118,47 +105,73 @@ def _factor_polynomial(
                     file_size_bytes=1024 * 1024,
                 ),
                 cwd=directory,
-                decode_result=_decode_factor_result,
+                decode_result=partial(
+                    _decode_factorization,
+                    prime=prime,
+                    coefficients=coefficients,
+                    lease=lease,
+                ),
             )
-    except (OperationExecutionTimeoutError, OperationExecutionCancelledError):
+    except OperationExecutionTimeoutError as error:
+        lease.attribute_timeout(error)
         raise
     except OSError as error:
-        raise RuntimeError(
-            "finite-field factorization worker could not start"
-        ) from error
-    request_checkpoint("after finite-field factorization worker")
-    try:
-        if not isinstance(payload, list) or len(payload) != 2:
-            raise ValueError("expected unit and factors")
-        unit, entries = payload
-        degree = len(coefficients) - 1
-        if type(unit) is not int or not 0 < unit < prime:
-            raise ValueError("invalid factorization unit")
-        if not isinstance(entries, list) or not 1 <= len(entries) <= degree:
-            raise ValueError("invalid factor count")
-        factors = []
-        for entry in entries:
-            if not isinstance(entry, list) or len(entry) != 2:
-                raise ValueError("invalid factor entry")
-            factor, multiplicity = entry
-            if (
-                not isinstance(factor, list)
-                or not 2 <= len(factor) <= degree + 1
-                or any(type(c) is not int or not 0 <= c < prime for c in factor)
-                or factor[-1] != 1
-                or type(multiplicity) is not int
-                or not 1 <= multiplicity <= degree
-            ):
-                raise ValueError("invalid factor representation")
-            factors.append((tuple(factor), multiplicity))
+        request_checkpoint("during finite-field factorization", lease=lease)
+        raise OperationBackendError(BackendFailureReason.STARTUP) from error
+    request_checkpoint("after finite-field factorization", lease=lease)
+    return result
+
+
+def _decode_factorization(
+    payload: object,
+    *,
+    prime: int,
+    coefficients: tuple[int, ...],
+    lease: OperationPhaseLease,
+) -> GaloisFactorResult:
+    if not isinstance(payload, list) or len(payload) != 2:
+        raise ValueError("expected unit and factors")
+    unit, entries = payload
+    degree = len(coefficients) - 1
+    if not isinstance(entries, list) or not 1 <= len(entries) <= degree:
+        raise ValueError("invalid factor count")
+    factors = []
+    for entry in entries:
+        if not isinstance(entry, list) or len(entry) != 2:
+            raise ValueError("invalid factor entry")
+        factor, multiplicity = entry
         if (
-            sum((len(factor) - 1) * multiplicity for factor, multiplicity in factors)
-            != degree
+            not isinstance(factor, list)
+            or not 2 <= len(factor) <= degree + 1
+            or any(type(value) is not int for value in factor)
         ):
-            raise ValueError("factor degrees do not fit the source degree")
-    except (TypeError, ValueError, UnicodeDecodeError) as error:
-        request_checkpoint("during finite-field response decoding")
-        raise RuntimeError(
-            "finite-field factorization worker returned malformed output"
-        ) from error
-    return unit, tuple(factors)
+            raise ValueError("invalid factor coefficient array")
+        factors.append(
+            FiniteFieldFactor(coefficients=tuple(factor), multiplicity=multiplicity)
+        )
+    result = GaloisFactorResult(
+        field_order=prime,
+        source_coefficients=coefficients,
+        unit=unit,
+        factors=tuple(factors),
+    )
+    _require_factorization(result, lease)
+    return result
+
+
+def _require_factorization(
+    result: GaloisFactorResult, lease: OperationPhaseLease
+) -> None:
+    from flint import fmpz_mod_poly_ctx
+
+    ring = fmpz_mod_poly_ctx(result.field_order)
+    product = ring(result.unit)
+    for factor in result.factors:
+        request_checkpoint("during finite-field response validation", lease=lease)
+        polynomial = ring(list(factor.coefficients))
+        if not polynomial.is_irreducible():
+            raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
+        product *= polynomial**factor.multiplicity
+    if product != ring(list(result.source_coefficients)):
+        raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
+    request_checkpoint("after finite-field response validation", lease=lease)

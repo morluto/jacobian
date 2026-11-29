@@ -246,26 +246,22 @@ class GaloisFactorResult(StrictModel):
             and len(self.factors[0].coefficients) == len(self.source_coefficients)
         )
 
-    @classmethod
-    def _from_kernel(
-        cls,
-        *,
-        field_order: int,
-        source_coefficients: tuple[int, ...],
-        unit: int,
-        factors: tuple[FiniteFieldFactor, ...],
-    ) -> Self:
-        """Construct output whose complete factorization came from the kernel."""
-
-        return cls.model_construct(
-            field_order=field_order,
-            source_coefficients=source_coefficients,
-            unit=unit,
-            factors=factors,
-        )
-
     @model_validator(mode="after")
     def require_structural_consistency(self) -> Self:
+        if (
+            sum(
+                (len(factor.coefficients) - 1) * factor.multiplicity
+                for factor in self.factors
+            )
+            != len(self.source_coefficients) - 1
+        ):
+            raise _validation_error(
+                "factor_degree_sum", "factor degrees must fit the source degree"
+            )
+        if len({factor.coefficients for factor in self.factors}) != len(self.factors):
+            raise _validation_error(
+                "duplicate_factor", "each distinct factor must have one record"
+            )
         _require_factor_residues(self)
         return self
 

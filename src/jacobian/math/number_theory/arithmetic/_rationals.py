@@ -131,7 +131,7 @@ def continued_fraction(
     )
     return RationalContinuedFractionResult._from_kernel(
         value=request.value,
-        terms=tuple(terms),
+        terms=terms,
     )
 
 

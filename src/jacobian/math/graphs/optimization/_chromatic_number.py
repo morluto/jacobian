@@ -77,10 +77,15 @@ def _decode_chromatic_result(
 
 
 def _reject_impossible_lower_bound(graph: SimpleUndirectedGraph, lower: int) -> None:
+    if not graph.edges:
+        raise ValueError("an edgeless source cannot require two colors")
+    if lower == 2:
+        return
+
     import networkx as nx
 
     candidate = build_simple_graph(graph)
-    if lower >= 3 and nx.is_bipartite(candidate):
+    if nx.is_bipartite(candidate):
         raise ValueError("a bipartite source cannot require three colors")
     if lower >= 4:
         coloring = nx.coloring.greedy_color(

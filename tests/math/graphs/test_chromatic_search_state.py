@@ -27,13 +27,16 @@ from jacobian.process import BoundedProcessResult, run_bounded_process
         (5, "unsupported_special_case"),
         (5, "foreign_vertices"),
         (5, "nonclique_seed"),
+        (2, "edgeless"),
     ],
 )
 def test_worker_rejects_inconsistent_chromatic_claims(
     order: int, error: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vertices = tuple(f"v{i}" for i in range(order))
-    index_edges = (*pairwise(range(order)), (0, order - 1))
+    index_edges = (
+        () if error == "edgeless" else (*pairwise(range(order)), (0, order - 1))
+    )
     request = GraphChromaticNumberRequest.model_validate(
         {
             "graph": {
@@ -42,22 +45,19 @@ def test_worker_rejects_inconsistent_chromatic_claims(
             }
         }
     )
-    # Exhaustively test the two-color lower threshold, then construct a
-    # three-coloring independently of the worker.
-    assert not any(
-        all(colors[i] != colors[j] for i, j in index_edges)
-        for colors in product((0, 1), repeat=order)
+    minimum, witness = next(
+        (colors, coloring)
+        for colors in range(1, 4)
+        for coloring in product(range(colors), repeat=order)
+        if all(coloring[i] != coloring[j] for i, j in index_edges)
     )
-    proper = {
-        vertex: (i % 2 if i < order - 1 else 2) for i, vertex in enumerate(vertices)
-    }
-    assert all(proper[vertices[i]] != proper[vertices[j]] for i, j in index_edges)
+    proper = dict(zip(vertices, witness, strict=True))
 
     execute = owner.CHROMATIC_NUMBER_OPERATION.run
     actual = execute(request)
     assert actual.status == "EXACT"
     assert actual.vertices == request.graph.vertices
-    assert actual.chromatic_number == 3
+    assert actual.chromatic_number == minimum
 
     def alter_frame(*args: Any, **kwargs: Any) -> BoundedProcessResult:
         completed = run_bounded_process(*args, **kwargs)
@@ -74,6 +74,18 @@ def test_worker_rejects_inconsistent_chromatic_claims(
             payload["vertices"] = [*vertices[:-1], "foreign"]
         elif error == "nonclique_seed":
             payload["lower_clique"] = [vertices[0], vertices[2]]
+        elif error == "edgeless":
+            payload.update(
+                chromatic_number=2,
+                lower_bound=2,
+                upper_bound=2,
+                coloring={vertices[0]: 0, vertices[1]: 1},
+                solver_status="SATISFIABLE",
+                tested=[
+                    {"colors": 1, "status": "UNSATISFIABLE"},
+                    {"colors": 2, "status": "SATISFIABLE"},
+                ],
+            )
         else:
             payload.update(
                 chromatic_number=4,

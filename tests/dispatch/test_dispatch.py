@@ -6,6 +6,7 @@ from typing import cast
 import pytest
 from pydantic import ValidationError, field_serializer, model_validator
 
+from jacobian import dispatch
 from jacobian._execution import (
     OperationExecutionCancelledError,
     OperationExecutionStage,
@@ -282,6 +283,17 @@ def test_dispatch_classifies_noncanonical_json_as_request_validation() -> None:
         invoke_operation("test.invalid-result", {"value": 1.5}, catalog)  # type: ignore[arg-type]
 
     assert error.value.errors()[0]["type"] == "canonicalization_error"
+
+
+@pytest.mark.parametrize("value", [-7, 0, 42])
+def test_public_dispatch_projector_preserves_typed_results(value: int) -> None:
+    assert "project_operation_result" in dispatch.__all__
+    result = dispatch.project_operation_result(
+        "test.projection", _Result(value=value), time.monotonic()
+    )
+
+    assert result.operation_id == "test.projection"
+    assert result.output == {"value": value}
 
 
 def test_runtime_includes_canonical_result_projection(

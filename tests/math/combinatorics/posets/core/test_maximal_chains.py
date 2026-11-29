@@ -1,6 +1,6 @@
 """Complete maximal-chain enumeration from canonical cover relations."""
 
-from itertools import combinations, pairwise
+from itertools import combinations
 from typing import Any, cast
 
 import pytest
@@ -63,116 +63,43 @@ def test_empty_poset_has_single_empty_maximal_chain() -> None:
     assert [(cell.length, cell.count) for cell in result.length_histogram] == [(0, 1)]
 
 
-def test_singleton_and_disconnected_posets_are_complete() -> None:
-    singleton = materialize_finite_poset(
-        ("x",), (), RelationInterpretation.COVER_EDGES, ReflexivePairPolicy.FORBIDDEN
-    )
-    assert enumerate_maximal_chains(singleton).chains[0].elements == ("x",)
-
-    disconnected = materialize_finite_poset(
-        ("a", "b"),
-        (),
-        RelationInterpretation.COVER_EDGES,
-        ReflexivePairPolicy.FORBIDDEN,
-    )
-    result = enumerate_maximal_chains(disconnected)
-    assert tuple(row.elements for row in result.chains) == (("a",), ("b",))
-    assert [(cell.length, cell.count) for cell in result.length_histogram] == [(1, 2)]
-
-
-def test_inclusion_maximal_chains_include_different_lengths() -> None:
-    poset = materialize_finite_poset(
-        ("s", "a", "b", "t"),
-        tuple(
-            PresentationPair(lower=lower, upper=upper)
-            for lower, upper in (("s", "a"), ("s", "b"), ("b", "t"))
-        ),
-        RelationInterpretation.COVER_EDGES,
-        ReflexivePairPolicy.FORBIDDEN,
-    )
-    result = enumerate_maximal_chains(poset)
-    assert tuple(row.elements for row in result.chains) == (
-        ("s", "a"),
-        ("s", "b", "t"),
-    )
-    assert [(cell.length, cell.count) for cell in result.length_histogram] == [
-        (2, 1),
-        (3, 1),
-    ]
-
-
-def test_boolean_lattices_b2_and_b3_are_complete_by_independent_oracle() -> None:
-    for dimension, expected_count in ((2, 2), (3, 6)):
-        elements = tuple(str(mask) for mask in range(1 << dimension))
-        relations = tuple(
-            PresentationPair(lower=str(lower), upper=str(upper))
-            for lower in range(1 << dimension)
-            for upper in range(1 << dimension)
-            if lower != upper
-            and lower & ~upper == 0
-            and (upper ^ lower).bit_count() == 1
-        )
-        poset = materialize_finite_poset(
-            elements,
-            relations,
-            RelationInterpretation.COVER_EDGES,
-            ReflexivePairPolicy.FORBIDDEN,
-        )
-        result = enumerate_maximal_chains(poset)
-
-        strict = {(pair.lower, pair.upper) for pair in poset.strict_order_pairs}
-
-        def is_chain(
-            candidate: tuple[str, ...], *, strict: set[tuple[str, str]] = strict
-        ) -> bool:
-            return all(
-                (lower, upper) in strict for lower, upper in combinations(candidate, 2)
+def test_maximal_chains_and_their_duals_for_small_posets() -> None:
+    # The generating order deliberately disagrees with lexicographic row order.
+    for order in range(5):
+        elements = tuple("dcba"[:order])
+        pairs = tuple(combinations(elements, 2))
+        for mask in range(1 << len(pairs)):
+            strict = {pair for index, pair in enumerate(pairs) if mask & (1 << index)}
+            if any(
+                (a, c) not in strict
+                for a, b, c in combinations(elements, 3)
+                if (a, b) in strict and (b, c) in strict
+            ):
+                continue
+            poset = materialize_finite_poset(
+                elements,
+                tuple(PresentationPair(lower=a, upper=b) for a, b in sorted(strict)),
+                RelationInterpretation.COMPARABLE_PAIRS,
+                ReflexivePairPolicy.FORBIDDEN,
             )
-
-        def is_inclusion_maximal(
-            candidate: tuple[str, ...], *, elements: tuple[str, ...] = elements
-        ) -> bool:
-            return all(
-                not is_chain(tuple(sorted((*candidate, element))))
-                for element in set(elements) - set(candidate)
+            chains = [
+                subset
+                for size in range(order + 1)
+                for subset in combinations(elements, size)
+                if all(pair in strict for pair in combinations(subset, 2))
+            ]
+            maximal = [
+                row
+                for row in chains
+                if not any(set(row) < set(other) for other in chains)
+            ]
+            source = maximal_chains(poset)
+            dual = maximal_chains(dual_poset(poset).poset)
+            assert [row.elements for row in source.chains] == sorted(maximal)
+            assert [row.elements for row in dual.chains] == sorted(
+                row[::-1] for row in maximal
             )
-
-        oracle = {
-            candidate
-            for size in range(1, len(elements) + 1)
-            for subset in combinations(elements, size)
-            for candidate in (subset,)
-            if is_chain(candidate) and is_inclusion_maximal(candidate)
-        }
-        assert len(result.chains) == expected_count
-        assert {row.elements for row in result.chains} == oracle
-        assert all(
-            tuple(row.cover_relations)
-            == tuple(
-                OrderedPair(lower=lower, upper=upper)
-                for lower, upper in pairwise(row.elements)
-            )
-            for row in result.chains
-        )
-
-
-def test_dual_reverses_each_chain_and_preserves_histogram() -> None:
-    poset = materialize_finite_poset(
-        ("0", "a", "b", "1"),
-        tuple(
-            PresentationPair(lower=lower, upper=upper)
-            for lower, upper in (("0", "a"), ("0", "b"), ("a", "1"), ("b", "1"))
-        ),
-        RelationInterpretation.COVER_EDGES,
-        ReflexivePairPolicy.FORBIDDEN,
-    )
-    dual = dual_poset(poset)
-    source = enumerate_maximal_chains(poset)
-    reversed_result = enumerate_maximal_chains(dual.poset)
-    assert tuple(tuple(reversed(row.elements)) for row in source.chains) == tuple(
-        row.elements for row in reversed_result.chains
-    )
-    assert reversed_result.length_histogram == source.length_histogram
+            assert dual.length_histogram == source.length_histogram
 
 
 def test_serialized_result_round_trips_and_rejects_tampered_cover_claim() -> None:

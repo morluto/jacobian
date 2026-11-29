@@ -741,6 +741,13 @@ def to_power_series(series: TruncatedLaurentWindow) -> LaurentToPowerSeriesResul
             code="local_series.power_series_parent",
             message="power-series conversion requires the finite center zero parent",
         )
+    first_negative = series.first_negative_exponent()
+    if first_negative is not None:
+        return LaurentToPowerSeriesResult.model_construct(
+            status="HAS_NEGATIVE_EXPONENTS",
+            source=series,
+            first_negative_exponent=first_negative,
+        )
     if not 1 <= series.precision <= MAX_TRUNCATION_ORDER:
         raise OperationResourceAdmissionError(
             location=("series", "precision"),
@@ -762,31 +769,13 @@ def to_power_series(series: TruncatedLaurentWindow) -> LaurentToPowerSeriesResul
                 code="local_series.power_series_coefficient_bound",
                 message=str(error),
             ) from error
-    first_negative = next(
-        (
-            series.valuation_lower + index
-            for index, coefficient in enumerate(series.coefficients)
-            if series.valuation_lower + index < 0 and coefficient.num != 0
-        ),
-        None,
-    )
-    if first_negative is not None:
-        return LaurentToPowerSeriesResult(
-            status="HAS_NEGATIVE_EXPONENTS",
-            source=series,
-            first_negative_exponent=first_negative,
-        )
-    coefficients = [CanonicalRational(num=0, den=1) for _ in range(series.precision)]
-    for index, coefficient in enumerate(series.coefficients):
-        exponent = series.valuation_lower + index
-        if 0 <= exponent < series.precision:
-            coefficients[exponent] = coefficient
+    padding = (CanonicalRational(num=0, den=1),) * max(0, series.valuation_lower)
     power_series = TruncatedSeries.model_construct(
         variable=series.variable,
         truncation_order=series.precision,
-        coefficients=tuple(coefficients),
+        coefficients=padding + series.coefficients[max(0, -series.valuation_lower) :],
     )
-    return LaurentToPowerSeriesResult(
+    return LaurentToPowerSeriesResult.model_construct(
         status="CONVERTED",
         source=series,
         result=power_series,

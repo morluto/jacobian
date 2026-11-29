@@ -135,6 +135,15 @@ class SetFunction(StrictModel):
         seen: dict[int, int] = {}
         duplicate: tuple[int, int] | None = None
         for index, entry in enumerate(entries):
+            if not isinstance(entry, SetFunctionEntry):
+                raise _validation_error(
+                    "table_entry_type", f"entries[{index}] must be a set-function entry"
+                )
+            if any(type(element) is not int for element in entry.subset):
+                raise _validation_error(
+                    "subset_element_type",
+                    f"entries[{index}].subset elements must be integers",
+                )
             if len(entry.subset) != len(set(entry.subset)):
                 raise _validation_error(
                     "subset_elements_not_unique",
@@ -168,13 +177,29 @@ class SetFunction(StrictModel):
 
         return seen
 
+    def _validated_entry_value(self, index: int) -> CanonicalRational:
+        value = self.entries[index].value
+        try:
+            if (
+                not isinstance(value, CanonicalRational)
+                or type(value.num) is not int
+                or type(value.den) is not int
+            ):
+                raise ValueError("expected a canonical rational")
+            return CanonicalRational.model_validate(value)
+        except ValueError as error:
+            raise _validation_error(
+                "table_entry_value",
+                f"entries[{index}].value must be a canonical rational",
+            ) from error
+
     def _values_at_masks(self, masks: tuple[int, ...]) -> tuple[CanonicalRational, ...]:
         missing = set(masks)
         values: dict[int, CanonicalRational] = {}
-        for entry in self.entries:
+        for index, entry in enumerate(self.entries):
             mask = _subset_mask(entry.subset)
             if mask in missing:
-                values[mask] = entry.value
+                values[mask] = self._validated_entry_value(index)
                 missing.remove(mask)
                 if not missing:
                     return tuple(values[mask] for mask in masks)

@@ -37,10 +37,12 @@ def _admit_table(function: SetFunction) -> dict[int, int]:
 
 def _scan_table(function: SetFunction) -> tuple[Fraction, ...]:
     order = _admit_table(function)
-    for entry in function.entries:
+    table: list[Fraction] = []
+    for mask in range(len(order)):
+        value = _admit_value(function, order[mask])
         try:
             require_bounded_rational(
-                entry.value,
+                value,
                 max_digits=MAX_SUBMODULAR_SCAN_VALUE_DIGITS,
                 label="set-function scan value",
             )
@@ -50,10 +52,19 @@ def _scan_table(function: SetFunction) -> tuple[Fraction, ...]:
                 code="submodular_opt.scan_value_height_exceeded",
                 message=str(error),
             ) from error
+        table.append(value.as_fraction())
+    return tuple(table)
 
-    return tuple(
-        function.entries[order[mask]].value.as_fraction() for mask in range(len(order))
-    )
+
+def _admit_value(function: SetFunction, index: int) -> CanonicalRational:
+    try:
+        return function._validated_entry_value(index)
+    except PydanticCustomError as error:
+        raise OperationDomainValidationError(
+            location=("function", "entries", index, "value"),
+            code=error.type,
+            message=error.message(),
+        ) from error
 
 
 def evaluate_set_function(
@@ -69,7 +80,7 @@ def evaluate_set_function(
         ) from error
     index = _admit_table(function)[_subset_mask(subset)]
     return SetFunctionEvalResult.model_construct(
-        function=function, subset=subset, value=function.entries[index].value
+        function=function, subset=subset, value=_admit_value(function, index)
     )
 
 

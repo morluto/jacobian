@@ -1,6 +1,7 @@
 """Deterministic generalized exact-cover continuation tests."""
 
 import time
+from itertools import combinations
 from threading import Event
 
 import pytest
@@ -287,3 +288,52 @@ def test_shard_semantic_rejections_are_owner_typed() -> None:
             )
         )
     assert combine_error.value.errors()[0]["loc"] == ("child_results",)
+
+
+def test_one_node_continuations_enumerate_each_small_cover_once() -> None:
+    # Every nonempty row on {p, q, s} that contains a primary item.
+    possible_rows = tuple(
+        ExactCoverRow(row_id=str(index), items=items)
+        for index, items in enumerate(
+            (("p",), ("q",), ("p", "q"), ("p", "s"), ("q", "s"), ("p", "q", "s"))
+        )
+    )
+    for row_count in range(len(possible_rows) + 1):
+        for rows in combinations(possible_rows, row_count):
+            instance = GeneralizedExactCoverInstance(
+                primary_items=("p", "q"), secondary_items=("s",), rows=rows
+            )
+            expected = set()
+            for size in range(len(rows) + 1):
+                for selection in combinations(rows, size):
+                    items = [item for row in selection for item in row.items]
+                    if (
+                        items.count("p") == items.count("q") == 1
+                        and items.count("s") <= 1
+                    ):
+                        expected.add(tuple(row.row_id for row in selection))
+
+            pending = [_root(instance)]
+            found: list[tuple[str, ...]] = []
+            seen: set[tuple[str, ...]] = set()
+            while pending:
+                shard = pending.pop()
+                assert shard.fixed_row_prefix not in seen
+                seen.add(shard.fixed_row_prefix)
+                result = find_generalized_exact_cover(
+                    instance, search_node_limit=1, shard=shard
+                )
+                if result.status == "FOUND":
+                    assert result.selected_row_ids is not None
+                    found.append(result.selected_row_ids)
+                elif result.status == "UNKNOWN":
+                    split = split_generalized_exact_cover_shard(
+                        GeneralizedExactCoverShardSplitRequest(
+                            instance=instance, shard=shard
+                        )
+                    )
+                    assert result.unresolved_frontier == split.children
+                    for child in split.children:
+                        assert child.fixed_row_prefix[:-1] == shard.fixed_row_prefix
+                    pending.extend(split.children)
+            assert sorted(found) == sorted(expected)

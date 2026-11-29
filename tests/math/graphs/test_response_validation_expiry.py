@@ -14,6 +14,7 @@ from jacobian._execution import (
 from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian.math.graphs.optimization import _chromatic_number, _invariants
 from jacobian.math.graphs.optimization._coloring_models import (
+    GraphChromaticNumberOutput,
     GraphChromaticNumberRequest,
 )
 from jacobian.math.graphs.optimization._models import GraphOptimizationRequest
@@ -54,8 +55,17 @@ def test_control_expiry_after_real_response_validation(
         request: Any = GraphChromaticNumberRequest.model_validate(
             {"graph": graph, "resource_budget": {"wall_seconds": 1}}
         )
-        expected = module.CHROMATIC_NUMBER_OPERATION.run(request)
-        payload = expected.model_dump(mode="json", exclude={"vertices"}) | {
+        result_model: Any = GraphChromaticNumberOutput
+        payload = {
+            "status": "EXACT",
+            "order": 2,
+            "chromatic_number": 2,
+            "lower_bound": 2,
+            "upper_bound": 2,
+            "coloring": {"a": 0, "b": 1},
+            "solver_status": "SPECIAL_CASE",
+            "tested": [],
+            "detail": "One edge requires two colors",
             "lower_clique": ["a", "b"],
             "refutation": "",
         }
@@ -66,13 +76,16 @@ def test_control_expiry_after_real_response_validation(
             {"graph": graph, "resource_budget": {"wall_seconds": 1}}
         )
         expected = module._clique_execute_kernel(request)
+        result_model = type(expected)
         payload = expected.model_dump(mode="json")
         execute = module._clique_execute
     response = _completed(stdout=encode_worker_result_frame(payload))
     monkeypatch.setattr(module, "run_bounded_process", lambda *a, **_kwargs: response)
     now = [0.0]
     event = Event()
-    original = type(expected).model_validate
+    original = result_model.model_validate
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    assert execute(request).status == "EXACT"
 
     def delayed(cls: Any, value: Any, *args: Any, **kwargs: Any) -> Any:
         result = original(value, *args, **kwargs)
@@ -82,8 +95,7 @@ def test_control_expiry_after_real_response_validation(
             now[0] = 2.0
         return result
 
-    monkeypatch.setattr(type(expected), "model_validate", classmethod(delayed))
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(result_model, "model_validate", classmethod(delayed))
     with request_cancellation(event):
         if cancel:
             with pytest.raises(OperationExecutionCancelledError):

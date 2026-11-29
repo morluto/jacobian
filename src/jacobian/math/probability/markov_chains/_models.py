@@ -137,21 +137,28 @@ class MixingTimeResult(StrictModel):
 
     @model_validator(mode="after")
     def bind_search_result(self) -> Self:
+        epsilon = self.epsilon.as_fraction()
+        if not 0 < epsilon <= 1:
+            raise _validation_error(
+                "mixing_epsilon_out_of_range", "epsilon must lie in (0, 1]"
+            )
         distance = (
             None
             if self.max_total_variation_distance is None
             else self.max_total_variation_distance.as_fraction()
         )
-        if distance is not None and not 0 <= distance <= 1:
+        if distance is not None and not 0 <= distance < 1:
             raise _validation_error(
                 "mixing_distance_out_of_range",
-                "total-variation distance must lie in [0, 1]",
+                "distance to an ergodic chain's positive stationary distribution must lie in [0, 1)",
             )
         if self.status == "FOUND":
             if (
                 self.mixing_time is None
                 or distance is None
-                or distance > self.epsilon.as_fraction()
+                or self.mixing_time > self.max_steps
+                or (epsilon == 1 and self.mixing_time != 0)
+                or distance > epsilon
                 or self.steps_examined != self.mixing_time + 1
             ):
                 raise _validation_error(
@@ -162,7 +169,7 @@ class MixingTimeResult(StrictModel):
             if (
                 self.mixing_time is not None
                 or distance is None
-                or distance <= self.epsilon.as_fraction()
+                or distance <= epsilon
                 or self.steps_examined != self.max_steps + 1
             ):
                 raise _validation_error(

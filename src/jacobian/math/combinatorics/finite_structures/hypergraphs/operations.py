@@ -3,9 +3,16 @@
 import unicodedata
 from fractions import Fraction
 from itertools import combinations
+from time import monotonic
 
 from jacobian._exact import CanonicalRational
-from jacobian._execution import lease_operation_phases, require_execution_deadline
+from jacobian._execution import (
+    current_request_execution,
+    execution_deadline,
+    lease_operation_phases,
+    request_execution,
+    require_execution_deadline,
+)
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
@@ -265,35 +272,41 @@ def verify_independence_number(claim: HypergraphIndependenceResult) -> bool:
         claim.resource_budget, HypergraphIndependenceBudget
     ):
         return False
+    if current_request_execution() is None:
+        with request_execution(monotonic()):
+            return verify_independence_number(claim)
+
+    wall_seconds = claim.resource_budget.wall_seconds
+    deadline = execution_deadline(wall_seconds)
+    try:
+        claim._require_source_claim()
+    except (AttributeError, TypeError, ValueError):
+        require_execution_deadline(deadline)
+        return False
+    if claim.status != "EXACT":
+        require_execution_deadline(deadline)
+        return False
+    evidence = _check_for_larger_witness(claim.hypergraph, claim.upper_bound)
+    require_execution_deadline(deadline)
+    if evidence is not _ThresholdEvidence.REQUIRES_SOLVER:
+        return evidence is _ThresholdEvidence.NO_LARGER_WITNESS
+    _admit_independence(claim.hypergraph)
     from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_z3 import (
         EVIDENCE_RESPONSE_BYTES,
         refutation_work_budget,
         verify_independence_upper_bound,
     )
 
-    work_limit = refutation_work_budget(claim.resource_budget.wall_seconds)
+    work_limit = refutation_work_budget(wall_seconds)
     lease = lease_operation_phases(
-        claim.resource_budget.wall_seconds,
+        wall_seconds,
         admitted_response_bytes=EVIDENCE_RESPONSE_BYTES,
         validation_work=work_limit,
     )
-    try:
-        claim._require_source_claim()
-    except (AttributeError, TypeError, ValueError):
-        require_execution_deadline(lease.operation_deadline)
-        return False
-    if claim.status != "EXACT":
-        require_execution_deadline(lease.operation_deadline)
-        return False
-    evidence = _check_for_larger_witness(claim.hypergraph, claim.upper_bound)
-    require_execution_deadline(lease.operation_deadline)
-    if evidence is not _ThresholdEvidence.REQUIRES_SOLVER:
-        return evidence is _ThresholdEvidence.NO_LARGER_WITNESS
-    _admit_independence(claim.hypergraph)
     proven = verify_independence_upper_bound(
         claim.hypergraph, claim.upper_bound, lease=lease, work_limit=work_limit
     )
-    require_execution_deadline(lease.operation_deadline)
+    require_execution_deadline(deadline)
     return proven
 
 

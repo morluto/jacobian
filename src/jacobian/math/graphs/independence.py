@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+from time import monotonic
 from typing import Literal, Self, get_args
 
 from pydantic import Field, StrictInt, model_validator
 
-from jacobian._execution import lease_operation_phases, require_execution_deadline
+from jacobian._execution import (
+    current_request_execution,
+    execution_deadline,
+    lease_operation_phases,
+    request_execution,
+    require_execution_deadline,
+)
 from jacobian._models import StrictModel
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.graphs._independence_checks import _check_optimality, _Optimality
@@ -225,20 +232,12 @@ def verify_independence_number(
     resource_budget: IndependenceNumberBudget | None = None,
 ) -> bool:
     """Check an optimum claim, escalating unresolved components to exact feasibility."""
-    from jacobian.math.graphs._independence_z3 import (
-        _verification_stdout_limit,
-        _verify_upper_bound,
-    )
+    if current_request_execution() is None:
+        with request_execution(monotonic()):
+            return verify_independence_number(claim, resource_budget=resource_budget)
 
     budget = resource_budget or IndependenceNumberBudget()
-    stdout_limit = _verification_stdout_limit(claim.graph)
-    work_limit = min(16_000_000, 4_000_000 * budget.wall_seconds)
-    lease = lease_operation_phases(
-        budget.wall_seconds,
-        admitted_response_bytes=stdout_limit,
-        validation_work=work_limit,
-    )
-    deadline = lease.operation_deadline
+    deadline = execution_deadline(budget.wall_seconds)
     try:
         claim._require_result_shape()
     except ValueError:
@@ -253,6 +252,18 @@ def verify_independence_number(
     if evidence is not _Optimality.UNRESOLVED:
         return evidence is _Optimality.ESTABLISHED
 
+    from jacobian.math.graphs._independence_z3 import (
+        _verification_stdout_limit,
+        _verify_upper_bound,
+    )
+
+    stdout_limit = _verification_stdout_limit(claim.graph)
+    work_limit = min(16_000_000, 4_000_000 * budget.wall_seconds)
+    lease = lease_operation_phases(
+        budget.wall_seconds,
+        admitted_response_bytes=stdout_limit,
+        validation_work=work_limit,
+    )
     return _verify_upper_bound(
         claim.graph,
         claim.optimum_value,

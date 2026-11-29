@@ -1,6 +1,7 @@
 """A real valid worker result expiring during parsing is not malformed output."""
 
 import time
+from functools import partial
 from threading import Event
 from typing import Any
 
@@ -10,6 +11,7 @@ from jacobian._execution import (
     OperationExecutionCancelledError,
     OperationExecutionTimeoutError,
     request_cancellation,
+    request_execution,
 )
 from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian.math.graphs.optimization import _chromatic_number, _invariants
@@ -199,6 +201,41 @@ def test_hypergraph_worker_timeout_is_not_solver_error(
         module.solve_independence_number(
             source, HypergraphIndependenceBudget(wall_seconds=1)
         )
+
+
+@pytest.mark.parametrize("hypergraph", [False, True])
+def test_local_independence_verification_uses_the_remaining_deadline(
+    monkeypatch: pytest.MonkeyPatch, hypergraph: bool
+) -> None:
+    if hypergraph:
+        from jacobian.math.combinatorics.finite_structures.hypergraphs import (
+            FiniteHypergraph,
+            independence_number,
+            verify_independence_number,
+        )
+
+        claim = independence_number(FiniteHypergraph(vertices=("a", "b"), edges=()))
+        verify = partial(verify_independence_number, claim)
+    else:
+        from jacobian.math.graphs import (
+            independence_number as graph_independence_number,
+        )
+        from jacobian.math.graphs import (
+            verify_independence_number as verify_graph_independence,
+        )
+
+        graph_claim = graph_independence_number(
+            SimpleUndirectedGraph(vertices=("a", "b"), edges=())
+        )
+        verify = partial(verify_graph_independence, graph_claim)
+
+    now = [103.5]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    with request_execution(100.0):
+        assert verify()
+        now[0] = 105.0
+        with pytest.raises(OperationExecutionTimeoutError):
+            verify()
 
 
 @pytest.mark.parametrize("cancel", [False, True])

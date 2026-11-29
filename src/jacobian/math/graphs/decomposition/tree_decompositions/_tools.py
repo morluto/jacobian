@@ -66,12 +66,6 @@ def compute_reroot(request: RerootRequest) -> RerootResult:
 
 
 def compute_restrict(request: RestrictRequest) -> TreeDecomposition:
-    if not set(request.subset).issubset(request.decomposition.graph.vertices):
-        raise OperationDomainValidationError(
-            location=("subset",),
-            code="graph.subset_must_contain_only_declared_source_vertice",
-            message="subset must contain only declared source vertices",
-        )
     return restrict(request.decomposition, frozenset(request.subset))
 
 

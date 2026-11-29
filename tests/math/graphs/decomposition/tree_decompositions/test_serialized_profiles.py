@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from itertools import combinations
 from typing import Any
 
 import pytest
@@ -78,3 +79,24 @@ def test_single_bag_empty_edge_profiles() -> None:
     ]
     with pytest.raises(ValidationError):
         type(occurrence).model_validate_json(json.dumps(payload))
+
+
+def test_occurrence_edges_are_bound_to_source_tree_adjacency() -> None:
+    nodes = ("a", "b", "c", "d")
+    source = TreeDecomposition(
+        graph=SimpleUndirectedGraph(vertices=("v",), edges=()),
+        tree_nodes=nodes,
+        tree_edges=(("b", "a"), ("b", "c"), ("d", "c")),
+        bags=(("v",),) * len(nodes),
+    )
+    profile = vertex_occurrences(source)
+    edges = {frozenset(edge) for edge in source.tree_edges}
+    for pair in combinations(nodes, 2):
+        payload = profile.model_dump(mode="json")
+        payload["occurrences"][0]["edges"] = [pair]
+        if frozenset(pair) in edges:
+            decoded = type(profile).model_validate_json(json.dumps(payload))
+            assert not verify_vertex_occurrences(decoded)
+        else:
+            with pytest.raises(ValidationError, match="source tree edges"):
+                type(profile).model_validate_json(json.dumps(payload))

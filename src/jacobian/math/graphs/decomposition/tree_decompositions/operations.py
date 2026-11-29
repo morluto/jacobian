@@ -307,7 +307,11 @@ def restrict(td: TreeDecomposition, subset: frozenset[str]) -> TreeDecomposition
     redundant tree nodes. Bind the result to the induced source graph G[S]."""
     _admit_decomposition(td)
     if not subset.issubset(set(td.graph.vertices)):
-        raise ValueError("subset must contain only declared source vertices")
+        raise OperationDomainValidationError(
+            location=("subset",),
+            code="graph.subset_must_contain_only_declared_source_vertice",
+            message="subset must contain only declared source vertices",
+        )
     # New source graph induced by S.
     keep_list = [v for v in td.graph.vertices if v in subset]
     new_edges = [(a, b) for a, b in td.graph.edges if a in subset and b in subset]
@@ -324,47 +328,40 @@ def restrict(td: TreeDecomposition, subset: frozenset[str]) -> TreeDecomposition
             tree_edges=(),
             bags=((),),
         )
-    # Cleanup: remove empty bags, contracting through deleted internal nodes
-    # to keep the tree connected.
-    keep_indices = [i for i, bag in enumerate(new_bags) if bag]
-    active_nodes = set(keep_indices)
-    int_edges = _int_edges(td)
-    adjacency: dict[int, list[int]] = {i: [] for i in range(len(td.tree_nodes))}
-    for a, b in int_edges:
+    # Contract each empty bag toward the nearest retained ancestor. Connecting
+    # each surviving branch to that ancestor preserves a tree even when an
+    # empty bag separates three or more nonempty branches.
+    active_nodes = {i for i, bag in enumerate(new_bags) if bag}
+    adjacency: list[list[int]] = [[] for _ in td.tree_nodes]
+    for a, b in _int_edges(td):
         adjacency[a].append(b)
         adjacency[b].append(a)
-    # Build edges by contracting through deleted nodes: for each pair of
-    # active nodes, check if there's a path through deleted nodes.
-    new_edges_list: list[tuple[int, int]] = []
-    visited_edges: set[tuple[int, int]] = set()
-    for i in keep_indices:
-        # Traverse from node i through deleted nodes to find all active neighbors.
-        stack: list[tuple[int, set[int]]] = [(i, set())]
-        while stack:
-            node, path = stack.pop()
-            for neighbor in adjacency[node]:
-                if neighbor in active_nodes and neighbor != i:
-                    edge = (min(i, neighbor), max(i, neighbor))
-                    if edge not in visited_edges:
-                        new_edges_list.append(edge)
-                        visited_edges.add(edge)
-                elif neighbor not in active_nodes and neighbor not in path:
-                    stack.append((neighbor, path | {node}))
-    # Prune redundant leaves: leaf whose bag is a subset of its neighbor.
-    # Build adjacency from new_edges_list for the active subgraph
+    root = min(active_nodes)
     active_adj: dict[int, list[int]] = {i: [] for i in active_nodes}
-    for a, b in new_edges_list:
-        active_adj[a].append(b)
-        active_adj[b].append(a)
+    stack = [(root, -1, root)]
+    while stack:
+        node, parent, ancestor = stack.pop()
+        for neighbor in adjacency[node]:
+            if neighbor == parent:
+                continue
+            if neighbor in active_nodes:
+                active_adj[ancestor].append(neighbor)
+                active_adj[neighbor].append(ancestor)
+                stack.append((neighbor, node, neighbor))
+            else:
+                stack.append((neighbor, node, ancestor))
     _prune_redundant_leaves(active_nodes, active_adj, new_bags)
     final_nodes = sorted(active_nodes)
     result_nodes = tuple(td.tree_nodes[i] for i in final_nodes)
-    result_edges = []
-    for a, b in new_edges_list:
-        if a in active_nodes and b in active_nodes:
-            la, lb = td.tree_nodes[a], td.tree_nodes[b]
-            result_edges.append((la, lb) if la <= lb else (lb, la))
-    result_edges = sorted(set(result_edges))
+    result_edges = sorted(
+        (
+            min(td.tree_nodes[a], td.tree_nodes[b]),
+            max(td.tree_nodes[a], td.tree_nodes[b]),
+        )
+        for a in final_nodes
+        for b in active_adj[a]
+        if b in active_nodes and a < b
+    )
     result_bags = tuple(new_bags[i] for i in final_nodes)
     return TreeDecomposition(
         graph=new_graph,

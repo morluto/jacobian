@@ -8,5 +8,6 @@ from pydantic import StringConstraints
 
 Sha256Digest = Annotated[
     str,
-    StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$", strict=True),
+    # The length also rules out a final newline in JSON Schema regex engines.
+    StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$", max_length=71, strict=True),
 ]

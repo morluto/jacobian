@@ -281,7 +281,7 @@ def _profile_and_admit_output(
     poset: FinitePoset,
     outgoing: dict[str, list[str]],
     source_validation_work: int,
-) -> tuple[int, int, tuple[tuple[int, int], ...]]:
+) -> tuple[tuple[int, int], ...]:
     if poset.elements:
         (
             total,
@@ -341,7 +341,7 @@ def _profile_and_admit_output(
                 f"{MAX_MAXIMAL_CHAIN_WORK}"
             ),
         )
-    return total, total_elements, histogram
+    return histogram
 
 
 def enumerate_maximal_chains(poset: FinitePoset) -> MaximalChainEnumerationResult:
@@ -353,51 +353,41 @@ def enumerate_maximal_chains(poset: FinitePoset) -> MaximalChainEnumerationResul
         outgoing[relation.lower].append(relation.upper)
     for targets in outgoing.values():
         targets.sort()
-    _, _, admitted_histogram = _profile_and_admit_output(
+    admitted_histogram = _profile_and_admit_output(
         poset, outgoing, source_validation_work
     )
-    if not poset.elements:
-        request_checkpoint("before maximal-chain result construction")
-        return MaximalChainEnumerationResult(
-            poset=poset,
-            chains=(MaximalChainRow(elements=(), cover_relations=(), length=0),),
-            length_histogram=tuple(
-                ChainLengthCount(length=length, count=count)
-                for length, count in admitted_histogram
-            ),
-        )
-    chains: list[tuple[str, ...]] = []
+    rows: list[MaximalChainRow] = []
 
     def visit(path: list[str]) -> None:
         request_checkpoint("during maximal-chain materialization")
-        targets = outgoing[path[-1]]
-        if not targets:
-            chains.append(tuple(path))
+        if path and outgoing[path[-1]]:
+            for target in outgoing[path[-1]]:
+                path.append(target)
+                visit(path)
+                path.pop()
             return
-        for target in targets:
-            path.append(target)
-            visit(path)
-            path.pop()
-
-    for minimal in poset.minimal_elements:
-        visit([minimal])
-    rows = tuple(
-        MaximalChainRow(
-            elements=chain,
-            cover_relations=tuple(
-                OrderedPair(lower=lower, upper=upper)
-                for lower, upper in pairwise(chain)
-            ),
-            lower_endpoint=chain[0],
-            upper_endpoint=chain[-1],
-            length=len(chain),
+        rows.append(
+            MaximalChainRow(
+                elements=tuple(path),
+                cover_relations=tuple(
+                    OrderedPair(lower=lower, upper=upper)
+                    for lower, upper in pairwise(path)
+                ),
+                lower_endpoint=path[0] if path else None,
+                upper_endpoint=path[-1] if path else None,
+                length=len(path),
+            )
         )
-        for chain in chains
-    )
+
+    if poset.elements:
+        for minimal in poset.minimal_elements:
+            visit([minimal])
+    else:
+        visit([])
     request_checkpoint("before maximal-chain result construction")
     return MaximalChainEnumerationResult(
         poset=poset,
-        chains=rows,
+        chains=tuple(rows),
         length_histogram=tuple(
             ChainLengthCount(length=length, count=count)
             for length, count in admitted_histogram

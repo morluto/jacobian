@@ -264,3 +264,21 @@ def test_design_requests_validate_axes() -> None:
             weights=(R.from_fraction(Fraction(1)),),
             strength=9,
         )
+
+
+@pytest.mark.parametrize("dimension", (1, 2, 1024))
+def test_single_signed_axis_first_moment(dimension: int) -> None:
+    vector = (0,) * (dimension - 1) + (-1,)
+    result = spherical_design_verify(
+        VectorFamily(dimension=dimension, vectors=(vector,)), _uniform(1), 1
+    )
+    assert result.first_failure == (0,) * (dimension - 1) + (1,)
+    assert result.moment_count == dimension
+
+
+@pytest.mark.parametrize("node", ((0, 0), (1, 1), (2, 0)))
+def test_sphere_excludes_nonunit_nodes(node: tuple[int, int]) -> None:
+    with pytest.raises(OperationDomainValidationError):
+        spherical_design_verify(
+            VectorFamily(dimension=2, vectors=(node,)), _uniform(1), 1
+        )

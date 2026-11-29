@@ -55,6 +55,29 @@ class CoherenceResult(VectorFamily):
     coherence_squared: CanonicalRational
     maximizing_pair: tuple[int, int] | None
 
+    @model_validator(mode="after")
+    def require_attaining_pair(self) -> Self:
+        value = self.coherence_squared.as_fraction()
+        if self.maximizing_pair is None:
+            valid = len(self.vectors) < 2 and value == 0
+        else:
+            i, j = self.maximizing_pair
+            valid = 0 <= i < j < len(self.vectors)
+            if valid:
+                left, right = self.vectors[i], self.vectors[j]
+                norm_product = sum(x * x for x in left) * sum(y * y for y in right)
+                valid = (
+                    norm_product > 0
+                    and value * norm_product
+                    == sum(x * y for x, y in zip(left, right, strict=True)) ** 2
+                )
+        if not valid:
+            raise PydanticCustomError(
+                "frames.coherence_pair",
+                "maximizing pair must attain the retained squared coherence",
+            )
+        return self
+
     @classmethod
     def _from_kernel(
         cls,
@@ -74,6 +97,16 @@ class CoherenceResult(VectorFamily):
 
 class FramePotentialResult(VectorFamily):
     potential: ExactInteger
+
+    @model_validator(mode="after")
+    def require_energy_bounds(self) -> Self:
+        norms = [sum(x * x for x in vector) for vector in self.vectors]
+        if not sum(n * n for n in norms) <= self.potential <= sum(norms) ** 2:
+            raise PydanticCustomError(
+                "frames.potential_bounds",
+                "potential contradicts the retained squared norms",
+            )
+        return self
 
     @classmethod
     def _from_kernel(
@@ -122,6 +155,23 @@ class TightEquiangularProfileResult(VectorFamily):
                 "frames.profile_shape",
                 "equiangular frames with at least one vector pair require the "
                 "common squared inner product",
+            )
+        if self.tight_constant is not None:
+            energy = sum(x * x for vector in self.vectors for x in vector)
+            if self.tight_constant * self.dimension != energy or (
+                self.dimension == 0 and self.tight_constant != 0
+            ):
+                raise PydanticCustomError(
+                    "frames.profile_shape",
+                    "tight constant must reproduce the operator trace",
+                )
+        if self.common_squared_inner_product is not None and (
+            len(self.vectors) < 2
+            or not 0 <= self.common_squared_inner_product.as_fraction() <= 1
+        ):
+            raise PydanticCustomError(
+                "frames.profile_shape",
+                "common normalized overlap needs a vector pair and must lie in the unit interval",
             )
         return self
 
@@ -408,19 +458,17 @@ class SphericalDesignResult(SphericalDesignRequest):
 
     @model_validator(mode="after")
     def require_design_shape(self) -> Self:
-        if self.is_design != (self.first_failure is None):
-            raise PydanticCustomError(
-                "frames.design_shape",
-                "design status must agree with the failure ledger",
-            )
-        if self.first_failure is not None and (
-            len(self.first_failure) != self.family.dimension
-            or sum(self.first_failure) < 1
-            or sum(self.first_failure) > self.strength
+        from ._spherical import signed_axis_moments
+
+        count, failure = signed_axis_moments(self.family, self.weights, self.strength)
+        if (self.moment_count, self.first_failure, self.is_design) != (
+            count,
+            failure,
+            failure is None,
         ):
             raise PydanticCustomError(
-                "frames.design_failure_shape",
-                "a failure witness must be a checked monomial exponent tuple",
+                "frames.design_shape",
+                "moment ledger must agree with the weighted source nodes",
             )
         return self
 

@@ -148,3 +148,29 @@ def test_padding_zero_vectors_preserves_gram_until_the_cell_budget() -> None:
     with pytest.raises(OperationResourceAdmissionError) as error:
         verify_gram(padded)
     assert error_code(error.value) == "frames.vector_cell_budget"
+
+
+@pytest.mark.parametrize("count", (1, 31, 1449, 2048))
+def test_repeated_scalar_frame_potential_is_squared_energy(count: int) -> None:
+    source = VectorFamily(dimension=1, vectors=((2,),) * count)
+    assert frame_potential(source).potential == (4 * count) ** 2
+
+
+@pytest.mark.parametrize(
+    "update",
+    (
+        {"entries": ((True,),)},
+        {"entries": ((1.0,),)},
+        {"row_count": True},
+        {"domain": "QQ"},
+    ),
+)
+def test_gram_verification_requires_exact_integer_matrix(
+    update: dict[str, object],
+) -> None:
+    from jacobian.math.topology.frames.operations import verify_gram
+
+    claim = gram(VectorFamily(dimension=1, vectors=((1,),)))
+    assert not verify_gram(
+        claim.model_copy(update={"gram": claim.gram.model_copy(update=update)})
+    )

@@ -158,19 +158,9 @@ def _admit(
     )
     intermediate_bits = 4 * max(result_bits, minor_bits)
     work = (2 * m + 4) * n**3 + m * n * n + m
-    retained_scalars = (
-        *(
-            entry
-            for matrix in system.matrices
-            for row in matrix.entries
-            for entry in row
-        ),
-        *system.rhs,
-        *multipliers,
-    )
     output_digits = 2 * sum(
         _component_digits(abs(component).bit_length())
-        for q in retained_scalars
+        for q in scalars
         for component in (q.num, q.den)
     ) + 2 * m * n * n * _component_digits(result_bits)
     _check_budgets(

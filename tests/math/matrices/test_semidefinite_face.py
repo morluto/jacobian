@@ -1,8 +1,9 @@
 """Defining feasible-set and reconstruction identities for exposed faces."""
 
 from collections import UserDict
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from fractions import Fraction
+from itertools import groupby, repeat
 
 import pytest
 from pydantic import ValidationError
@@ -19,9 +20,9 @@ from jacobian.math.matrices.semidefinite import (
     reduce_exposed_face,
 )
 from jacobian.math.matrices.semidefinite._models import (
-    _MAX_EQUALITIES,
     SemidefiniteFaceReductionRequest,
 )
+from jacobian.math.matrices.semidefinite.values import MAX_SEMIDEFINITE_EQUALITIES
 from jacobian.math.matrices.values import RationalMatrix, rational_matrix_from_fractions
 
 
@@ -260,230 +261,146 @@ def test_shape_validation_and_zero_cone_has_no_proper_exposure() -> None:
     assert domain_error.value.errors()[0]["type"] == "matrix.shape_mismatch"
 
 
-def test_raw_request_preflight_rejects_over_budget_cells() -> None:
-    # Dense cell envelope.
-    with pytest.raises(ValidationError) as exc_info:
-        SemidefiniteFaceReductionRequest.model_validate(
-            {
-                "system": {
-                    "order": 128,
-                    "matrices": [{}] * 128,
-                    "rhs": [{"num": "0", "den": "1"}] * 128,
-                },
-                "multipliers": [{"num": "1", "den": "1"}] * 128,
-            }
-        )
-    assert exc_info.value.errors()[0]["type"] == "semidefinite.face_cell_envelope"
-
-
-def test_raw_request_preflight_rejects_oversized_scalar_lists() -> None:
-    zero = {"num": "0", "den": "1"}
-    # Equality-count envelope sized by the owning constant.
-    with pytest.raises(ValidationError) as exc_info:
-        SemidefiniteFaceReductionRequest.model_validate(
-            {
-                "system": {
-                    "order": 1,
-                    "matrices": [{"entries": [[zero]]}],
-                    "rhs": [zero] * (_MAX_EQUALITIES + 1),
-                },
-                "multipliers": [zero],
-            }
-        )
-    assert exc_info.value.errors()[0]["type"] == "semidefinite.face_equality_envelope"
-
-
-def test_raw_request_preflight_scans_mapping_wrapped_system() -> None:
-    payload = UserDict(
-        {
-            "system": UserDict(
-                {
-                    "order": 128,
-                    "matrices": [{}] * 128,
-                    "rhs": [{"num": "0", "den": "1"}] * 128,
-                }
-            ),
-            "multipliers": [{"num": "1", "den": "1"}] * 128,
-        }
-    )
-    # Dense cell envelope.
-    with pytest.raises(ValidationError) as exc_info:
+@pytest.mark.parametrize("wrap", (list, tuple, iter))
+@pytest.mark.parametrize("axis", ("matrices", "rhs", "multipliers"))
+def test_equality_count_has_the_same_bound_for_every_input_axis(
+    axis: str, wrap: Callable[[Iterable[object]], object]
+) -> None:
+    zero = _q(0)
+    system: dict[str, object] = {"order": 0, "matrices": (), "rhs": ()}
+    payload: dict[str, object] = {"system": system, "multipliers": ()}
+    target = payload if axis == "multipliers" else system
+    item: object = {"entries": ()} if axis == "matrices" else zero
+    target[axis] = wrap(repeat(item, MAX_SEMIDEFINITE_EQUALITIES + 1))
+    with pytest.raises(ValidationError) as exc:
         SemidefiniteFaceReductionRequest.model_validate(payload)
-    assert exc_info.value.errors()[0]["type"] == "semidefinite.face_cell_envelope"
+    assert exc.value.errors()[0]["type"] == "semidefinite.face_equality_envelope"
+
+
+@pytest.mark.parametrize("wrap", (list, tuple))
+@pytest.mark.parametrize("axis", ("rhs", "multipliers"))
+def test_sized_equality_axis_is_refused_before_reading_its_scalars(
+    axis: str, wrap: Callable[[Iterable[object]], object]
+) -> None:
+    # Both envelopes are exceeded. Cardinality is available before digit counting.
+    oversized = wrap(
+        repeat({"num": "9" * 2000, "den": "1"}, MAX_SEMIDEFINITE_EQUALITIES + 1)
+    )
+    system = {"order": 0, "matrices": (), "rhs": oversized if axis == "rhs" else ()}
+    with pytest.raises(ValidationError) as exc:
+        SemidefiniteFaceReductionRequest.model_validate(
+            {
+                "system": system,
+                "multipliers": oversized if axis == "multipliers" else (),
+            }
+        )
+    assert exc.value.errors()[0]["type"] == "semidefinite.face_equality_envelope"
+
+
+@pytest.mark.parametrize(
+    "order,matrices",
+    (
+        (128, [{}] * 128),
+        (128, range(10**9)),
+        (1, [{"entries": range(10**9)}]),
+    ),
+)
+def test_raw_matrix_axes_are_bounded_before_nested_parsing(
+    order: int, matrices: object
+) -> None:
+    with pytest.raises(ValidationError) as exc:
+        SemidefiniteFaceReductionRequest.model_validate(
+            UserDict(
+                {
+                    "system": UserDict(
+                        {"order": order, "matrices": matrices, "rhs": ()}
+                    ),
+                    "multipliers": (),
+                }
+            )
+        )
+    assert exc.value.errors()[0]["type"] == "semidefinite.face_cell_envelope"
+
+
+@pytest.mark.parametrize("wrap", (tuple, iter))
+def test_matrix_cells_are_counted_across_nested_sequences(
+    wrap: Callable[[Iterable[object]], object],
+) -> None:
+    zero = _q(0)
+    matrices = wrap(
+        {"entries": wrap(wrap(repeat(zero, 128)) for _ in range(128))} for _ in range(9)
+    )
+    with pytest.raises(ValidationError) as exc:
+        SemidefiniteFaceReductionRequest.model_validate(
+            {"system": {"order": 1, "matrices": matrices, "rhs": ()}, "multipliers": ()}
+        )
+    assert exc.value.errors()[0]["type"] == "semidefinite.face_cell_envelope"
+
+
+@pytest.mark.parametrize("typed_system", (False, True))
+def test_typed_and_mapping_sources_charge_the_same_rational_digits(
+    typed_system: bool,
+) -> None:
+    source = RationalSemidefiniteSystem(
+        order=0,
+        matrices=(_matrix([]),) * 250,
+        rhs=(_q(10**32000),) * 250,
+    )
+    raw = (
+        source
+        if typed_system
+        else {"order": 0, "matrices": source.matrices, "rhs": iter(source.rhs)}
+    )
+    with pytest.raises(ValidationError) as exc:
+        SemidefiniteFaceReductionRequest.model_validate(
+            {"system": raw, "multipliers": ()}
+        )
+    assert exc.value.errors()[0]["type"] == "semidefinite.face_digit_envelope"
+
+
+@pytest.mark.parametrize("axis", ("rhs", "multipliers"))
+def test_generated_scalar_axes_charge_digits_as_they_are_consumed(axis: str) -> None:
+    huge = {"num": "9" * 40000, "den": "1"}
+    oversized = repeat(huge, 8192)
+    system = {"order": 0, "matrices": (), "rhs": oversized if axis == "rhs" else ()}
+    with pytest.raises(ValidationError) as exc:
+        SemidefiniteFaceReductionRequest.model_validate(
+            {
+                "system": system,
+                "multipliers": oversized if axis == "multipliers" else (),
+            }
+        )
+    assert exc.value.errors()[0]["type"] == "semidefinite.face_digit_envelope"
+
+
+@pytest.mark.parametrize("a,b", ((1, 0), (0, 1), (1, 2), (-2, 1), (-1, -3)))
+def test_streamed_rank_one_faces_preserve_the_kernel(a: int, b: int) -> None:
+    entries = (a * a, a * b, a * b, b * b)
+    # groupby rows share the parent iterator. Advancing to the next group
+    # before consuming its row would discard those matrix entries.
+    rows = (
+        (_q(value) for _, value in cells)
+        for _, cells in groupby(enumerate(entries), key=lambda cell: cell[0] // 2)
+    )
     request = SemidefiniteFaceReductionRequest.model_validate(
         UserDict(
             {
                 "system": UserDict(
                     {
                         "order": 2,
-                        "matrices": [
-                            UserDict({"entries": ((_q(1), _q(0)), (_q(0), _q(0)))}),
-                            UserDict({"entries": ((_q(1), _q(0)), (_q(0), _q(1)))}),
-                        ],
-                        "rhs": (_q(0), _q(1)),
+                        "matrices": iter((UserDict({"entries": rows}),)),
+                        "rhs": iter((_q(0),)),
                     }
                 ),
-                "multipliers": (_q(1), _q(0)),
+                "multipliers": iter((_q(1),)),
             }
         )
     )
-    result = reduce_exposed_face(request.system, request.multipliers)
-    _identities(result)
-    assert _sympy(result.embedding) == Matrix([[0], [1]])
-
-
-def test_raw_request_preflight_counts_actual_nested_cells() -> None:
-    row = [{"num": "0", "den": "1"}] * 128
-    # Dense cell envelope.
-    with pytest.raises(ValidationError) as exc_info:
-        SemidefiniteFaceReductionRequest.model_validate(
-            {
-                "system": {
-                    "order": 1,
-                    "matrices": [{"entries": [row] * 128}] * 9,
-                    "rhs": [{"num": "0", "den": "1"}] * 9,
-                },
-                "multipliers": [{"num": "1", "den": "1"}] * 9,
-            }
-        )
-    assert exc_info.value.errors()[0]["type"] == "semidefinite.face_cell_envelope"
-
-
-def test_python_mode_generators_reduce_the_issue_fixture_face() -> None:
-    # Nested generators are the motivating Python-mode payload: preflight must
-    # install them before Pydantic sees an empty matrices or entries sequence.
-    request = SemidefiniteFaceReductionRequest.model_validate(
-        {
-            "system": {
-                "order": 2,
-                "matrices": (
-                    matrix
-                    for matrix in (
-                        {
-                            "entries": (
-                                (entry for entry in row)
-                                for row in ((_q(1), _q(0)), (_q(0), _q(0)))
-                            )
-                        },
-                        {"entries": ((_q(1), _q(0)), (_q(0), _q(1)))},
-                    )
-                ),
-                "rhs": (value for value in (_q(0), _q(1))),
-            },
-            "multipliers": (value for value in (_q(1), _q(0))),
-        }
-    )
-    result = reduce_exposed_face(request.system, request.multipliers)
-    _identities(result)
-    assert _sympy(result.embedding) == Matrix([[0], [1]])
-    assert [_sympy(a) for a in result.reduced.matrices] == [
-        Matrix([[0]]),
-        Matrix([[1]]),
-    ]
-
-
-def test_raw_request_preflight_rejects_over_budget_generated_cells() -> None:
-    row = [{"num": "0", "den": "1"}] * 128
-    # Dense cell envelope.
-    with pytest.raises(ValidationError) as exc_info:
-        SemidefiniteFaceReductionRequest.model_validate(
-            {
-                "system": {
-                    "order": 1,
-                    "matrices": ({"entries": [row] * 128} for _ in range(9)),
-                    "rhs": [{"num": "0", "den": "1"}] * 9,
-                },
-                "multipliers": [{"num": "1", "den": "1"}] * 9,
-            }
-        )
-    assert exc_info.value.errors()[0]["type"] == "semidefinite.face_cell_envelope"
-
-
-def test_raw_request_preflight_bounds_range_sequences() -> None:
-    # Dense cell envelope.
-    with pytest.raises(ValidationError) as exc_info:
-        SemidefiniteFaceReductionRequest.model_validate(
-            {
-                "system": {
-                    "order": 1,
-                    "matrices": range(10**9),
-                    "rhs": [{"num": "0", "den": "1"}],
-                },
-                "multipliers": [{"num": "1", "den": "1"}],
-            }
-        )
-    assert exc_info.value.errors()[0]["type"] == "semidefinite.face_cell_envelope"
-    # Dense cell envelope.
-    with pytest.raises(ValidationError) as exc_info:
-        SemidefiniteFaceReductionRequest.model_validate(
-            {
-                "system": {
-                    "order": 1,
-                    "matrices": [{"entries": range(10**9)}],
-                    "rhs": [{"num": "0", "den": "1"}],
-                },
-                "multipliers": [{"num": "1", "den": "1"}],
-            }
-        )
-    assert exc_info.value.errors()[0]["type"] == "semidefinite.face_cell_envelope"
-
-
-def test_raw_request_preflight_scans_generated_rhs_and_multipliers() -> None:
-    huge = {"num": "1" + "0" * 40_000, "den": "1"}
-    # Aggregate digit envelope.
-    with pytest.raises(ValidationError) as exc_info:
-        SemidefiniteFaceReductionRequest.model_validate(
-            {
-                "system": {
-                    "order": 1,
-                    "matrices": [
-                        {"entries": [[{"num": "1", "den": "1"}]]},
-                    ],
-                    "rhs": (huge for _ in range(8192)),
-                },
-                "multipliers": [{"num": "1", "den": "1"}],
-            }
-        )
-    assert exc_info.value.errors()[0]["type"] == "semidefinite.face_digit_envelope"
-    # Aggregate digit envelope.
-    with pytest.raises(ValidationError) as exc_info:
-        SemidefiniteFaceReductionRequest.model_validate(
-            {
-                "system": {
-                    "order": 1,
-                    "matrices": [
-                        {"entries": [[{"num": "1", "den": "1"}]]},
-                    ],
-                    "rhs": [{"num": "0", "den": "1"}],
-                },
-                "multipliers": (huge for _ in range(8192)),
-            }
-        )
-    assert exc_info.value.errors()[0]["type"] == "semidefinite.face_digit_envelope"
-
-
-def test_raw_request_preflight_counts_generated_row_cells() -> None:
-    zero = {"num": "0", "den": "1"}
-
-    def generated_row() -> object:
-        return (zero for _ in range(8192))
-
-    # Dense cell envelope.
-    with pytest.raises(ValidationError) as exc_info:
-        SemidefiniteFaceReductionRequest.model_validate(
-            {
-                "system": {
-                    "order": 1,
-                    "matrices": [
-                        {"entries": (generated_row() for _ in range(8192))}
-                        for _ in range(16)
-                    ],
-                    "rhs": [zero] * 16,
-                },
-                "multipliers": [{"num": "1", "den": "1"}] * 16,
-            }
-        )
-    assert exc_info.value.errors()[0]["type"] == "semidefinite.face_cell_envelope"
+    reduced = reduce_exposed_face(request.system, request.multipliers)
+    _identities(reduced)
+    assert _sympy(reduced.exposing_matrix) == Matrix([[a * a, a * b], [a * b, b * b]])
+    basis = _sympy(reduced.embedding)
+    assert basis.shape == (2, 1) and a * basis[0] + b * basis[1] == 0
 
 
 def test_inactive_constraint_denominators_are_charged_during_compression() -> None:

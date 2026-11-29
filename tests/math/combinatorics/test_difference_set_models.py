@@ -315,3 +315,31 @@ def test_extension_search_matches_independent_small_cyclic_enumeration() -> None
                 CyclicDifferenceSetExtensionRequest(base_elements=base, target_order=3)
             )
             assert result.extension == expected
+
+
+@pytest.mark.parametrize("order", [3, 4, 5])
+def test_pds_decoding_rejects_consistent_forged_profile(order: int) -> None:
+    modulus = order * (order - 1) + 1
+    genuine = decide_cyclic_perfect_difference_set(
+        CyclicPerfectDifferenceSetRequest(modulus=modulus, residues=tuple(range(order)))
+    )
+    assert not genuine.is_perfect
+    assert type(genuine).model_validate_json(genuine.model_dump_json()) == genuine
+    payload = genuine.model_dump(mode="json")
+    payload.update(is_perfect=True, missing_residues=[], repeated_residues=[])
+    for row in payload["difference_multiplicities"]:
+        row["multiplicity"] = 1
+    with pytest.raises(ValidationError, match="source residues"):
+        type(genuine).model_validate_json(json.dumps(payload))
+
+
+def test_extension_decoding_rejects_containment_without_perfect_differences() -> None:
+    genuine = decide_cyclic_difference_set_extension(
+        CyclicDifferenceSetExtensionRequest(base_elements=(0, 1), target_order=3)
+    )
+    assert genuine.decision == "EXTENDS"
+    assert type(genuine).model_validate_json(genuine.model_dump_json()) == genuine
+    payload = genuine.model_dump(mode="json")
+    payload["extension"] = [0, 1, 2]
+    with pytest.raises(ValidationError, match="perfect differences"):
+        type(genuine).model_validate_json(json.dumps(payload))

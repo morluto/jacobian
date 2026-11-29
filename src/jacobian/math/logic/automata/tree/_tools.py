@@ -45,7 +45,7 @@ from jacobian.math.logic.automata.tree._models import (
     TreeRunResult,
 )
 from jacobian.math.logic.automata.tree.operations import (
-    _accepted_tree_count_admitted,
+    _count_accepted_trees,
     _nondeterministic_run_counts_admitted,
     _tree_state_chart_unchecked,
     accepted_tree_height_profile,
@@ -71,7 +71,6 @@ from jacobian.math.logic.automata.tree.values import (
     ReachableStateProfile,
     TreeStateChartEntry,
     _admit_nondeterministic_run_counts,
-    accepted_tree_count_work_bound,
     validate_ranked_tree,
 )
 from jacobian.math.universal_algebra.values import FiniteAlgebra
@@ -103,12 +102,12 @@ def compute_tree_automaton_state_algebra(
 def compute_accepted_tree_count(
     request: AcceptedTreeCountRequest,
 ) -> AcceptedTreeCountResult:
-    estimated_work_bound = accepted_tree_count_work_bound(
+    count, estimated_work_bound = _count_accepted_trees(
         request.automaton, request.tree_size
     )
     return AcceptedTreeCountResult._from_kernel(
         request,
-        count=_accepted_tree_count_admitted(request.automaton, request.tree_size),
+        count=count,
         estimated_work_bound=estimated_work_bound,
     )
 

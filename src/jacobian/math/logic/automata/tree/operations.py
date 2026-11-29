@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from itertools import product
 from math import prod
-from typing import Literal
+from typing import Literal, cast
 
 from pydantic import ValidationError
 
@@ -61,11 +61,12 @@ from jacobian.math.logic.automata.tree.values import (
     RegularTreeProduction,
     TreeAutomatonTransition,
     TreeStateChartEntry,
+    _admit_accepted_tree_count,
     _admit_nondeterministic_run_counts,
     _build_reachable_state_profile,
+    _KnownTreeCount,
     _reachability_work_preflight,
     _reject_tree,
-    accepted_tree_count_work_bound,
     ranked_tree_node_count,
     validate_ranked_tree,
 )
@@ -1926,6 +1927,7 @@ def tree_state_chart(
 ) -> tuple[tuple[tuple[int, ...], tuple[int, ...]], ...]:
     """Return the canonical postorder position/state chart for a ranked tree."""
 
+    automaton = _validate_native_tree_automaton(automaton)
     validate_ranked_tree(automaton, tree)
     return _tree_state_chart_unchecked(automaton, tree)
 
@@ -1970,8 +1972,9 @@ def accepted_tree_count(
         _reject_tree("tree size must be an integer", resource=False)
     if tree_size < 1:
         return 0
-    accepted_tree_count_work_bound(automaton, tree_size)
-    return _accepted_tree_count_admitted(automaton, tree_size)
+    automaton = _validate_native_tree_automaton(automaton)
+    count, _ = _count_accepted_trees(automaton, tree_size)
+    return count
 
 
 def nondeterministic_run_counts(
@@ -1997,18 +2000,12 @@ def nondeterministic_run_counts(
 def _validate_native_tree_automaton(
     automaton: BottomUpTreeAutomaton,
 ) -> BottomUpTreeAutomaton:
-    if not isinstance(automaton, BottomUpTreeAutomaton):
-        _reject_tree(
-            "automaton must be a validated bottom-up tree automaton", resource=False
-        )
-    try:
-        return BottomUpTreeAutomaton.model_validate(automaton.model_dump())
-    except Exception as exc:
-        raise OperationDomainValidationError(
-            location=("automaton", "tree"),
-            code="tree_automata.admission",
-            message="automaton is invalid",
-        ) from exc
+    return _admit_tree_automaton_carrier(
+        automaton,
+        BottomUpTreeAutomaton,
+        "tree_automata.admission",
+        "automaton must be a validated bottom-up tree automaton",
+    )
 
 
 def _nondeterministic_run_counts_admitted(
@@ -2063,21 +2060,12 @@ def _nondeterministic_run_counts_admitted(
     return tuple(output)
 
 
-def _accepted_tree_count_admitted(
+def _count_accepted_trees(
     automaton: BottomUpTreeAutomaton, tree_size: int
-) -> int:
-    if not any(transition.child_states for transition in automaton.transitions):
-        # Only leaves can have a run. Count symbols, not nondeterministic runs.
-        if tree_size != 1:
-            return 0
-        finals = set(automaton.final_states)
-        return len(
-            {
-                transition.symbol
-                for transition in automaton.transitions
-                if transition.target_state in finals
-            }
-        )
+) -> tuple[int, int]:
+    admission = _admit_accepted_tree_count(automaton, tree_size)
+    if isinstance(admission, _KnownTreeCount):
+        return admission.count, admission.work
     transitions_by_symbol = {
         symbol: tuple(
             transition
@@ -2100,11 +2088,12 @@ def _accepted_tree_count_admitted(
         counts_by_size[size] = dict(size_counts)
 
     final_mask = sum(1 << state for state in automaton.final_states)
-    return sum(
+    count = sum(
         count
         for state_subset, count in counts_by_size[tree_size].items()
         if state_subset & final_mask
     )
+    return count, admission.work
 
 
 def _admit_tree_height(max_height: object) -> int:
@@ -2177,12 +2166,15 @@ def accepted_tree_height_profile(
     """
 
     max_height = _admit_tree_height(max_height)
-    if not isinstance(automaton, CompleteDeterministicBottomUpTreeAutomaton):
-        raise OperationDomainValidationError(
-            location=("automaton",),
-            code="tree_automata.height_count_complete_automaton",
-            message="height-prefix counting requires a complete deterministic automaton",
-        )
+    automaton = cast(
+        CompleteDeterministicBottomUpTreeAutomaton,
+        _admit_tree_automaton_carrier(
+            automaton,
+            CompleteDeterministicBottomUpTreeAutomaton,
+            "tree_automata.height_count_complete_automaton",
+            "height-prefix counting requires a complete deterministic automaton",
+        ),
+    )
 
     has_ground_trees = any(rank == 0 for rank in automaton.arity)
     transition_work = sum(len(row.child_states) + 1 for row in automaton.transitions)

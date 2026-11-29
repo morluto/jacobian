@@ -271,7 +271,7 @@ def validate_ranked_tree(
             _reject_tree("tree node count exceeds bound")
         if depth > MAX_RUN_TREE_DEPTH:
             _reject_tree("tree depth exceeds bound")
-        if node.symbol >= len(automaton.arity):
+        if type(node.symbol) is not int or not 0 <= node.symbol < len(automaton.arity):
             _reject_tree("tree symbol out of ranked alphabet", resource=False)
         if len(node.children) != automaton.arity[node.symbol]:
             _reject_tree("every tree node must match its symbol arity", resource=False)
@@ -582,23 +582,51 @@ def _materialize_witness(
     )
 
 
-def accepted_tree_count_work_bound(
-    automaton: BottomUpTreeAutomaton,
-    tree_size: int,
-) -> int:
-    """Return a conservative bound for subset-DP transition checks."""
+@dataclass(frozen=True)
+class _KnownTreeCount:
+    work: int
+    count: int
 
+
+@dataclass(frozen=True)
+class _SubsetCountPlan:
+    work: int
+
+
+def _admit_accepted_tree_count(
+    automaton: BottomUpTreeAutomaton, tree_size: int
+) -> _KnownTreeCount | _SubsetCountPlan:
     if type(tree_size) is not int:
         _reject_tree("tree size must be an integer", resource=False)
-    if not any(transition.child_states for transition in automaton.transitions):
-        return len(automaton.transitions)
+    if not any(row.child_states for row in automaton.transitions):
+        # Only leaves can have a run. Distinct accepting runs can share a symbol.
+        finals = set(automaton.final_states)
+        count = (
+            len(
+                {
+                    row.symbol
+                    for row in automaton.transitions
+                    if row.target_state in finals
+                }
+            )
+            if tree_size == 1
+            else 0
+        )
+        return _KnownTreeCount(len(automaton.transitions), count)
     if not 0 <= tree_size <= 100:
         _reject_tree("tree size exceeds the supported 0..100 bound")
+    if not automaton.final_states or not any(
+        not row.child_states for row in automaton.transitions
+    ):
+        return _KnownTreeCount(len(automaton.transitions), 0)
+    reachability_work, reachable = _admit_ground_reachability(automaton)
+    if reachable.isdisjoint(automaton.final_states):
+        return _KnownTreeCount(reachability_work, 0)
     transition_counts = Counter(
         transition.symbol for transition in automaton.transitions
     )
-    subset_count = (1 << automaton.state_count) - 1
-    work = 0
+    subset_count = (1 << len(reachable)) - 1
+    work = reachability_work
     for symbol, arity in enumerate(automaton.arity):
         transition_count = max(1, transition_counts[symbol])
         if arity == 0:
@@ -608,7 +636,14 @@ def accepted_tree_count_work_bound(
             work += compositions * subset_count**arity * transition_count
         if work > MAX_TREE_AUTOMATON_WORK:
             _reject_tree("accepted-tree count work bound exceeded")
-    return work
+    return _SubsetCountPlan(work)
+
+
+def accepted_tree_count_work_bound(
+    automaton: BottomUpTreeAutomaton, tree_size: int
+) -> int:
+    """Return a conservative bound for reachability and subset-DP transition checks."""
+    return _admit_accepted_tree_count(automaton, tree_size).work
 
 
 def _ground_reachable_states(automaton: BottomUpTreeAutomaton) -> frozenset[int]:
@@ -642,6 +677,21 @@ def _ground_reachable_states(automaton: BottomUpTreeAutomaton) -> frozenset[int]
     return frozenset(reached)
 
 
+def _admit_ground_reachability(
+    automaton: BottomUpTreeAutomaton,
+) -> tuple[int, frozenset[int]]:
+    # Both indexing and saturation visit at most one incident edge per child
+    # occurrence, plus one queue step per state. Price them before running.
+    reachability_work = (
+        4 * automaton.state_count
+        + 4 * len(automaton.transitions)
+        + 3 * sum(len(row.child_states) for row in automaton.transitions)
+    )
+    if reachability_work > MAX_TREE_AUTOMATON_WORK:
+        _reject_tree("tree-count reachability work bound exceeded")
+    return reachability_work, _ground_reachable_states(automaton)
+
+
 @dataclass(frozen=True)
 class _RunCountAdmission:
     work: int
@@ -670,16 +720,7 @@ def _admit_nondeterministic_run_counts(
     ):
         return _RunCountAdmission(0, frozenset(), True)
 
-    # Both indexing and saturation visit at most one incident edge per child
-    # occurrence, plus one queue step per state. Price them before running.
-    reachability_work = (
-        4 * automaton.state_count
-        + 4 * len(automaton.transitions)
-        + 3 * sum(len(row.child_states) for row in automaton.transitions)
-    )
-    if reachability_work > MAX_TREE_AUTOMATON_WORK:
-        _reject_tree("nondeterministic run-count reachability work bound exceeded")
-    reachable = _ground_reachable_states(automaton)
+    reachability_work, reachable = _admit_ground_reachability(automaton)
     if not any(state in reachable for state in automaton.final_states):
         return _RunCountAdmission(reachability_work, reachable, True)
 

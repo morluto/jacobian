@@ -223,34 +223,38 @@ class TestRun:
 class TestAcceptedTreeCount:
     def test_empty_ranked_alphabet_has_exact_empty_language(self) -> None:
         """The canonical empty alphabet has no ground trees of any positive size."""
-        automaton = BottomUpTreeAutomaton(
-            state_count=2,
-            arity=(),
-            transitions=(),
-            final_states=(),
-        )
-
-        assert (
-            BottomUpTreeAutomaton.model_validate_json(automaton.model_dump_json())
-            == automaton
-        )
-
-        count = compute_accepted_tree_count(
-            AcceptedTreeCountRequest(automaton=automaton, tree_size=1)
-        )
-        assert count.count == 0
-        assert count.estimated_work_bound == 0
-
-        profile = compute_tree_automaton_reachability(
-            TreeAutomatonReachabilityRequest(automaton=automaton)
-        )
-        assert profile.reachable_states == ()
-        assert profile.unreachable_states == (0, 1)
-        assert profile.witnesses == ()
+        for size in range(1, 7):
+            for mask in range(1 << size):
+                finals = tuple(q for q in range(size) if mask & (1 << q))
+                automaton = BottomUpTreeAutomaton(
+                    state_count=size,
+                    arity=(),
+                    transitions=(),
+                    final_states=finals,
+                )
+                assert (
+                    BottomUpTreeAutomaton.model_validate_json(
+                        automaton.model_dump_json()
+                    )
+                    == automaton
+                )
+                for tree_size in (1, 2, 100):
+                    count = compute_accepted_tree_count(
+                        AcceptedTreeCountRequest(
+                            automaton=automaton, tree_size=tree_size
+                        )
+                    )
+                    assert count.count == 0
+                    assert count.estimated_work_bound == 0
+                profile = compute_tree_automaton_reachability(
+                    TreeAutomatonReachabilityRequest(automaton=automaton)
+                )
+                assert profile.reachable_states == ()
+                assert profile.witnesses == ()
+                assert profile.unreachable_states == tuple(range(size))
 
         arity_schema = BottomUpTreeAutomaton.model_json_schema()["properties"]["arity"]
         assert "minItems" not in arity_schema
-        assert "empty ranked alphabet" in arity_schema["description"]
 
     def test_count_size_1(self) -> None:
         automaton = _simple_automaton()
@@ -1025,7 +1029,10 @@ class TestValidation:
             state_count=6,
             arity=(0, 2),
             transitions=(
-                TreeAutomatonTransition(symbol=0, child_states=(), target_state=0),
+                *(
+                    TreeAutomatonTransition(symbol=0, child_states=(), target_state=q)
+                    for q in range(6)
+                ),
                 TreeAutomatonTransition(symbol=1, child_states=(0, 0), target_state=0),
             ),
             final_states=(0,),

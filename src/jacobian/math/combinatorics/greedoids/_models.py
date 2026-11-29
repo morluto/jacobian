@@ -17,7 +17,7 @@ MAX_FEASIBLE_COUNT = 4096
 """Schema-visible cap on feasible-row count for greedoid requests."""
 
 MAX_EXCHANGE_WORK = 2_000_000
-"""Maximum ordered exchange candidate-membership checks per recognition."""
+"""Maximum predecessor probes and exchange pair checks per recognition."""
 
 MAX_GROUND_LABEL_UTF8_BYTES = 1_024
 """Maximum UTF-8 size of one retained ground label."""
@@ -115,10 +115,7 @@ def require_bounded_carrier(system: FiniteFeasibleSetSystem) -> None:
         for smaller_size, smaller_count in by_size.items()
         if larger_size > smaller_size
     )
-    candidate_membership_probes = exchange_pairs * len(system.ground)
-    accessibility_probes = memberships
-    total_probes = candidate_membership_probes + accessibility_probes
-    if total_probes > MAX_EXCHANGE_WORK:
+    if memberships + exchange_pairs > MAX_EXCHANGE_WORK:
         raise GreedoidAdmissionError(
             "exchange_work_exceeds_budget",
             "exhaustive exchange and accessibility membership work exceeds the bounded budget",

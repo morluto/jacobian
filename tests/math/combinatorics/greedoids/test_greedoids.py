@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import combinations
+
 import pytest
 from pydantic import ValidationError
 from tests.error_assertions import error_code
@@ -45,20 +47,6 @@ def _two_element_antimatroid() -> FiniteFeasibleSetSystem:
     """A full-support antimatroid on E={a,b}: F = {empty, {a}, {b}, {a,b}}."""
     return FiniteFeasibleSetSystem(
         ground=("a", "b"),
-        feasible=((), (0,), (1,), (0, 1)),
-    )
-
-
-def _path_greedoid() -> FiniteFeasibleSetSystem:
-    """A path greedoid on 3 vertices a-b-c with edge ab, bc.
-
-    Ground = {ab, bc}; feasible = empty, {ab}, {bc}, {ab,bc}.
-    This is a valid greedoid (accessible, exchange) that is NOT an antimatroid:
-    {ab} union {bc} = {ab,bc} is feasible, so union-closed holds; here it is also
-    union-closed. Use a branched greedoid that is not union-closed below.
-    """
-    return FiniteFeasibleSetSystem(
-        ground=("ab", "bc"),
         feasible=((), (0,), (1,), (0, 1)),
     )
 
@@ -186,6 +174,31 @@ class TestRecognize:
                 assert result.status == "NOT_A_GREEDOID"
                 assert result.obstruction == expected_obstruction
 
+    def test_restrictions_of_recognized_three_element_families(self) -> None:
+        subsets = tuple(row for k in range(4) for row in combinations(range(3), k))
+        for mask in range(1 << len(subsets)):
+            rows = tuple(row for i, row in enumerate(subsets) if mask & (1 << i))
+            if _reference_greedoid_obstruction(rows) is not None:
+                continue
+            system = FiniteFeasibleSetSystem(ground=("a", "b", "c"), feasible=rows)
+            for subset in (None, *subsets):
+                contained = [
+                    row for row in rows if subset is None or set(row) <= set(subset)
+                ]
+                maximal = tuple(
+                    row
+                    for row in contained
+                    if not any(set(row) < set(other) for other in contained)
+                )
+                result = greedoids.bases_profile(system, subset)
+                expected_rank = max(map(len, contained))
+                assert result.bases == maximal
+                assert (
+                    result.rank
+                    == greedoids.rank_profile(system, subset).rank
+                    == expected_rank
+                )
+
     def test_empty_ground_with_its_empty_feasible_set_is_a_greedoid(self) -> None:
         result = _recognize(
             RecognizeRequest(system=FiniteFeasibleSetSystem(ground=(), feasible=((),)))
@@ -205,11 +218,6 @@ class TestRecognize:
         assert decoded.system == _two_element_antimatroid()
         assert verify_recognize(decoded)
         assert not verify_recognize(decoded.model_copy(update={"rank": 1}))
-
-    def test_path_greedoid_is_greedoid(self) -> None:
-        result = _recognize(RecognizeRequest(system=_path_greedoid()))
-        assert result.status == "GREEDOID"
-        assert result.rank == 2
 
     def test_missing_empty_set(self) -> None:
         result = _recognize(RecognizeRequest(system=_non_greedoid_missing_empty()))
@@ -234,10 +242,6 @@ class TestRecognize:
 
 
 class TestRankAndBases:
-    def test_rank_of_full_ground(self) -> None:
-        result = _rank(RankRequest(system=_two_element_antimatroid()))
-        assert result.rank == 2
-
     def test_rank_of_subset(self) -> None:
         # r({a}) = 1 because {a} is feasible and {a} is the largest feasible
         # subset of {a}.
@@ -248,15 +252,6 @@ class TestRankAndBases:
         assert decoded.subset == (0,)
         assert verify_rank_profile(decoded)
         assert not verify_rank_profile(decoded.model_copy(update={"rank": 2}))
-
-    def test_rank_of_empty_subset(self) -> None:
-        result = _rank(RankRequest(system=_two_element_antimatroid(), subset=()))
-        assert result.rank == 0
-
-    def test_bases_of_full_ground(self) -> None:
-        result = _bases(BasesRequest(system=_two_element_antimatroid()))
-        assert result.rank == 2
-        assert result.bases == ((0, 1),)
 
     def test_bases_of_subset(self) -> None:
         # Bases of {a} = {{a}} (rank 1).
@@ -323,11 +318,9 @@ class TestBasicWordProfile:
         with pytest.raises(ValidationError):
             type(result).model_validate(payload)
 
-    def test_infeasible_prefix(self) -> None:
-        # Path greedoid ab-bc: word (0, 1) is fine; word (1, 0) is also fine
-        # because {bc} and {bc, ab} are both feasible. Try a foreign element.
+    def test_foreign_element(self) -> None:
         result = _basic_word_profile(
-            BasicWordProfileRequest(system=_path_greedoid(), word=(5,))
+            BasicWordProfileRequest(system=_two_element_antimatroid(), word=(5,))
         )
         assert result.status == "NOT_A_BASIC_WORD"
         assert result.obstruction == "foreign_element"
@@ -526,6 +519,48 @@ class TestNativeCarrierAdmission:
         for call in calls:
             with pytest.raises(ValueError, match="ground size"):
                 call(system)
+
+    @pytest.mark.parametrize("rank,ground_size", [(9, 9), (9, 64), (11, 64)])
+    def test_unused_labels_preserve_the_supported_boolean_greedoid(
+        self, rank: int, ground_size: int
+    ) -> None:
+        support = tuple(range(ground_size - rank, ground_size))
+        system = FiniteFeasibleSetSystem(
+            ground=tuple(map(str, range(ground_size))),
+            feasible=tuple(
+                row for k in range(rank + 1) for row in combinations(support, k)
+            ),
+        )
+        result = greedoids.recognize(system)
+        assert (result.status, result.rank, result.bases) == (
+            "GREEDOID",
+            rank,
+            (support,),
+        )
+
+        assert greedoids.union_closed(system)
+
+    @pytest.mark.parametrize("row", [(-1,), (1,), (False,), (0, 0)])
+    def test_native_coordinate_must_be_a_canonical_ground_index(
+        self, row: tuple[int, ...]
+    ) -> None:
+        system = FiniteFeasibleSetSystem.model_construct(
+            ground=("a",), feasible=((), row)
+        )
+        for operation in (greedoids.recognize, greedoids.union_closed):
+            with pytest.raises(OperationDomainValidationError) as exc:
+                operation(system)
+            assert exc.value.errors()[0]["type"] == "greedoid.indexed_subset_invalid"
+
+    def test_large_exchange_pair_family_still_exceeds_admission(self) -> None:
+        support = tuple(range(12))
+        system = FiniteFeasibleSetSystem(
+            ground=tuple(map(str, support)),
+            feasible=tuple(row for k in range(13) for row in combinations(support, k)),
+        )
+        with pytest.raises(OperationDomainValidationError) as error:
+            greedoids.recognize(system)
+        assert error_code(error.value) == "greedoid.exchange_work_exceeds_budget"
 
     def test_boundary_carrier_still_recognized(self) -> None:
         system = FiniteFeasibleSetSystem(

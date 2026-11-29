@@ -9,6 +9,8 @@ expansion.
 
 from __future__ import annotations
 
+from itertools import combinations
+
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics.greedoids._models import (
     BasesResult,
@@ -42,54 +44,49 @@ __all__ = [
 ]
 
 
-def _feasible_sets(system: FiniteFeasibleSetSystem) -> list[frozenset[int]]:
-    return [frozenset(row) for row in system.feasible]
+def _indexed_rows(system: FiniteFeasibleSetSystem) -> dict[int, tuple[int, ...]]:
+    """Pack canonical rows only after confirming each bit is on the ground axis."""
+    rows: dict[int, tuple[int, ...]] = {}
+    size = len(system.ground)
+    for row in system.feasible:
+        mask = 0
+        previous = -1
+        for element in row:
+            if type(element) is not int or not previous < element < size:
+                _reject(
+                    "indexed_subset_invalid",
+                    "a feasible row must contain increasing exact ground indices",
+                    "system",
+                    "feasible",
+                )
+            mask |= 1 << element
+            previous = element
+        if mask in rows:
+            _reject(
+                "feasible_family_duplicate",
+                "feasible rows must be unique",
+                "system",
+                "feasible",
+            )
+        rows[mask] = row
+    return rows
 
 
-def _accessibility_obstruction(
-    feasible_rows: list[tuple[int, ...]],
-    index: dict[tuple[int, ...], int],
-) -> tuple[int, ...] | None:
-    """Return the first nonempty feasible set with no removable element."""
-    for row in sorted(feasible_rows, key=lambda r: (len(r), r)):
-        if not row:
-            continue
-        fs = frozenset(row)
-        removable = any(tuple(sorted(fs - {elem})) in index for elem in sorted(fs))
-        if not removable:
-            return tuple(sorted(fs))
-    return None
-
-
-def _exchange_obstruction(
-    feasible_sets: list[frozenset[int]],
-    index: dict[tuple[int, ...], int],
-    system: FiniteFeasibleSetSystem,
-) -> RecognizeResult | None:
-    """Return the first exchange violation, or ``None``."""
-    by_size: dict[int, list[frozenset[int]]] = {}
-    for fs in feasible_sets:
-        by_size.setdefault(len(fs), []).append(fs)
+def _first_exchange_failure(
+    rows: dict[int, tuple[int, ...]], extensions: dict[int, int]
+) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
+    by_size: dict[int, list[int]] = {}
+    for mask, row in rows.items():
+        by_size.setdefault(len(row), []).append(mask)
     sizes = sorted(by_size)
     for large_size in reversed(sizes):
         for small_size in sizes:
-            if large_size <= small_size:
-                continue
-            for x_set in by_size[large_size]:
-                for y_set in by_size[small_size]:
-                    augmenting = [
-                        elem
-                        for elem in sorted(x_set - y_set)
-                        if tuple(sorted(y_set | {elem})) in index
-                    ]
-                    if not augmenting:
-                        return RecognizeResult(
-                            system=system,
-                            status="NOT_A_GREEDOID",
-                            obstruction="exchange_violation",
-                            larger_set=tuple(sorted(x_set)),
-                            smaller_set=tuple(sorted(y_set)),
-                        )
+            if small_size >= large_size:
+                break
+            for larger in by_size[large_size]:
+                for smaller in by_size[small_size]:
+                    if not larger & extensions[smaller]:
+                        return rows[larger], rows[smaller]
     return None
 
 
@@ -108,31 +105,46 @@ def recognize(
 
 def _recognize_unchecked(system: FiniteFeasibleSetSystem) -> RecognizeResult:
     """Recognize after the caller has admitted the finite carrier."""
-    index = system.feasible_index()
-    n = len(system.ground)
-    if () not in index:
+    rows = _indexed_rows(system)
+    if 0 not in rows:
         return RecognizeResult(
             system=system, status="NOT_A_GREEDOID", obstruction="missing_empty_set"
         )
-    access = _accessibility_obstruction(list(system.feasible), index)
-    if access is not None:
+    # Record e in Gamma(Y) exactly when Y and Y union {e} are feasible.
+    # Visiting the deletions of each feasible row also establishes accessibility.
+    extensions = dict.fromkeys(rows, 0)
+    for mask, row in sorted(rows.items(), key=lambda entry: (len(entry[1]), entry[1])):
+        accessible = not row
+        for elem in row:
+            bit = 1 << elem
+            predecessor = mask ^ bit
+            if predecessor in rows:
+                accessible = True
+                extensions[predecessor] |= bit
+        if not accessible:
+            return RecognizeResult(
+                system=system,
+                status="NOT_A_GREEDOID",
+                obstruction="inaccessible_feasible_set",
+                feasible_set=row,
+            )
+    failure = _first_exchange_failure(rows, extensions)
+    if failure is not None:
+        larger, smaller = failure
         return RecognizeResult(
             system=system,
             status="NOT_A_GREEDOID",
-            obstruction="inaccessible_feasible_set",
-            feasible_set=access,
+            obstruction="exchange_violation",
+            larger_set=larger,
+            smaller_set=smaller,
         )
-    feasible_sets = _feasible_sets(system)
-    exch = _exchange_obstruction(feasible_sets, index, system)
-    if exch is not None:
-        return exch
     r, basis_list = _bases_unchecked(system, None)
     return RecognizeResult(
         system=system,
         status="GREEDOID",
         rank=r,
         bases=tuple(tuple(sorted(b)) for b in basis_list),
-        ground_size=n,
+        ground_size=len(system.ground),
     )
 
 
@@ -164,13 +176,9 @@ def union_closed(system: FiniteFeasibleSetSystem) -> bool:
 
 def _union_closed_unchecked(system: FiniteFeasibleSetSystem) -> bool:
     """Check union closure after the caller has admitted the carrier."""
-    feasible_sets = _feasible_sets(system)
-    index = system.feasible_index()
-    for i, a in enumerate(feasible_sets):
-        for b in feasible_sets[i + 1 :]:
-            if tuple(sorted(a | b)) not in index:
-                return False
-    return True
+    rows = _indexed_rows(system)
+    # At most C(MAX_FEASIBLE_COUNT, 2) pairs of MAX_GROUND_SIZE-bit masks.
+    return all(left | right in rows for left, right in combinations(rows, 2))
 
 
 def rank(system: FiniteFeasibleSetSystem, subset: frozenset[int] | None = None) -> int:
@@ -187,11 +195,14 @@ def _rank_unchecked(
     system: FiniteFeasibleSetSystem, subset: frozenset[int] | None
 ) -> int:
     """Compute rank after the greedoid axioms have been established."""
-    if subset is None:
-        candidates = _feasible_sets(system)
-    else:
-        candidates = [fs for fs in _feasible_sets(system) if fs <= subset]
-    return max((len(fs) for fs in candidates), default=0)
+    return max(
+        (
+            len(row)
+            for row in system.feasible
+            if subset is None or subset.issuperset(row)
+        ),
+        default=0,
+    )
 
 
 def bases(
@@ -210,19 +221,14 @@ def _bases_unchecked(
     system: FiniteFeasibleSetSystem, subset: frozenset[int] | None
 ) -> tuple[int, list[frozenset[int]]]:
     """Compute bases after the greedoid axioms have been established."""
-    if subset is None:
-        subset = frozenset(range(len(system.ground)))
-    feasible_in_subset = [fs for fs in _feasible_sets(system) if fs <= subset]
-    if not feasible_in_subset:
-        return 0, []
-    # Bases are inclusion-maximal feasible sets (not just max-cardinality).
-    basis_list = [
-        fs
-        for fs in feasible_in_subset
-        if not any(other > fs for other in feasible_in_subset)
+    # By exchange with a largest feasible set inside the restriction, every
+    # smaller feasible set can be augmented inside it.
+    rank_value = _rank_unchecked(system, subset)
+    return rank_value, [
+        frozenset(row)
+        for row in system.feasible
+        if len(row) == rank_value and (subset is None or subset.issuperset(row))
     ]
-    max_size = max(len(fs) for fs in basis_list) if basis_list else 0
-    return max_size, basis_list
 
 
 def feasible_continuations(
@@ -286,7 +292,7 @@ def _basic_word_profile_unchecked(
                 prefix_index=i,
                 prefix_set=tuple(sorted(prefix)),
             )
-    r, _ = _bases_unchecked(system, None)
+    r = _rank_unchecked(system, None)
     is_full = len(word) == r
     return BasicWordProfileResult(
         system=system,
@@ -360,17 +366,13 @@ def _admit_subset(
         )
 
 
-def _recognized(system: FiniteFeasibleSetSystem) -> RecognizeResult:
-    return _recognize_unchecked(system)
-
-
 def rank_profile(
     system: FiniteFeasibleSetSystem, subset: tuple[int, ...] | None = None
 ) -> RankResult:
     """Return the exact rank outcome, including a non-greedoid obstruction."""
     _admit_subset(system, subset)
     canonical_subset = None if subset is None else tuple(sorted(subset))
-    recognized = _recognized(system)
+    recognized = _recognize_unchecked(system)
     if recognized.status != "GREEDOID":
         return RankResult(
             system=system,
@@ -390,7 +392,7 @@ def bases_profile(
     """Return every subset basis, or the first non-greedoid obstruction."""
     _admit_subset(system, subset)
     canonical_subset = None if subset is None else tuple(sorted(subset))
-    recognized = _recognized(system)
+    recognized = _recognize_unchecked(system)
     if recognized.status != "GREEDOID":
         return BasesResult(
             system=system,
@@ -414,7 +416,7 @@ def basic_word_outcome(
 ) -> BasicWordProfileResult:
     """Profile a word, retaining a negative result for non-greedoids."""
     _admit_system(system)
-    recognized = _recognized(system)
+    recognized = _recognize_unchecked(system)
     if recognized.status != "GREEDOID":
         return BasicWordProfileResult(
             system=system,
@@ -428,7 +430,7 @@ def basic_word_outcome(
 def convex_geometry_profile(system: FiniteFeasibleSetSystem) -> ConvexGeometryResult:
     """Return the complementary geometry or a precise antimatroid obstruction."""
     _admit_system(system)
-    recognized = _recognized(system)
+    recognized = _recognize_unchecked(system)
     if recognized.status != "GREEDOID":
         return ConvexGeometryResult(
             system=system,

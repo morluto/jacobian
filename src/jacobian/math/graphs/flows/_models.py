@@ -5,7 +5,7 @@ from __future__ import annotations
 from math import gcd
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictInt, model_validator
 from pydantic_core import PydanticCustomError
 
 from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS, CanonicalRational
@@ -33,23 +33,6 @@ MAX_BIPARTITE_FACTOR_ARCS = 512
 
 
 BipartiteFactorStatus = Literal["FOUND", "INFEASIBLE"]
-
-
-def _bounded_denominator_scale(denominators: tuple[int, ...], kind: str) -> int:
-    """Return the LCM of ``denominators`` under the derived-scale digit budget."""
-    maximum_scale = 10**MAX_MIN_COST_FLOW_DERIVED_SCALE_DIGITS - 1
-    scale = 1
-    for denominator in denominators:
-        magnitude = abs(denominator)
-        reduced_denominator = magnitude // gcd(scale, magnitude)
-        if scale > maximum_scale // reduced_denominator:
-            raise PydanticCustomError(
-                "graph.least_common_multiple_kind_denominators_exceeds_max",
-                f"the least common multiple of {kind} denominators exceeds the "
-                f"{MAX_MIN_COST_FLOW_DERIVED_SCALE_DIGITS}-digit derived-scale limit",
-            )
-        scale *= reduced_denominator
-    return scale
 
 
 def _bounded_flow_derived_height(edges: tuple[CapacitatedEdge, ...]) -> None:
@@ -284,7 +267,7 @@ class CostedFlowGraph(StrictModel):
 
 class MinCostFlowRequest(StrictModel):
     graph: CostedFlowGraph
-    demands: tuple[int, ...] = Field(default=(), max_length=128)
+    demands: tuple[StrictInt, ...] = Field(default=(), max_length=128)
 
 
 class BipartiteDegreeRequirements(StrictModel):
@@ -392,9 +375,9 @@ class MinCostFlowResult(StrictModel):
     """
 
     graph: CostedFlowGraph
-    demands: tuple[int, ...] = Field(default=(), max_length=128)
+    demands: tuple[StrictInt, ...] = Field(default=(), max_length=128)
     total_cost: CanonicalRational
-    flow_edges: tuple[FlowEdgeResult, ...] = Field(default=())
+    flow_edges: tuple[FlowEdgeResult, ...] = Field(default=(), max_length=512)
     feasible: bool
 
     @model_validator(mode="after")

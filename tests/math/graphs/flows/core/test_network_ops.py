@@ -3,18 +3,23 @@
 import json
 from collections.abc import Callable
 from fractions import Fraction
+from itertools import product
 from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
-from jacobian.catalog.models import OperationResourceAdmissionError
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
+)
 from jacobian.math.graphs.flows import operations as flow_operations
 from jacobian.math.graphs.flows._models import (
     CapacitatedEdge,
     CostedFlowEdge,
     CostedFlowGraph,
+    FlowEdgeResult,
     FlowGraph,
     MaxFlowRequest,
     MinCostFlowRequest,
@@ -39,231 +44,111 @@ def test_catalog_contains_only_audited_operations() -> None:
     }
 
 
-def test_min_cost_flow_basic() -> None:
-    graph = CostedFlowGraph(
-        vertex_count=3,
-        edges=(
-            CostedFlowEdge(
-                source=0,
-                target=1,
-                capacity=CanonicalRational(num=5, den=1),
-                cost=CanonicalRational(num=1, den=1),
+def test_min_cost_flow_matches_two_path_optimum() -> None:
+    capacities = (Fraction(1, 3), Fraction(1, 2), Fraction(3, 2))
+    for direct, via, demand, direct_cost in product(
+        capacities,
+        capacities,
+        (0, 1, 2),
+        (Fraction(-1, 5), Fraction(2, 3), Fraction(7, 5)),
+    ):
+        paths = (
+            (0, 2, direct, direct_cost),
+            (0, 1, via, Fraction(1, 6)),
+            (1, 2, via, Fraction(1, 2)),
+        )
+        graph = CostedFlowGraph(
+            vertex_count=3,
+            edges=tuple(
+                CostedFlowEdge(
+                    source=u,
+                    target=v,
+                    capacity=CanonicalRational.from_fraction(cap),
+                    cost=CanonicalRational.from_fraction(cost),
+                )
+                for u, v, cap, cost in paths
             ),
-            CostedFlowEdge(
-                source=1,
-                target=2,
-                capacity=CanonicalRational(num=5, den=1),
-                cost=CanonicalRational(num=2, den=1),
-            ),
-            CostedFlowEdge(
-                source=0,
-                target=2,
-                capacity=CanonicalRational(num=5, den=1),
-                cost=CanonicalRational(num=4, den=1),
-            ),
-        ),
-    )
-    request = MinCostFlowRequest(graph=graph, demands=(-2, 0, 2))
-    result = compute_min_cost_flow(request)
-    assert result.feasible is True
-    assert result.total_cost.as_fraction() == 6
-
-
-def test_min_cost_flow_exact_rationals() -> None:
-    """Verify exact rational arithmetic with fractional capacities/costs."""
-    graph = CostedFlowGraph(
-        vertex_count=3,
-        edges=(
-            CostedFlowEdge(
-                source=0,
-                target=1,
-                capacity=CanonicalRational(num=5, den=2),
-                cost=CanonicalRational(num=1, den=3),
-            ),
-            CostedFlowEdge(
-                source=1,
-                target=2,
-                capacity=CanonicalRational(num=5, den=2),
-                cost=CanonicalRational(num=2, den=3),
-            ),
-            CostedFlowEdge(
-                source=0,
-                target=2,
-                capacity=CanonicalRational(num=5, den=2),
-                cost=CanonicalRational(num=4, den=3),
-            ),
-        ),
-    )
-    request = MinCostFlowRequest(graph=graph, demands=(-2, 0, 2))
-    result = compute_min_cost_flow(request)
-    assert result.feasible is True
-    # Flow should go through the cheaper path: 0->1->2 at cost 1/3 + 2/3 = 1 per unit
-    # 2 units at cost 1 = 2
-    assert result.total_cost.as_fraction() == Fraction(2)
-
-
-def test_min_cost_flow_conservation() -> None:
-    """Verify flow conservation: sum of flow in - sum of flow out = demand."""
-    graph = CostedFlowGraph(
-        vertex_count=3,
-        edges=(
-            CostedFlowEdge(
-                source=0,
-                target=1,
-                capacity=CanonicalRational(num=5, den=1),
-                cost=CanonicalRational(num=1, den=1),
-            ),
-            CostedFlowEdge(
-                source=1,
-                target=2,
-                capacity=CanonicalRational(num=5, den=1),
-                cost=CanonicalRational(num=2, den=1),
-            ),
-            CostedFlowEdge(
-                source=0,
-                target=2,
-                capacity=CanonicalRational(num=5, den=1),
-                cost=CanonicalRational(num=4, den=1),
-            ),
-        ),
-    )
-    request = MinCostFlowRequest(graph=graph, demands=(-2, 0, 2))
-    result = compute_min_cost_flow(request)
-    assert result.feasible is True
-
-    # Verify conservation at each vertex
-    vertex_count = request.graph.vertex_count
-    balance = [Fraction(0)] * vertex_count
-    for fe in result.flow_edges:
-        balance[fe.source] -= fe.flow.as_fraction()
-        balance[fe.target] += fe.flow.as_fraction()
-    for v, d in enumerate(request.demands):
-        assert balance[v] == d, (
-            f"conservation violated at vertex {v}: {balance[v]} != {d}"
+        )
+        request = MinCostFlowRequest(graph=graph, demands=(-demand, 0, demand))
+        result = compute_min_cost_flow(request)
+        assert result.graph == graph and result.demands == request.demands
+        # Routing x units via vertex 1 leaves demand - x on the direct edge.
+        low, high = max(Fraction(0), demand - direct), min(Fraction(demand), via)
+        assert result.feasible == (low <= high)
+        if low > high:
+            assert result.flow_edges == () and result.total_cost.as_fraction() == 0
+            continue
+        flow = {
+            (edge.source, edge.target): edge.flow.as_fraction()
+            for edge in result.flow_edges
+        }
+        x = flow.get((0, 1), Fraction(0))
+        assert low <= x <= high
+        witness = {(0, 2): demand - x, (0, 1): x, (1, 2): x}
+        assert flow == {edge: value for edge, value in witness.items() if value}
+        assert len(flow) == len(result.flow_edges)
+        via_cost = Fraction(2, 3)
+        assert (
+            result.total_cost.as_fraction() == direct_cost * (demand - x) + via_cost * x
+        )
+        assert result.total_cost.as_fraction() == min(
+            direct_cost * (demand - endpoint) + via_cost * endpoint
+            for endpoint in (low, high)
         )
 
-    # Verify capacity constraints
-    edge_map = {}
-    for e in request.graph.edges:
-        edge_map[(e.source, e.target)] = e.capacity.as_fraction()
-    for fe in result.flow_edges:
-        cap = edge_map.get((fe.source, fe.target), Fraction(0))
-        assert 0 <= fe.flow.as_fraction() <= cap, (
-            f"capacity violated on edge {fe.source}->{fe.target}"
+
+@pytest.mark.parametrize("bad", [True, 1.0, Fraction(1, 2), "1"])
+def test_min_cost_flow_requires_integer_demands_at_input_boundaries(bad: Any) -> None:
+    graph = CostedFlowGraph(vertex_count=2, edges=())
+    demands = (-bad if not isinstance(bad, str) else "-1", bad)
+    with pytest.raises(OperationDomainValidationError, match="must be integers"):
+        flow_operations.min_cost_flow(graph, cast(Any, demands))
+    with pytest.raises(ValidationError):
+        MinCostFlowRequest.model_validate({"graph": graph, "demands": demands})
+    result = compute_min_cost_flow(MinCostFlowRequest(graph=graph, demands=(0, 0)))
+    with pytest.raises(ValidationError):
+        MinCostFlowResult.model_validate(result.model_dump() | {"demands": demands})
+
+
+@pytest.mark.parametrize("exponent", [4, 16_383, 16_384])
+def test_self_loop_objective_uses_the_reduced_output_height(exponent: int) -> None:
+    magnitude = 10**exponent
+    for sign in (1, -1):
+        edge = CostedFlowEdge(
+            source=0,
+            target=0,
+            capacity=CanonicalRational.from_integer_ratio(magnitude, 1),
+            cost=CanonicalRational.from_integer_ratio(sign * magnitude, 1),
         )
-
-    # Verify total cost
-    cost_map = {}
-    for e in request.graph.edges:
-        cost_map[(e.source, e.target)] = e.cost.as_fraction()
-    total = sum(
-        cost_map[(fe.source, fe.target)] * fe.flow.as_fraction()
-        for fe in result.flow_edges
-    )
-    assert total == result.total_cost.as_fraction(), (
-        "reported total cost does not match recomputed cost"
-    )
+        graph = CostedFlowGraph(vertex_count=2, edges=(edge,))
+        if sign == -1 and 2 * exponent >= 32_768:
+            with pytest.raises(OperationResourceAdmissionError, match="height bound"):
+                flow_operations.min_cost_flow(graph, (0, 0))
+        else:
+            cost, feasible, rows = flow_operations.min_cost_flow(graph, (0, 0))
+            assert feasible and cost.num == (0 if sign == 1 else -(magnitude**2))
+            assert tuple(r.flow for r in rows) == (
+                () if sign == 1 else (edge.capacity,)
+            )
 
 
-def test_min_cost_flow_infeasible() -> None:
+def test_independent_self_loops_retain_vertex_order() -> None:
+    unit = CanonicalRational.from_integer_ratio(1, 1)
     graph = CostedFlowGraph(
         vertex_count=3,
-        edges=(
+        edges=tuple(
             CostedFlowEdge(
-                source=0,
-                target=1,
-                capacity=CanonicalRational(num=1, den=1),
-                cost=CanonicalRational(num=1, den=1),
-            ),
-            CostedFlowEdge(
-                source=1,
-                target=2,
-                capacity=CanonicalRational(num=1, den=1),
-                cost=CanonicalRational(num=2, den=1),
-            ),
+                source=i,
+                target=i,
+                capacity=unit,
+                cost=CanonicalRational.from_integer_ratio(-i, 1),
+            )
+            for i in (2, 0, 1)
         ),
     )
-    request = MinCostFlowRequest(graph=graph, demands=(-10, 0, 10))
-    result = compute_min_cost_flow(request)
-    assert result.feasible is False
-    assert result.flow_edges == ()
-    assert result.total_cost.as_fraction() == 0
-
-
-def test_min_cost_flow_fractional_capacity_below_demand_is_infeasible() -> None:
-    """Issue #2292: demand 1 cannot cross a capacity-1/2 edge.
-
-    The scaling bug admitted this request and returned flow 1 across the
-    half-unit edge; the source problem is infeasible.
-    """
-    graph = CostedFlowGraph(
-        vertex_count=2,
-        edges=(
-            CostedFlowEdge(
-                source=0,
-                target=1,
-                capacity=CanonicalRational(num=1, den=2),
-                cost=CanonicalRational(num=1, den=3),
-            ),
-        ),
-    )
-    result = compute_min_cost_flow(MinCostFlowRequest(graph=graph, demands=(-1, 1)))
-    assert result.feasible is False
-    assert result.flow_edges == ()
-    assert result.total_cost.as_fraction() == 0
-
-
-def test_min_cost_flow_rational_flow_and_objective_use_distinct_scales() -> None:
-    """A feasible fractional flow is divided back through the flow scale."""
-    graph = CostedFlowGraph(
-        vertex_count=2,
-        edges=(
-            CostedFlowEdge(
-                source=0,
-                target=1,
-                capacity=CanonicalRational(num=3, den=2),
-                cost=CanonicalRational(num=2, den=3),
-            ),
-        ),
-    )
-    result = compute_min_cost_flow(MinCostFlowRequest(graph=graph, demands=(-1, 1)))
-    assert result.feasible is True
-    assert [(e.source, e.target, e.flow.as_fraction()) for e in result.flow_edges] == [
-        (0, 1, Fraction(1, 1))
-    ]
-    assert result.total_cost.as_fraction() == Fraction(2, 3)
-
-
-def test_min_cost_flow_mixed_capacity_and_cost_denominators() -> None:
-    """Distinct flow and cost scales compose exactly across edges."""
-    graph = CostedFlowGraph(
-        vertex_count=3,
-        edges=(
-            CostedFlowEdge(
-                source=0,
-                target=1,
-                capacity=CanonicalRational(num=3, den=2),
-                cost=CanonicalRational(num=2, den=3),
-            ),
-            CostedFlowEdge(
-                source=1,
-                target=2,
-                capacity=CanonicalRational(num=5, den=3),
-                cost=CanonicalRational(num=4, den=5),
-            ),
-        ),
-    )
-    result = compute_min_cost_flow(MinCostFlowRequest(graph=graph, demands=(-1, 0, 1)))
-    assert result.feasible is True
-    assert result.total_cost.as_fraction() == Fraction(2, 3) + Fraction(4, 5)
-    # The retained source network supports downstream composition and explicit checks.
-    balance = [Fraction(0)] * 3
-    for fe in result.flow_edges:
-        balance[fe.source] -= fe.flow.as_fraction()
-        balance[fe.target] += fe.flow.as_fraction()
-    assert balance == [Fraction(-1), Fraction(0), Fraction(1)]
-    assert result.graph == graph
-    assert result.demands == (-1, 0, 1)
+    cost, feasible, rows = flow_operations.min_cost_flow(graph, (0, 0, 0))
+    assert feasible and cost.as_fraction() == -3
+    assert [(r.source, r.target, r.flow) for r in rows] == [(1, 1, unit), (2, 2, unit)]
 
 
 def _two_path_graph() -> CostedFlowGraph:
@@ -385,6 +270,27 @@ def test_min_cost_flow_derived_scale_admission_fails_closed() -> None:
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         compute_min_cost_flow(request)
     assert exc_info.value.errors()[0]["type"] == "graph.flow.derived_scale_bound"
+    zero = CanonicalRational.from_integer_ratio(0, 1)
+    claim = MinCostFlowResult(
+        graph=graph, demands=request.demands, total_cost=zero, feasible=True
+    )
+    assert flow_operations.verify_min_cost_flow(claim)
+    unit = CanonicalRational.from_integer_ratio(1, 1)
+    loop = CostedFlowEdge(source=0, target=0, capacity=unit, cost=unit)
+    supported = MinCostFlowResult(
+        graph=CostedFlowGraph(vertex_count=graph.vertex_count, edges=(*edges, loop)),
+        demands=request.demands,
+        total_cost=unit,
+        feasible=True,
+        flow_edges=(FlowEdgeResult(source=0, target=0, flow=unit),),
+    )
+    assert flow_operations.verify_min_cost_flow(supported)
+
+    assert not flow_operations.verify_min_cost_flow(
+        claim.model_copy(
+            update={"total_cost": CanonicalRational.from_integer_ratio(1, 1)}
+        )
+    )
 
 
 @pytest.mark.parametrize("compute", [compute_max_flow, compute_min_cut])

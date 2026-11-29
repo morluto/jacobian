@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from fractions import Fraction
 from itertools import pairwise
+from math import gcd
 from typing import Any
 
 import networkx as nx
 
-from jacobian._exact import CanonicalRational
+from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS, CanonicalRational
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
 from jacobian.math.graphs.flows._models import (
+    MAX_MIN_COST_FLOW_DERIVED_SCALE_DIGITS,
     BipartiteDegreeRequirements,
     BipartiteFactorObstruction,
     BipartiteFactorResult,
@@ -26,7 +29,6 @@ from jacobian.math.graphs.flows._models import (
     MaxFlowResult,
     MinCostFlowResult,
     MinCutResult,
-    _bounded_denominator_scale,
     _bounded_flow_derived_height,
 )
 from jacobian.math.graphs.values import IndexedSimpleUndirectedGraph
@@ -254,7 +256,9 @@ def _admit_terminals(
         )
 
 
-def _admit_min_cost_flow(graph: CostedFlowGraph, demands: tuple[int, ...]) -> None:
+def _admit_min_cost_flow_source(
+    graph: CostedFlowGraph, demands: tuple[int, ...]
+) -> None:
     if graph.vertex_count * (graph.vertex_count + len(graph.edges)) > 64 * (64 + 512):
         raise OperationDomainValidationError(
             location=("graph",),
@@ -267,26 +271,34 @@ def _admit_min_cost_flow(graph: CostedFlowGraph, demands: tuple[int, ...]) -> No
             code="graph.demands_length_must_match_vertex_count",
             message="demands length must match vertex_count",
         )
+    if any(type(demand) is not int for demand in demands):
+        raise OperationDomainValidationError(
+            location=("demands",),
+            code="graph.flow.integer_demands",
+            message="flow demands must be integers",
+        )
     if sum(demands) != 0:
         raise OperationDomainValidationError(
             location=("demands",),
             code="graph.demands_must_sum_to_zero",
             message="demands must sum to zero",
         )
-    try:
-        _bounded_denominator_scale(
-            tuple(edge.capacity.as_integer_ratio()[1] for edge in graph.edges),
-            "capacity",
-        )
-        _bounded_denominator_scale(
-            tuple(edge.cost.as_integer_ratio()[1] for edge in graph.edges), "cost"
-        )
-    except ValueError as exc:
-        raise OperationResourceAdmissionError(
-            location=("graph", "edges"),
-            code="graph.flow.derived_scale_bound",
-            message=str(exc),
-        ) from exc
+
+
+def _bounded_scale(denominators: Iterable[int], kind: str, digits: int) -> int:
+    """Limit the common denominator before multiplying in a new factor."""
+    scale = 1
+    limit = 10**digits - 1
+    for denominator in denominators:
+        factor = denominator // gcd(scale, denominator)
+        if scale > limit // factor:
+            raise OperationResourceAdmissionError(
+                location=("graph", "edges"),
+                code="graph.flow.derived_scale_bound",
+                message=f"the least common multiple of {kind} denominators exceeds the {digits}-digit derived-scale limit",
+            )
+        scale *= factor
+    return scale
 
 
 def _build_digraph(graph: FlowGraph) -> nx.DiGraph[int]:
@@ -365,19 +377,60 @@ def edge_disjoint_paths(
         return ()
 
 
+def _min_cost_output(value: Fraction) -> CanonicalRational:
+    # Check the reduced components. An unreduced objective can be much larger
+    # than the exact rational returned to the caller.
+    largest = max(abs(value.numerator), value.denominator)
+    if (
+        largest.bit_length() > 3 * MAX_CANONICAL_RATIONAL_DIGITS
+        and largest >= 10**MAX_CANONICAL_RATIONAL_DIGITS
+    ):
+        raise OperationResourceAdmissionError(
+            location=("graph", "edges"),
+            code="graph.flow.result_height_bound",
+            message="minimum-cost flow result exceeds the canonical rational height bound",
+        )
+    return _rational(value)
+
+
 def min_cost_flow(
     graph: CostedFlowGraph, demands: tuple[int, ...]
 ) -> tuple[CanonicalRational, bool, tuple[FlowEdgeResult, ...]]:
     """Return the exact minimum-cost flow outcome."""
 
-    _admit_min_cost_flow(graph, demands)
+    _admit_min_cost_flow_source(graph, demands)
     edges = graph.edges
-    flow_scale = _bounded_denominator_scale(
-        tuple(edge.capacity.as_integer_ratio()[1] for edge in edges), "capacity"
+    flow_scale = _bounded_scale(
+        (e.capacity.den for e in edges),
+        "capacity",
+        MAX_MIN_COST_FLOW_DERIVED_SCALE_DIGITS,
     )
-    cost_scale = _bounded_denominator_scale(
-        tuple(edge.cost.as_integer_ratio()[1] for edge in edges), "cost"
+    cost_scale = _bounded_scale(
+        (e.cost.den for e in edges), "cost", MAX_MIN_COST_FLOW_DERIVED_SCALE_DIGITS
     )
+    if all(edge.source == edge.target for edge in edges):
+        if any(demands):
+            return _rational(0), False, ()
+        # Self-loops have zero balance at every vertex. Each negative-cost
+        # loop therefore takes its full capacity independently.
+        active = sorted(
+            (edge for edge in edges if edge.cost.num < 0 and edge.capacity.num > 0),
+            key=lambda edge: edge.source,
+        )
+        objective = sum(
+            (edge.cost.as_fraction() * edge.capacity.as_fraction() for edge in active),
+            Fraction(),
+        )
+        return (
+            _min_cost_output(objective),
+            True,
+            tuple(
+                FlowEdgeResult(
+                    source=edge.source, target=edge.target, flow=edge.capacity
+                )
+                for edge in active
+            ),
+        )
     network: nx.DiGraph[Any] = nx.DiGraph()
     network.add_nodes_from(range(graph.vertex_count))
     for node in range(graph.vertex_count):
@@ -399,14 +452,14 @@ def min_cost_flow(
         FlowEdgeResult(
             source=u,
             target=v,
-            flow=_rational(Fraction(int(amount), flow_scale)),
+            flow=_min_cost_output(Fraction(int(amount), flow_scale)),
         )
         for u, targets in flow_dict.items()
         for v, amount in targets.items()
         if amount != 0
     )
     total_cost = Fraction(int(flow_cost_int), flow_scale * cost_scale)
-    return _rational(total_cost), True, flow_edges
+    return _min_cost_output(total_cost), True, flow_edges
 
 
 def _admitted_terminals(
@@ -524,33 +577,47 @@ def verify_min_cost_flow(claim: MinCostFlowResult) -> bool:
     does not verify and likewise remains a producer outcome.
     """
     try:
-        _admit_min_cost_flow(claim.graph, claim.demands)
+        _admit_min_cost_flow_source(claim.graph, claim.demands)
     except OperationDomainValidationError:
         return False
     if not claim.feasible:
         return False
-    capacities: dict[tuple[int, int], Fraction] = {}
-    costs: dict[tuple[int, int], Fraction] = {}
-    for edge in claim.graph.edges:
-        capacities[(edge.source, edge.target)] = edge.capacity.as_fraction()
-        costs[(edge.source, edge.target)] = edge.cost.as_fraction()
+    if not claim.flow_edges:
+        return not any(claim.demands) and claim.total_cost.as_fraction() == 0
+    edges = {(edge.source, edge.target): edge for edge in claim.graph.edges}
+    if len(claim.flow_edges) > len(edges):
+        return False
     seen: set[tuple[int, int]] = set()
-    net = [Fraction() for _ in range(claim.graph.vertex_count)]
-    total = Fraction()
+    terms: list[tuple[int, int, Fraction, Fraction]] = []
     for record in claim.flow_edges:
-        key = (record.source, record.target)
-        if key not in capacities or key in seen:
+        key = record.source, record.target
+        edge = edges.get(key)
+        if edge is None or key in seen:
             return False
         seen.add(key)
         amount = record.flow.as_fraction()
-        if not 0 <= amount <= capacities[key]:
+        if not 0 <= amount <= edge.capacity.as_fraction():
             return False
-        net[record.source] -= amount
-        net[record.target] += amount
-        total += amount * costs[key]
-    if any(
-        inflow != Fraction(demand)
-        for inflow, demand in zip(net, claim.demands, strict=True)
-    ):
-        return False
-    return total == claim.total_cost.as_fraction()
+        if amount:
+            terms.append(
+                (record.source, record.target, amount, edge.cost.as_fraction())
+            )
+    # Only the submitted flow and the prices on its support enter these
+    # rational sums. Unused arc denominators have no bearing on the witness.
+    _bounded_scale(
+        (amount.denominator for _, _, amount, _ in terms),
+        "flow",
+        MAX_CANONICAL_RATIONAL_DIGITS,
+    )
+    _bounded_scale(
+        (cost.denominator for _, _, _, cost in terms),
+        "cost",
+        MAX_CANONICAL_RATIONAL_DIGITS,
+    )
+    net = [Fraction() for _ in range(claim.graph.vertex_count)]
+    total = Fraction()
+    for source, target, amount, cost in terms:
+        net[source] -= amount
+        net[target] += amount
+        total += amount * cost
+    return tuple(net) == claim.demands and total == claim.total_cost.as_fraction()

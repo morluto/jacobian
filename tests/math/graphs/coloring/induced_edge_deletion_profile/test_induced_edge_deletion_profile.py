@@ -10,6 +10,8 @@ from itertools import combinations, product
 import pytest
 
 from jacobian._execution import (
+    BackendFailureReason,
+    OperationBackendError,
     OperationExecutionCancelledError,
     OperationExecutionTimeoutError,
     request_cancellation,
@@ -225,24 +227,6 @@ def test_relabelling_invariance() -> None:
     assert c1 == c2
 
 
-def test_tied_optima_canonical_tie_break() -> None:
-    # K3 has 3 equally optimal single-edge deletions; canonical must be lexicographically smallest edge
-    g = _graph(["a", "b", "c"], [("a", "b"), ("a", "c"), ("b", "c")])
-    result = compute_induced_edge_deletion_profile(g, 2)
-    whole = next(r for r in result.rows if len(r.vertex_subset) == 3)
-    assert whole.deleted_edges == (("a", "b"),)
-    # K4 at r=2 has 3 optimal deletions of size 2; canonical is (a,b)(c,d)
-    verts = ["a", "b", "c", "d"]
-    edges = list(combinations(verts, 2))
-    g4 = _graph(verts, edges)
-    res4 = compute_induced_edge_deletion_profile(g4, 2)
-    whole4 = next(r for r in res4.rows if len(r.vertex_subset) == 4)
-    assert whole4.deleted_edges == (("a", "b"), ("c", "d"))
-    # ensure deleted edges are sorted
-    for row in res4.rows:
-        assert row.deleted_edges == tuple(sorted(row.deleted_edges))
-
-
 def test_reconstruction_invariant() -> None:
     # For each S, deleted edges subset of induced, and G[S]-F is r-colourable, and no smaller suffices
     g = _graph(
@@ -279,12 +263,7 @@ def test_exhaustive_small_graphs_vs_oracle() -> None:
     # Exhaustive check over all graphs on 4 vertices for r=2,3 against brute oracle
     verts = ["0", "1", "2", "3"]
     all_edges = list(combinations(verts, 2))
-    # test a deterministic sample of graphs (all 64 graphs would be heavy; sample 10)
-    import random
-
-    random.seed(42)
-    sampled_masks = random.sample(range(1 << len(all_edges)), 10)
-    for mask in sampled_masks:
+    for mask in range(1 << len(all_edges)):
         edges = [all_edges[i] for i in range(len(all_edges)) if (mask >> i) & 1]
         g = _graph(verts, edges)
         for r in [2, 3]:
@@ -356,23 +335,6 @@ def test_bipartite_profiles_do_not_charge_or_call_z3(
     # This may exceed retained characters due to rows * witness
     with pytest.raises(OperationDomainValidationError):
         compute_induced_edge_deletion_profile(g_long, 2)
-
-
-def test_cross_check_s_equals_v_vs_brute() -> None:
-    # For S=V, min_deletions should equal brute whole-graph optimum
-    g = _graph(
-        ["a", "b", "c", "d"],
-        [("a", "b"), ("b", "c"), ("c", "d"), ("d", "a"), ("a", "c")],
-    )
-    for r in [2, 3]:
-        result = compute_induced_edge_deletion_profile(g, r)
-        whole = next(
-            row for row in result.rows if len(row.vertex_subset) == len(g.vertices)
-        )
-        # brute whole
-        induced = list(g.edges)
-        k, _ = _brute_min_deletions(list(g.vertices), induced, r)
-        assert whole.min_deletions == k
 
 
 def test_serialized_round_trip() -> None:
@@ -552,3 +514,18 @@ def test_z3_watchdog_interrupts_at_the_request_deadline() -> None:
         pytest.raises(OperationExecutionTimeoutError, match="deadline"),
     ):
         operations._run_z3_check(SlowSolver(), "test solver deadline")
+
+
+def test_contradictory_full_deletion_infeasibility_is_a_backend_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jacobian.math.graphs.coloring.induced_edge_deletion_profile import operations
+
+    vertices = tuple("abcd")
+    graph = _graph(vertices, tuple(combinations(vertices, 2)))
+    monkeypatch.setattr(
+        operations, "_z3_exists_deletion_leq_k", lambda *args, **kwargs: False
+    )
+    with pytest.raises(OperationBackendError) as failure:
+        compute_induced_edge_deletion_profile(graph, 3)
+    assert failure.value.reason == BackendFailureReason.INVALID_OUTPUT

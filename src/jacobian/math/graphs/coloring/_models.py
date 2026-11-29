@@ -255,8 +255,6 @@ class KColorabilityResult(StrictModel):
         graph: IndexedSimpleUndirectedGraph,
         colors: int,
         solver_conflicts: int,
-        status: Literal["DECIDED"],
-        colorable: bool,
         coloring: tuple[int, ...] | None,
     ) -> Self:
         """Construct a result already established by the owner-local kernel."""
@@ -270,8 +268,8 @@ class KColorabilityResult(StrictModel):
             graph=graph,
             colors=colors,
             solver_conflicts=solver_conflicts,
-            status=status,
-            colorable=colorable,
+            status="DECIDED",
+            colorable=coloring is not None,
             coloring=assignment,
             vertex_count=graph.vertex_count,
         )
@@ -718,9 +716,7 @@ class EdgeKColorabilityResult(StrictModel):
         graph: SimpleUndirectedGraph,
         colors: int,
         solver_conflicts: int,
-        status: Literal["DECIDED"],
-        colorable: bool,
-        coloring: EdgeColoringAssignment | None,
+        coloring: tuple[int, ...] | None,
     ) -> Self:
         """Construct a result already established by the owner-local kernel."""
 
@@ -728,9 +724,13 @@ class EdgeKColorabilityResult(StrictModel):
             graph=graph,
             colors=colors,
             solver_conflicts=solver_conflicts,
-            status=status,
-            colorable=colorable,
-            coloring=coloring,
+            status="DECIDED",
+            colorable=coloring is not None,
+            coloring=EdgeColoringAssignment(
+                graph=graph, colors=colors, coloring=coloring
+            )
+            if coloring is not None
+            else None,
             edge_count=len(graph.edges),
         )
 

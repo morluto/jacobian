@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
+from jacobian._execution import OperationResourceExhaustedError
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.graphs.coloring import precoloring_edge_repair
 from jacobian.math.graphs.coloring._coloring_process import (
@@ -269,26 +270,23 @@ def _scripted_optimizer(
     monkeypatch.setattr(z3, "Optimize", ScriptedOptimize)
 
 
-def test_interrupted_optimization_is_not_optimal(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "upper_bound", [0, 2], ids=["model-misses-bound", "open-bounds"]
+)
+def test_unproven_optimum_exhausts_work(
+    monkeypatch: pytest.MonkeyPatch, upper_bound: int
 ) -> None:
     _scripted_optimizer(
         monkeypatch,
         lower_bound=0,
-        upper_bound=2,
+        upper_bound=upper_bound,
         color_values={"color_0": 0, "color_1": 0},
         objective_value=1,
     )
-
-    outcome, coloring = run_precoloring_edge_repair_solver_kernel(
-        IndexedSimpleUndirectedGraph(vertex_count=2, edges=((0, 1),)),
-        2,
-        (),
-        10,
-    )
-
-    assert outcome == "budget_exceeded"
-    assert coloring is None
+    with pytest.raises(OperationResourceExhaustedError):
+        run_precoloring_edge_repair_solver_kernel(
+            IndexedSimpleUndirectedGraph(vertex_count=2, edges=((0, 1),)), 2, (), 10
+        )
 
 
 def test_proven_bounds_establish_optimal(
@@ -302,37 +300,14 @@ def test_proven_bounds_establish_optimal(
         objective_value=0,
     )
 
-    outcome, coloring = run_precoloring_edge_repair_solver_kernel(
+    coloring = run_precoloring_edge_repair_solver_kernel(
         IndexedSimpleUndirectedGraph(vertex_count=2, edges=((0, 1),)),
         2,
         (),
         10,
     )
 
-    assert outcome == "optimal"
     assert coloring == (0, 1)
-
-
-def test_model_disagreeing_with_proven_bound_is_not_optimal(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _scripted_optimizer(
-        monkeypatch,
-        lower_bound=0,
-        upper_bound=0,
-        color_values={"color_0": 0, "color_1": 0},
-        objective_value=1,
-    )
-
-    outcome, coloring = run_precoloring_edge_repair_solver_kernel(
-        IndexedSimpleUndirectedGraph(vertex_count=2, edges=((0, 1),)),
-        2,
-        (),
-        10,
-    )
-
-    assert outcome == "budget_exceeded"
-    assert coloring is None
 
 
 @pytest.mark.parametrize("with_edges", [False, True])

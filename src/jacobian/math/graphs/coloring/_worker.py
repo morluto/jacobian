@@ -7,13 +7,7 @@ import sys
 import time
 from typing import Any
 
-from jacobian._execution import (
-    BackendFailureReason,
-    ExecutionResource,
-    OperationBackendError,
-    OperationResourceExhaustedError,
-    request_execution,
-)
+from jacobian._execution import request_execution
 from jacobian._worker_errors import bind_worker_deadline, worker_execution_errors
 from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian.math.graphs.coloring._coloring_process import (
@@ -48,14 +42,16 @@ def main() -> int:
             indexed_graph = IndexedSimpleUndirectedGraph.model_validate(
                 payload["graph"]
             )
-            outcome, coloring = run_k_colorability_solver_kernel(
+            coloring = run_k_colorability_solver_kernel(
                 indexed_graph, colors, solver_conflicts
             )
+            outcome = "unsat" if coloring is None else "sat"
         elif kind == "edge":
             edge_graph = SimpleUndirectedGraph.model_validate(payload["graph"])
-            outcome, coloring = run_edge_coloring_solver_kernel(
+            coloring = run_edge_coloring_solver_kernel(
                 edge_graph, colors, solver_conflicts
             )
+            outcome = "unsat" if coloring is None else "sat"
         else:
             indexed_graph = IndexedSimpleUndirectedGraph.model_validate(
                 payload["graph"]
@@ -63,13 +59,10 @@ def main() -> int:
             fixed_colors = tuple(
                 (int(vertex), int(color)) for vertex, color in payload["fixed_colors"]
             )
-            outcome, coloring = run_precoloring_edge_repair_solver_kernel(
+            coloring = run_precoloring_edge_repair_solver_kernel(
                 indexed_graph, colors, fixed_colors, solver_conflicts
             )
-        if outcome == "budget_exceeded":
-            raise OperationResourceExhaustedError(ExecutionResource.WORK)
-        if outcome == "execution_failed":
-            raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
+            outcome = "optimal"
         sys.stdout.buffer.write(
             encode_worker_result_frame({"outcome": outcome, "coloring": coloring})
         )

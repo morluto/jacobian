@@ -7,13 +7,20 @@ from typing import NoReturn
 import pytest
 from pydantic import ValidationError
 
-from jacobian._execution import OperationResourceExhaustedError
+from jacobian._execution import (
+    BackendFailureReason,
+    OperationBackendError,
+    OperationResourceExhaustedError,
+)
+from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.graphs.coloring import _coloring_process as coloring_process
 from jacobian.math.graphs.coloring._models import (
     EdgeKColorabilityResult,
+    KColorabilityResult,
     MaximalIndependentSetRequest,
     MaximalIndependentSetResult,
+    PrecoloringEdgeRepairResult,
 )
 from jacobian.math.graphs.coloring.operations import maximal_independent_set
 from jacobian.math.graphs.values import (
@@ -744,3 +751,60 @@ class TestVertexKColorability:
             KColorabilityResult.model_validate(
                 {**base, "coloring": (0, 1, 0), "vertex_count": 2}
             )
+
+
+@pytest.mark.parametrize("kind", ["vertex", "edge", "repair"])
+def test_coloring_operation_accepts_only_its_valid_terminal_frames(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from itertools import product
+
+    from jacobian.math.graphs.coloring.operations import (
+        edge_k_colorability,
+        k_colorability,
+        precoloring_edge_repair,
+    )
+
+    indexed = IndexedSimpleUndirectedGraph(vertex_count=3, edges=((0, 1), (1, 2)))
+    labeled = SimpleUndirectedGraph(
+        vertices=("a", "b", "c"), edges=(("a", "b"), ("b", "c"))
+    )
+
+    def operate() -> (
+        KColorabilityResult | EdgeKColorabilityResult | PrecoloringEdgeRepairResult
+    ):
+        if kind == "edge":
+            return edge_k_colorability(labeled, 2, 100)
+        if kind == "vertex":
+            return k_colorability(indexed, 2, 100)
+        return precoloring_edge_repair(indexed, 2, ((0, 1),), 100)
+
+    # For a path, a proper binary coloring alternates. With its first
+    # vertex pinned to 1, exactly one of the two orientations is optimal.
+    witnesses = {
+        "edge": [[0, 1], [1, 0]],
+        "vertex": [[0, 1, 0], [1, 0, 1]],
+        "repair": [[1, 0, 1]],
+    }[kind]
+    positive_tag = "optimal" if kind == "repair" else "sat"
+    width = len(witnesses[0])
+    candidates = [None, [], [True] * width, [2] * width, [0] * width, *witnesses]
+    for outcome, witness in product(("sat", "unsat", "optimal"), candidates):
+        frame = encode_worker_result_frame({"outcome": outcome, "coloring": witness})
+        reply = BoundedProcessResult(0, frame, b"", False, False, False)
+        monkeypatch.setattr(
+            coloring_process,
+            "run_bounded_process",
+            lambda *args, reply=reply, **kwargs: reply,
+        )
+        negative = kind != "repair" and outcome == "unsat" and witness is None
+        positive = outcome == positive_tag and witness in witnesses
+        if negative or positive:
+            result = operate()
+            assert (
+                None if result.coloring is None else list(result.coloring.coloring)
+            ) == witness
+        else:
+            with pytest.raises(OperationBackendError) as failure:
+                operate()
+            assert failure.value.reason == BackendFailureReason.MALFORMED_RESPONSE

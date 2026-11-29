@@ -23,6 +23,10 @@ from jacobian.math.geometry.affine_tori import (
 )
 from jacobian.math.geometry.affine_tori import _bounds as affine_bounds
 from jacobian.math.geometry.affine_tori._bounds import build_affine_torus_plan
+from jacobian.math.geometry.affine_tori._kernel_types import (
+    EmptyFixedLocusKernel,
+    NonemptyFixedLocusKernel,
+)
 
 
 def _source() -> RationalAffineTorusMap:
@@ -138,6 +142,7 @@ def test_worker_projection_validation_accepts_a_mathematically_valid_response() 
         plan=plan,
     )
 
+    assert isinstance(decoded, NonemptyFixedLocusKernel)
     assert decoded.component_count == 2
 
 
@@ -182,6 +187,7 @@ def test_worker_projection_validation_accepts_identity_component_relations() -> 
         plan=plan,
     )
 
+    assert isinstance(decoded, NonemptyFixedLocusKernel)
     assert decoded.identity_embedding == ((5,), (-4,))
 
 
@@ -218,6 +224,7 @@ def test_worker_projection_validation_accepts_a_source_bound_empty_obstruction()
         plan=plan,
     )
 
+    assert isinstance(decoded, EmptyFixedLocusKernel)
     assert decoded.character == (1,)
 
 
@@ -442,4 +449,20 @@ def test_worker_projection_validation_rejects_one_mutated_mathematical_claim(
             request_digest="test-digest",
             source=source,
             plan=plan,
+        )
+
+
+def test_consistent_proper_subgroup_cannot_stand_for_the_kernel() -> None:
+    source, payload = _valid_worker_projection()
+    payload.update(
+        component_generators=[[{"num": "0", "den": "1"}]],
+        relation_matrix=[["1"]],
+        generator_orders=["1"],
+        invariant_factors=[],
+        component_count="1",
+    )
+    plan = build_affine_torus_plan(source, deadline=monotonic() + 120)
+    with pytest.raises(ValueError, match="source kernel"):
+        _flint_process._decode_worker_projection(
+            payload, request_digest="test-digest", source=source, plan=plan
         )

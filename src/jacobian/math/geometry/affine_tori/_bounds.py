@@ -293,9 +293,9 @@ def _selected_component_generator_height(
 ) -> int:
     """Bound selected component generators by the selected solve denominator."""
 
-    if not inverse:
-        return 1
-    return max(1, lcm(*(value.denominator for row in inverse for value in row)))
+    return max(
+        (lcm(*(value.denominator for value in row)) for row in inverse), default=1
+    )
 
 
 def _extended_gcd(left: int, right: int) -> tuple[int, int, int]:
@@ -488,7 +488,7 @@ def _selected_zero_lift_base_point_height(
             raise RuntimeError("selected minor coordinates are required")
         rows, columns, inverse = selected_rows, selected_columns, selected_inverse
     solution = [
-        sum(inverse[column][row] * -translation[rows[column]] for column in range(rank))
+        sum(inverse[row][column] * -translation[rows[column]] for column in range(rank))
         for row in range(rank)
     ]
 

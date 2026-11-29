@@ -212,6 +212,16 @@ class TestClosure:
         assert result.closure == tuple(range(width)) and result.rank == 0
         assert operations.verify_closure(result)
 
+    @pytest.mark.parametrize("prime", [4, 6, 9])
+    def test_zero_matrix_still_requires_a_prime_characteristic(
+        self, prime: int
+    ) -> None:
+        matroid = _matroid(prime, [(0,)], 1)
+        claim = MatroidClosureResult(matroid=matroid, subset=(), closure=(0,), rank=0)
+        with pytest.raises(OperationDomainValidationError, match="prime integer"):
+            matroid_closure(matroid, ())
+        assert not operations.verify_closure(claim)
+
     def test_closure_work_boundary_accepts_nonzero_columns_at_49999950_units(
         self,
     ) -> None:

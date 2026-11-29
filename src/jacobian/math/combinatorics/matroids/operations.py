@@ -22,6 +22,7 @@ from jacobian.math.combinatorics.matroids._models import (
 )
 from jacobian.math.matrices.finite_fields.linear_algebra import (
     PrimeFieldMatrix,
+    _admit_prime,
 )
 from jacobian.math.matrices.finite_fields.linear_algebra import (
     rank as pf_rank,
@@ -135,6 +136,7 @@ def matroid_closure(
             message=str(exc),
         ) from exc
     if not any(any(row) for row in matroid.matrix.entries):
+        _admit_prime(matroid.matrix.prime)
         return tuple(range(matroid.ground_size)), 0
     _require_closure_work(matroid, len(canonical_subset))
     return _closure_invariant(matroid, list(canonical_subset))

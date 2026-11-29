@@ -9,17 +9,9 @@ from jacobian.math.groups.abelian._models import (
     AbelianPresentation,
     CyclicFactorPresentation,
     ElementEqualRequest,
-    ElementEqualResult,
     ElementOrderRequest,
-    ElementOrderResult,
     ElementReduceRequest,
-    ElementReduceResult,
     PresentationNormalizeRequest,
-    PresentationNormalizeResult,
-    QuotientRequest,
-    QuotientResult,
-    SubgroupGeneratedRequest,
-    SubgroupGeneratedResult,
 )
 from jacobian.math.groups.abelian._tools import TOOLS
 from jacobian.math.groups.abelian.operations import (
@@ -36,36 +28,6 @@ from jacobian.math.groups.abelian.operations import (
     verify_presentation_normalization,
     verify_quotient_group,
 )
-
-
-def compute_presentation_normalize(
-    request: PresentationNormalizeRequest,
-) -> PresentationNormalizeResult:
-    return normalize_presentation(
-        CyclicFactorPresentation(invariant_factors=request.invariant_factors)
-    )
-
-
-def compute_element_reduce(request: ElementReduceRequest) -> ElementReduceResult:
-    return reduce_element(request.group, request.coordinates)
-
-
-def compute_element_equal(request: ElementEqualRequest) -> ElementEqualResult:
-    return elements_equal(request.group, request.coordinates_a, request.coordinates_b)
-
-
-def compute_element_order(request: ElementOrderRequest) -> ElementOrderResult:
-    return element_order(request.group, request.coordinates)
-
-
-def compute_subgroup_generated(
-    request: SubgroupGeneratedRequest,
-) -> SubgroupGeneratedResult:
-    return generated_subgroup(request.group, request.generators)
-
-
-def compute_quotient(request: QuotientRequest) -> QuotientResult:
-    return quotient_group(request.group, request.subgroup_generators)
 
 
 def test_catalog_contains_only_audited_operations() -> None:
@@ -97,10 +59,9 @@ def test_trivial_group_element_operations_use_empty_coordinates() -> None:
 
 
 def test_element_reduce_modular() -> None:
-    request = ElementReduceRequest(
+    result = reduce_element(
         group=AbelianPresentation(invariant_factors=(6,)), coordinates=(7,)
     )
-    result = compute_element_reduce(request)
     assert result.reduced.coordinates == (1,)
     decoded = type(result).model_validate_json(result.model_dump_json())
     assert verify_element_reduction(decoded)
@@ -112,12 +73,11 @@ def test_element_reduce_modular() -> None:
 
 
 def test_element_equal_same() -> None:
-    request = ElementEqualRequest(
+    result = elements_equal(
         group=AbelianPresentation(invariant_factors=(6,)),
         coordinates_a=(1,),
         coordinates_b=(7,),
     )
-    result = compute_element_equal(request)
     assert result.equal is True
     decoded = type(result).model_validate_json(result.model_dump_json())
     assert verify_elements_equal(decoded)
@@ -130,20 +90,18 @@ def test_element_equal_same() -> None:
 
 
 def test_element_equal_different() -> None:
-    request = ElementEqualRequest(
+    result = elements_equal(
         group=AbelianPresentation(invariant_factors=(6,)),
         coordinates_a=(1,),
         coordinates_b=(2,),
     )
-    result = compute_element_equal(request)
     assert result.equal is False
 
 
 def test_element_order_in_z6() -> None:
-    request = ElementOrderRequest(
+    result = element_order(
         group=AbelianPresentation(invariant_factors=(6,)), coordinates=(2,)
     )
-    result = compute_element_order(request)
     assert result.order == 3
     decoded = type(result).model_validate_json(result.model_dump_json())
     assert verify_element_order(decoded)
@@ -156,27 +114,23 @@ def test_element_order_in_z6() -> None:
 
 
 def test_element_order_identity() -> None:
-    request = ElementOrderRequest(
+    result = element_order(
         group=AbelianPresentation(invariant_factors=(6,)), coordinates=(0,)
     )
-    result = compute_element_order(request)
     assert result.order == 1
 
 
-def test_subgroup_generated_index() -> None:
-    request = SubgroupGeneratedRequest(
-        group=AbelianPresentation(invariant_factors=(6,)), generators=((2,),)
-    )
-    result = compute_subgroup_generated(request)
-    assert result.index == 2
-
-
-def test_quotient_z6_by_2z() -> None:
-    request = QuotientRequest(
-        group=AbelianPresentation(invariant_factors=(6,)), subgroup_generators=((2,),)
-    )
-    result = compute_quotient(request)
-    assert result.quotient_order == 2
+def test_generators_validate_on_the_parent_coordinate_axis_before_reduction() -> None:
+    group = AbelianPresentation(invariant_factors=(6,))
+    for generators in [((1, 2),), ((),), ((True,),), ((1,),) * 33]:
+        with pytest.raises(ValidationError):
+            generated_subgroup(group, generators)
+        with pytest.raises(ValidationError):
+            quotient_group(group, generators)
+    with pytest.raises(ValidationError):
+        element_order(group, (True,))
+    with pytest.raises(ValidationError):
+        elements_equal(group, (True,), (1,))
 
 
 def _enumerated_subgroup(
@@ -205,12 +159,17 @@ def test_smith_quotients_match_explicit_finite_group_enumeration() -> None:
     elements = tuple((left, right) for left in range(2) for right in range(4))
     for first in elements:
         for second in elements:
-            generators = (first, second)
+            # Change representatives by signed multiples of the parent factors.
+            generators = ((first[0] - 2, first[1] + 4), (second[0] + 6, second[1] - 8))
             subgroup = _enumerated_subgroup(factors, generators)
             expected_index = 8 // len(subgroup)
             assert generated_subgroup(group, generators).index == expected_index
             quotient = quotient_group(group, generators)
             assert quotient.quotient_order == expected_index
+            assert quotient.quotient.group == group
+            assert tuple(
+                element.coordinates for element in quotient.quotient.subgroup.generators
+            ) == (first, second)
             product = 1
             for factor in quotient.quotient.invariant_factors:
                 product *= factor
@@ -218,9 +177,7 @@ def test_smith_quotients_match_explicit_finite_group_enumeration() -> None:
 
 
 def test_presentation_normalize_z6_z4() -> None:
-    result = compute_presentation_normalize(
-        PresentationNormalizeRequest(invariant_factors=(6, 4))
-    )
+    result = normalize_presentation(CyclicFactorPresentation(invariant_factors=(6, 4)))
     assert result.order == 24
     assert len(result.invariant_factors) == 2
     decoded = type(result).model_validate_json(result.model_dump_json())
@@ -259,30 +216,17 @@ def test_invariant_factor_rejects_trivial_one() -> None:
     assert error.value.errors()[0]["type"] == "abelian_presentation.factor_not_finite"
 
 
-def test_subgroup_generated_rejects_unbounded_group() -> None:
-    """A single large cyclic factor that exceeds the bound must be rejected."""
+def test_parent_rejects_unbounded_group_order() -> None:
     with pytest.raises(ValidationError) as error:
-        SubgroupGeneratedRequest(
-            group=AbelianPresentation(invariant_factors=(4_097,)), generators=((1,),)
-        )
-    assert error.value.errors()[0]["type"] == "abelian_presentation.group_order_bound"
-
-
-def test_quotient_rejects_unbounded_group() -> None:
-    with pytest.raises(ValidationError) as error:
-        QuotientRequest(
-            group=AbelianPresentation(invariant_factors=(4_097,)),
-            subgroup_generators=((1,),),
-        )
+        AbelianPresentation(invariant_factors=(4_097,))
     assert error.value.errors()[0]["type"] == "abelian_presentation.group_order_bound"
 
 
 def test_subgroup_generated_z2_x_z4() -> None:
     """Subgroup <(1,0)> in Z/2 x Z/4 has index 4."""
-    request = SubgroupGeneratedRequest(
+    result = generated_subgroup(
         group=AbelianPresentation(invariant_factors=(2, 4)), generators=((1, 0),)
     )
-    result = compute_subgroup_generated(request)
     assert result.index == 4
     assert verify_generated_subgroup(
         type(result).model_validate_json(result.model_dump_json())
@@ -296,12 +240,7 @@ def test_subgroup_generated_z2_x_z4() -> None:
 
 
 def test_quotient_claim_round_trips_and_rejects_a_forged_order() -> None:
-    result = compute_quotient(
-        QuotientRequest(
-            group=AbelianPresentation(invariant_factors=(6,)),
-            subgroup_generators=((2,),),
-        )
-    )
+    result = quotient_group(AbelianPresentation(invariant_factors=(6,)), ((2,),))
     assert verify_quotient_group(
         type(result).model_validate_json(result.model_dump_json())
     )

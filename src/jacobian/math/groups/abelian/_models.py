@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Self
+from typing import Annotated, Self
 
 from pydantic import Field, model_validator
 from pydantic_core import PydanticCustomError
@@ -155,9 +155,14 @@ class ElementOrderRequest(StrictModel):
         return self
 
 
+_GeneratorCoordinates = Annotated[
+    tuple[ExactInteger, ...], Field(max_length=MAX_ORDERS)
+]
+
+
 class SubgroupGeneratedRequest(StrictModel):
     group: AbelianPresentation
-    generators: tuple[tuple[ExactInteger, ...], ...] = Field(
+    generators: tuple[_GeneratorCoordinates, ...] = Field(
         min_length=1, max_length=MAX_ORDERS
     )
 
@@ -167,20 +172,12 @@ class SubgroupGeneratedRequest(StrictModel):
             raise _validation_error(
                 "generator_length", "each generator must match invariant_factors length"
             )
-        order = 1
-        for d in self.group.invariant_factors:
-            order *= d
-        if order > MAX_GROUP_ORDER:
-            raise _validation_error(
-                "group_order_bound",
-                f"group order exceeds the {MAX_GROUP_ORDER}-element bound",
-            )
         return self
 
 
 class QuotientRequest(StrictModel):
     group: AbelianPresentation
-    subgroup_generators: tuple[tuple[ExactInteger, ...], ...] = Field(
+    subgroup_generators: tuple[_GeneratorCoordinates, ...] = Field(
         min_length=1, max_length=MAX_ORDERS
     )
 
@@ -192,14 +189,6 @@ class QuotientRequest(StrictModel):
         ):
             raise _validation_error(
                 "generator_length", "each generator must match invariant_factors length"
-            )
-        order = 1
-        for d in self.group.invariant_factors:
-            order *= d
-        if order > MAX_GROUP_ORDER:
-            raise _validation_error(
-                "group_order_bound",
-                f"group order exceeds the {MAX_GROUP_ORDER}-element bound",
             )
         return self
 

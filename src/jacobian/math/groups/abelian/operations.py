@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from math import gcd, lcm
+from math import gcd, lcm, prod
 
 from jacobian.math.groups.abelian._models import (
     AbelianElement,
@@ -10,11 +10,15 @@ from jacobian.math.groups.abelian._models import (
     AbelianQuotient,
     AbelianSubgroup,
     CyclicFactorPresentation,
+    ElementEqualRequest,
     ElementEqualResult,
+    ElementOrderRequest,
     ElementOrderResult,
+    ElementReduceRequest,
     ElementReduceResult,
     PresentationNormalizeResult,
     QuotientResult,
+    SubgroupGeneratedRequest,
     SubgroupGeneratedResult,
 )
 
@@ -37,18 +41,25 @@ def normalize_presentation(
     )
 
 
+def _canonical_element(
+    group: AbelianPresentation, coordinates: tuple[int, ...]
+) -> AbelianElement:
+    return AbelianElement(
+        group=group,
+        coordinates=tuple(
+            x % d for x, d in zip(coordinates, group.invariant_factors, strict=True)
+        ),
+    )
+
+
 def reduce_element(
     group: AbelianPresentation, coordinates: tuple[int, ...]
 ) -> ElementReduceResult:
-    invariant_factors = group.invariant_factors
-    reduced = tuple(
-        coordinate % factor
-        for coordinate, factor in zip(coordinates, invariant_factors, strict=True)
-    )
+    request = ElementReduceRequest(group=group, coordinates=coordinates)
     return ElementReduceResult(
-        group=group,
-        coordinates=coordinates,
-        reduced=AbelianElement(group=group, coordinates=reduced),
+        group=request.group,
+        coordinates=request.coordinates,
+        reduced=_canonical_element(request.group, request.coordinates),
     )
 
 
@@ -57,36 +68,13 @@ def elements_equal(
     coordinates_a: tuple[int, ...],
     coordinates_b: tuple[int, ...],
 ) -> ElementEqualResult:
-    invariant_factors = group.invariant_factors
-    reduced_a = tuple(
-        coordinate % factor
-        for coordinate, factor in zip(coordinates_a, invariant_factors, strict=True)
+    request = ElementEqualRequest(
+        group=group, coordinates_a=coordinates_a, coordinates_b=coordinates_b
     )
-    reduced_b = tuple(
-        coordinate % factor
-        for coordinate, factor in zip(coordinates_b, invariant_factors, strict=True)
-    )
+    left = _canonical_element(request.group, request.coordinates_a)
+    right = _canonical_element(request.group, request.coordinates_b)
     return ElementEqualResult(
-        group=group,
-        elements_a=AbelianElement(
-            group=group,
-            coordinates=tuple(
-                coordinate % factor
-                for coordinate, factor in zip(
-                    coordinates_a, invariant_factors, strict=True
-                )
-            ),
-        ),
-        elements_b=AbelianElement(
-            group=group,
-            coordinates=tuple(
-                coordinate % factor
-                for coordinate, factor in zip(
-                    coordinates_b, invariant_factors, strict=True
-                )
-            ),
-        ),
-        equal=reduced_a == reduced_b,
+        group=request.group, elements_a=left, elements_b=right, equal=left == right
     )
 
 
@@ -116,28 +104,17 @@ def verify_element_reduction(claim: ElementReduceResult) -> bool:
 def element_order(
     group: AbelianPresentation, coordinates: tuple[int, ...]
 ) -> ElementOrderResult:
-    invariant_factors = group.invariant_factors
-    reduced = [
-        coordinate % factor
-        for coordinate, factor in zip(coordinates, invariant_factors, strict=True)
-    ]
-    order = 1
-    for coordinate, factor in zip(reduced, invariant_factors, strict=True):
-        if coordinate != 0:
-            order = lcm(order, factor // gcd(coordinate, factor))
-    return ElementOrderResult(
-        group=group,
-        element=AbelianElement(
-            group=group,
-            coordinates=tuple(
-                coordinate % factor
-                for coordinate, factor in zip(
-                    coordinates, invariant_factors, strict=True
-                )
-            ),
-        ),
-        order=order,
+    request = ElementOrderRequest(group=group, coordinates=coordinates)
+    element = _canonical_element(request.group, request.coordinates)
+    order = lcm(
+        *(
+            d // gcd(x, d)
+            for x, d in zip(
+                element.coordinates, request.group.invariant_factors, strict=True
+            )
+        )
     )
+    return ElementOrderResult(group=request.group, element=element, order=order)
 
 
 def verify_element_order(claim: ElementOrderResult) -> bool:
@@ -153,97 +130,54 @@ def verify_element_order(claim: ElementOrderResult) -> bool:
         return False
 
 
-def _smith_diagonal(augmented_rows: list[list[int]]) -> list[int]:
-    """Compute diagonal entries of the exact integer Smith normal form."""
-    if not augmented_rows:
-        return []
+def _subgroup_and_quotient_factors(
+    group: AbelianPresentation, generators: tuple[tuple[int, ...], ...]
+) -> tuple[AbelianSubgroup, tuple[int, ...]]:
+    request = SubgroupGeneratedRequest(group=group, generators=generators)
+    subgroup = AbelianSubgroup(
+        group=request.group,
+        generators=tuple(
+            _canonical_element(request.group, row) for row in request.generators
+        ),
+    )
+    factors = subgroup.group.invariant_factors
+    if not factors:
+        return subgroup, ()
+
     from flint import fmpz_mat
 
-    smith = fmpz_mat(augmented_rows).snf()
-    return [
-        abs(int(smith[index, index]))
-        for index in range(min(smith.nrows(), smith.ncols()))
+    # Replacing a generator by its residues adds a combination of relation
+    # columns and preserves their integer span. Every entry is now bounded by
+    # a parent invariant factor, regardless of the raw representative.
+    rows = [
+        [d if j == i else 0 for j in range(len(factors))]
+        + [element.coordinates[i] for element in subgroup.generators]
+        for i, d in enumerate(factors)
     ]
+    smith = fmpz_mat(rows).snf()
+    diagonal = (abs(int(smith[i, i])) for i in range(len(factors)))
+    return subgroup, tuple(d for d in diagonal if d > 1)
 
 
 def generated_subgroup(
     group: AbelianPresentation, generators: tuple[tuple[int, ...], ...]
 ) -> SubgroupGeneratedResult:
-    invariant_factors = group.invariant_factors
-    """Compute the index of a subgroup generated by given elements."""
-    factors = invariant_factors
-    rows = [[0] * len(factors) for _ in factors]
-    for index, factor in enumerate(factors):
-        rows[index][index] = factor
-    for generator in generators:
-        for index, coordinate in enumerate(generator):
-            rows[index].append(coordinate)
-    diagonal = _smith_diagonal(rows)
-    index = 1
-    for factor in diagonal:
-        if factor > 1:
-            index *= factor
-    subgroup = AbelianSubgroup(
-        group=group,
-        generators=tuple(
-            AbelianElement(
-                group=group,
-                coordinates=tuple(
-                    coordinate % factor
-                    for coordinate, factor in zip(
-                        generator, invariant_factors, strict=True
-                    )
-                ),
-            )
-            for generator in generators
-        ),
-    )
-    return SubgroupGeneratedResult(
-        subgroup=subgroup,
-        index=index,
-    )
+    """Compute the index of a subgroup generated by the given elements."""
+    subgroup, factors = _subgroup_and_quotient_factors(group, generators)
+    return SubgroupGeneratedResult(subgroup=subgroup, index=prod(factors))
 
 
 def quotient_group(
     group: AbelianPresentation,
     subgroup_generators: tuple[tuple[int, ...], ...],
 ) -> QuotientResult:
-    invariant_factors = group.invariant_factors
     """Compute the quotient group via Smith normal form."""
-    factors = invariant_factors
-    rows = [[0] * len(factors) for _ in factors]
-    for index, factor in enumerate(factors):
-        rows[index][index] = factor
-    for generator in subgroup_generators:
-        for index, coordinate in enumerate(generator):
-            rows[index].append(coordinate)
-    diagonal = _smith_diagonal(rows)
-    quotient_factors = tuple(factor for factor in diagonal if factor > 1)
-    order = 1
-    for factor in quotient_factors:
-        order *= factor
-    subgroup = AbelianSubgroup(
-        group=group,
-        generators=tuple(
-            AbelianElement(
-                group=group,
-                coordinates=tuple(
-                    coordinate % factor
-                    for coordinate, factor in zip(
-                        generator, invariant_factors, strict=True
-                    )
-                ),
-            )
-            for generator in subgroup_generators
-        ),
-    )
+    subgroup, factors = _subgroup_and_quotient_factors(group, subgroup_generators)
     return QuotientResult(
         quotient=AbelianQuotient(
-            group=group,
-            subgroup=subgroup,
-            invariant_factors=quotient_factors,
+            group=subgroup.group, subgroup=subgroup, invariant_factors=factors
         ),
-        quotient_order=order,
+        quotient_order=prod(factors),
     )
 
 

@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 
-from jacobian._exact import ExactInteger
-from jacobian.canonical import (
-    CanonicalLimits,
-    format_canonical_integer,
-)
+from jacobian._exact import MAX_CANONICAL_INTEGER_DIGITS, ExactInteger
+from jacobian.canonical import decimal_digit_width
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics.finite_structures.sets._models import (
     MAX_FINITE_INTEGER_SET_ELEMENTS,
@@ -20,32 +18,46 @@ from jacobian.math.combinatorics.finite_structures.sets._models import (
 MAX_FINITE_SET_TOTAL_DIGITS = 10_000_000
 
 
-def _parse_integers(
-    elements: tuple[ExactInteger, ...], *, location: tuple[str, ...]
-) -> tuple[int, ...]:
-    def digits(element: ExactInteger) -> int:
-        return len(format_canonical_integer(element))
+_INTEGER_CEILING = 10**MAX_CANONICAL_INTEGER_DIGITS
+_INTEGER_FLOOR = -_INTEGER_CEILING
 
-    if any(
-        digits(element) > CanonicalLimits().max_integer_digits for element in elements
-    ):
-        raise OperationDomainValidationError(
-            location=location,
-            code="finite_set.integer_digit_bound",
-            message="finite-set elements exceed the canonical integer digit bound",
-        )
-    total_digits = sum(digits(element) for element in elements)
-    if total_digits > MAX_FINITE_SET_TOTAL_DIGITS:
-        raise OperationDomainValidationError(
-            location=location,
-            code="finite_set.aggregate_digit_bound",
-            message="finite-set aggregate digits exceed the admitted parsing budget",
-        )
-    return elements
+
+def _require_integer_elements(
+    elements: tuple[ExactInteger, ...], *, location: tuple[str, ...]
+) -> None:
+    for index, element in enumerate(elements):
+        if isinstance(element, bool) or not isinstance(element, int):
+            raise OperationDomainValidationError(
+                location=(*location, index),
+                code="finite_set.integer_type",
+                message="finite-set elements must be native integers",
+            )
+        if not _INTEGER_FLOOR < element < _INTEGER_CEILING:
+            raise OperationDomainValidationError(
+                location=location,
+                code="finite_set.integer_digit_bound",
+                message="finite-set elements exceed the canonical integer digit bound",
+            )
+
+
+def _require_digit_budget(
+    multiplicities: Iterable[tuple[int, int]], *, location: tuple[str, ...]
+) -> None:
+    total_digits = 0
+    for element, count in multiplicities:
+        total_digits += decimal_digit_width(element) * count
+        if total_digits > MAX_FINITE_SET_TOTAL_DIGITS:
+            raise OperationDomainValidationError(
+                location=location,
+                code="finite_set.aggregate_digit_bound",
+                message="finite-set aggregate digits exceed the admitted parsing budget",
+            )
 
 
 def _integers(value: FiniteIntegerSet) -> set[int]:
-    return set(_parse_integers(value.elements, location=("value",)))
+    _require_integer_elements(value.elements, location=("value",))
+    _require_digit_budget(((v, 1) for v in value.elements), location=("value",))
+    return set(value.elements)
 
 
 def _canonical(values: set[int]) -> tuple[ExactInteger, ...]:
@@ -85,7 +97,9 @@ def exact_cover(
             ),
         )
     scope_values = _integers(scope)
-    counts = Counter(_parse_integers(values, location=("values",)))
+    _require_integer_elements(values, location=("values",))
+    counts = Counter(values)
+    _require_digit_budget(counts.items(), location=("values",))
     missing = scope_values - counts.keys()
     duplicates = {value for value, count in counts.items() if count > 1}
     outside = counts.keys() - scope_values

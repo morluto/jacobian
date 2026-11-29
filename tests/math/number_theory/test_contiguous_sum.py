@@ -1,72 +1,38 @@
 """Tests for contiguous-sum representation profiles."""
 
-from math import isqrt
 from time import monotonic
 
 import pytest
 from pydantic import ValidationError
 from tests.error_assertions import error_code
 
-from jacobian._execution import OperationExecutionTimeoutError
+from jacobian._execution import OperationExecutionTimeoutError, request_execution
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.number_theory._contiguous_sum import (
     CONTIGUOUS_SUM_OPERATION,
     compute_contiguous_sum_profile,
-)
-from jacobian.math.number_theory._contiguous_sum_admission import (
-    require_contiguous_sum_profile_admission,
-)
-from jacobian.math.number_theory._contiguous_sum_kernel import (
-    _odd_primes_up_to,
-    run_contiguous_sum_profile,
 )
 from jacobian.math.number_theory._contiguous_sum_models import (
     ContiguousSumProfileRequest,
     ContiguousSumProfileResult,
 )
+from jacobian.math.number_theory.operations import contiguous_sum_profile
 
 
-def test_small() -> None:
-    result = compute_contiguous_sum_profile(
-        ContiguousSumProfileRequest(lower_bound=1, upper_bound=15)
+def test_profiles_count_positive_consecutive_sums() -> None:
+    maximum = 512
+    counts = [0] * (maximum + 1)
+    for start in range(1, maximum + 1):
+        total = 0
+        for end in range(start, maximum + 1):
+            total += end
+            if total > maximum:
+                break
+            counts[total] += 1
+    result = contiguous_sum_profile(1, maximum)
+    assert [(r.n, r.representation_count) for r in result.rows] == list(
+        enumerate(counts[1:], 1)
     )
-    counts = [r.representation_count for r in result.rows]
-    # 15 = 15, 7+8, 4+5+6, 1+2+3+4+5 -> 4
-    assert counts[14] == 4
-    # 9 = 9, 4+5, 2+3+4 -> 3
-    assert counts[8] == 3
-
-
-def test_segmented_profile_strips_even_residual_before_counting_odd_divisors() -> None:
-    result = compute_contiguous_sum_profile(
-        ContiguousSumProfileRequest(lower_bound=10, upper_bound=10)
-    )
-
-    assert result.rows[0].representation_count == 2
-
-
-def test_odd_prime_sieve_matches_trial_division_oracle() -> None:
-    expected = tuple(
-        candidate
-        for candidate in range(3, 500, 2)
-        if all(candidate % divisor for divisor in range(3, isqrt(candidate) + 1, 2))
-    )
-
-    assert tuple(_odd_primes_up_to(499)) == expected
-
-
-def test_primes() -> None:
-    """Primes have exactly 2 representations (as n and as sum of consecutive ints from 1 to some point)."""
-    result = compute_contiguous_sum_profile(
-        ContiguousSumProfileRequest(lower_bound=1, upper_bound=50)
-    )
-    from sympy import isprime
-
-    for row in result.rows:
-        if isprime(int(row.n)) and int(row.n) > 2:
-            # Primes > 2 have exactly 1 odd divisor > 1 (themselves, odd), so 2 representations
-            assert row.representation_count == 2, (
-                f"n={row.n} has {row.representation_count} representations"
-            )
 
 
 @pytest.mark.parametrize("value", [True, "01"])
@@ -86,23 +52,10 @@ def test_high_magnitude_singleton_does_not_allocate_to_upper_bound() -> None:
     assert result.rows[0].representation_count == 1
 
 
-def test_admission_plan_is_the_single_regime_and_budget_source() -> None:
-    segmented = require_contiguous_sum_profile_admission(10, 15)
-    direct = require_contiguous_sum_profile_admission(1000000000001, 1000000000001)
-
-    assert segmented.regime == "SEGMENTED"
-    assert segmented.factorization_budget_seconds is None
-    assert segmented.width == 6
-    assert direct.regime == "DIRECT_FACTORIZATION"
-    assert direct.factorization_budget_seconds == 60
-    assert direct.width == 1
-    started_at = 100.0
-    timed = require_contiguous_sum_profile_admission(
-        1000000000001,
-        1000000000001,
-        started_at=started_at,
-    )
-    assert timed.execution_deadline == 160.0
+@pytest.mark.parametrize("n", [True, 10**20])
+def test_invalid_native_endpoints_are_domain_errors(n: int) -> None:
+    with pytest.raises(OperationDomainValidationError):
+        contiguous_sum_profile(n, n)
 
 
 def test_high_magnitude_width_is_admitted_at_request_parse_but_rejected_before_kernel() -> (
@@ -168,15 +121,11 @@ def test_complete_profile_rejects_legacy_worker_diagnostics() -> None:
 
 
 def test_expired_direct_profile_is_an_operational_timeout() -> None:
-    expired_start = monotonic() - 61.0
-    admission = require_contiguous_sum_profile_admission(
-        1_000_000_000_001,
-        1_000_000_000_001,
-        started_at=expired_start,
-    )
-
-    with pytest.raises(OperationExecutionTimeoutError):
-        run_contiguous_sum_profile(admission, profile_started=0.0)
+    with (
+        request_execution(started_at=monotonic() - 61),
+        pytest.raises(OperationExecutionTimeoutError),
+    ):
+        contiguous_sum_profile(1_000_000_000_001, 1_000_000_000_001)
 
 
 def test_request_schema_publishes_coupled_bounds() -> None:

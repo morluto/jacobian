@@ -4,42 +4,39 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isqrt
-from typing import Literal
 
-from jacobian._execution import bind_request_deadline
+from jacobian._execution import execution_deadline
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.number_theory._contiguous_sum_models import (
     MAX_FACTORING_INTERVAL_WIDTH,
     MAX_FACTORING_WORK_SECONDS,
     MAX_INTERVAL_WIDTH,
     MAX_INTERVAL_WORK,
+    MAX_PROFILE_INTEGER_DIGITS,
     MAX_SEGMENTED_SIEVE_UPPER,
 )
 
-ContiguousSumRegime = Literal["SEGMENTED", "DIRECT_FACTORIZATION"]
-
 
 @dataclass(frozen=True, slots=True)
-class ContiguousSumProfileAdmission:
-    """The complete execution envelope for one contiguous-sum request."""
-
-    lower_bound: int
-    upper_bound: int
-    width: int
-    regime: ContiguousSumRegime
-    estimated_work: int
-    factorization_budget_seconds: int | None
-    execution_deadline: float | None
+class DirectFactorizationInterval:
+    values: range
+    deadline: float
 
 
 def require_contiguous_sum_profile_admission(
-    lower: int,
-    upper: int,
-    *,
-    started_at: float | None = None,
-) -> ContiguousSumProfileAdmission:
-    """Validate one interval and select the complete bounded kernel regime."""
-
+    lower: int, upper: int
+) -> range | DirectFactorizationInterval:
+    """Admit an interval before allocating sieve storage or starting a worker."""
+    if (
+        type(lower) is not int
+        or type(upper) is not int
+        or max(lower, upper) >= 10**MAX_PROFILE_INTEGER_DIGITS
+    ):
+        raise OperationDomainValidationError(
+            location=("lower_bound", "upper_bound"),
+            code="number_theory.contiguous_sum_endpoint",
+            message="interval endpoints must be integers of at most 20 digits",
+        )
     if lower < 1 or upper < 1:
         raise OperationDomainValidationError(
             location=("lower_bound", "upper_bound"),
@@ -72,19 +69,9 @@ def require_contiguous_sum_profile_admission(
                     "width bound"
                 ),
             )
-        regime: ContiguousSumRegime = "DIRECT_FACTORIZATION"
         estimated_work = width * upper_digits * 1_000
-        factorization_budget_seconds: int | None = MAX_FACTORING_WORK_SECONDS
-        execution_deadline = (
-            None if started_at is None else started_at + MAX_FACTORING_WORK_SECONDS
-        )
-        if execution_deadline is not None:
-            bind_request_deadline(execution_deadline)
     else:
-        regime = "SEGMENTED"
         estimated_work = 3 * isqrt(upper) + width * (upper_digits + 1)
-        factorization_budget_seconds = None
-        execution_deadline = None
 
     if estimated_work > MAX_INTERVAL_WORK:
         raise OperationDomainValidationError(
@@ -92,19 +79,9 @@ def require_contiguous_sum_profile_admission(
             code="number_theory.contiguous_sum_interval_work",
             message="interval work exceeds the maximum supported budget",
         )
-    return ContiguousSumProfileAdmission(
-        lower_bound=lower,
-        upper_bound=upper,
-        width=width,
-        regime=regime,
-        estimated_work=estimated_work,
-        factorization_budget_seconds=factorization_budget_seconds,
-        execution_deadline=execution_deadline,
-    )
-
-
-__all__ = [
-    "ContiguousSumProfileAdmission",
-    "ContiguousSumRegime",
-    "require_contiguous_sum_profile_admission",
-]
+    values = range(lower, upper + 1)
+    if upper > MAX_SEGMENTED_SIEVE_UPPER:
+        return DirectFactorizationInterval(
+            values, execution_deadline(MAX_FACTORING_WORK_SECONDS)
+        )
+    return values

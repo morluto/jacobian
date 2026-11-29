@@ -59,7 +59,10 @@ from jacobian.math.polynomials.rational_functions.gradient._kernel import (
 from jacobian.math.polynomials.rational_functions.gradient.operations import (
     _recognize_source,
 )
-from jacobian.math.polynomials.rational_functions.values import RationalFunctionMap
+from jacobian.math.polynomials.rational_functions.values import (
+    RationalFunctionMap,
+    require_native_map,
+)
 from jacobian.math.polynomials.values import (
     RationalFunction,
     RationalPolynomial,
@@ -249,11 +252,6 @@ class _Allocation:
             )
 
 
-def _support_bound(polynomial: PolynomialBound) -> int:
-    """Use the shared coordinate and total-degree support bound."""
-    return _total_degree_term_bound(polynomial)
-
-
 def _check_raw_exponents(polynomial: PolynomialBound) -> None:
     if any(degree > MAX_COMPOSITION_RAW_EXPONENT for degree in polynomial.degrees):
         _reject(
@@ -266,13 +264,6 @@ def _check_raw_exponents(polynomial: PolynomialBound) -> None:
 class _SubstitutionBound:
     numerator: PolynomialBound
     denominator: PolynomialBound
-
-
-@dataclass(frozen=True)
-class _PreparedPolynomial:
-    """A backend-free sparse polynomial retained for execution."""
-
-    terms: tuple[tuple[Fraction, tuple[int, ...]], ...]
 
 
 def _bits_for_fraction(value: Fraction) -> int:
@@ -422,9 +413,7 @@ def _monomial_inner(value: RationalFunction) -> tuple[Fraction, tuple[int, ...]]
 def _substitute_monomial(
     polynomial: SparseRationalPolynomial,
     monomials: tuple[tuple[Fraction, tuple[int, ...]], ...],
-) -> _PreparedPolynomial:
-    if not polynomial.terms:
-        return _PreparedPolynomial(())
+) -> SparseRationalPolynomial:
     combined: dict[tuple[int, ...], Fraction] = {}
     for source_term in polynomial.terms:
         coefficient = source_term.coefficient.as_fraction()
@@ -447,23 +436,14 @@ def _substitute_monomial(
         combined[exponent_tuple] = (
             combined.get(exponent_tuple, Fraction(0)) + coefficient
         )
-    return _PreparedPolynomial(
-        tuple(
-            (coefficient, exponents)
-            for exponents, coefficient in sorted(combined.items(), reverse=True)
-            if coefficient
-        )
-    )
-
-
-def _prepared_to_sparse(value: _PreparedPolynomial) -> SparseRationalPolynomial:
     return SparseRationalPolynomial(
         terms=tuple(
             RationalPolynomialTerm(
                 coefficient=CanonicalRational.from_fraction(coefficient),
                 exponents=exponents,
             )
-            for coefficient, exponents in value.terms
+            for exponents, coefficient in sorted(combined.items(), reverse=True)
+            if coefficient
         )
     )
 
@@ -651,9 +631,7 @@ def _monomial_substitution(
 
     def substitute(polynomial: SparseRationalPolynomial) -> tuple[Any, Any]:
         prepared = _substitute_monomial(polynomial, monomials)
-        return sparse_rational_polynomial_to_sympy(
-            _prepared_to_sparse(prepared), xvars
-        ), unit
+        return sparse_rational_polynomial_to_sympy(prepared, xvars), unit
 
     return substitute
 
@@ -749,23 +727,12 @@ def compose_maps(  # noqa: C901
     request_checkpoint("before rational map composition admission")
     for name, source in (("outer", outer), ("inner", inner)):
         try:
-            if any(
-                type(field) is not tuple
-                for field in (
-                    source.source_variables,
-                    source.target_coordinates,
-                    source.components,
-                )
-            ):
-                raise ValueError(
-                    "rational-map axes and components must be canonical tuples"
-                )
-            RationalFunctionMap.model_validate(dict(source), strict=True)
-        except (AttributeError, ValueError, TypeError) as exc:
+            require_native_map(source)
+        except (AttributeError, TypeError, ValueError) as exc:
             raise OperationDomainValidationError(
                 location=(name,),
                 code="rational_function_map.compose.invalid_map",
-                message=str(exc),
+                message=str(exc).splitlines()[0],
             ) from exc
     if inner.target_coordinates != outer.source_variables:
         raise OperationDomainValidationError(
@@ -885,7 +852,9 @@ def compose_maps(  # noqa: C901
             degree == 0 for degree in result_bound.denominator.degrees
         )
         result_terms = sum(
-            polynomial.terms if denominator_is_unit else _support_bound(polynomial)
+            polynomial.terms
+            if denominator_is_unit
+            else _total_degree_term_bound(polynomial)
             for polynomial in (result_bound.numerator, result_bound.denominator)
         )
         allocation.charge(result_terms, result_terms * 8 * digits)
@@ -902,7 +871,7 @@ def compose_maps(  # noqa: C901
                 ),
                 ledger,
             )
-            guard_terms = _support_bound(outer_denominator_bound.numerator)
+            guard_terms = _total_degree_term_bound(outer_denominator_bound.numerator)
             allocation.charge(guard_terms, guard_terms * 8 * guard_digits)
         if use_monomial_path:
             for polynomial in (

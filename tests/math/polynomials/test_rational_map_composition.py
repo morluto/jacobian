@@ -220,7 +220,10 @@ def test_composition_preserves_repeated_coordinates_across_batches(
         )
 
 
-@pytest.mark.parametrize("change", ("missing", "foreign_axis", "domain", "list"))
+@pytest.mark.parametrize(
+    "change",
+    ("missing", "foreign_axis", "domain", "list", "component_dict", "component_domain"),
+)
 def test_native_composition_refuses_invalid_map_carriers(change: str) -> None:
     x, y = symbols("x y")
     outer = _map(("y",), ("z",), (_rf(y, (y,)),))
@@ -230,6 +233,10 @@ def test_native_composition_refuses_invalid_map_carriers(change: str) -> None:
         "foreign_axis": {"components": outer.components},
         "domain": {"domain": "OTHER"},
         "list": {"components": list(inner.components)},
+        "component_dict": {"components": (dict(inner.components[0]),)},
+        "component_domain": {
+            "components": (inner.components[0].model_copy(update={"domain": "ZZ"}),)
+        },
     }
     with pytest.raises(OperationDomainValidationError) as caught:
         compose_maps(outer, inner.model_copy(update=changes[change]))

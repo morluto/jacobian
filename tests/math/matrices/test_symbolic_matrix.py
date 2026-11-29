@@ -1174,11 +1174,14 @@ def test_rational_function_matrix_wire_preserves_axes_and_strict_nested_entries(
             restored = RationalFunctionMatrix.model_validate_json(
                 matrix.model_dump_json(), strict=True
             )
-            assert (restored.row_count, restored.column_count, restored.entries) == (
-                rows,
-                columns,
-                entries,
+            assert (
+                RationalFunctionMatrix.model_validate(
+                    json.loads(json.dumps(matrix.model_dump(mode="python"))),
+                    strict=True,
+                )
+                == restored
             )
+            assert restored == matrix
 
 
 def test_rational_function_matrix_rejects_forged_axes() -> None:

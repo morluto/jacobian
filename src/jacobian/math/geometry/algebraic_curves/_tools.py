@@ -37,14 +37,6 @@ from jacobian.math.geometry.algebraic_curves.operations import (
 )
 
 
-def compute_plane_curve_arclength(
-    request: PlaneCurveArclengthRequest,
-) -> PlaneCurveArclengthResult:
-    """Run the native arclength operation through its typed public request."""
-
-    return enclose_arclength(request)
-
-
 def compute_affine_curve_check(request: AffineCurveRequest) -> AffineCurveResult:
     """Unpack one request and project the native curve check to its wire result."""
     is_valid, degree = affine_curve_check(request.polynomial)

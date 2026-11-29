@@ -16,6 +16,7 @@ from jacobian.math.probability._distribution import (
 from jacobian.math.probability.operations import (
     condition,
     convolution,
+    event_probability,
     pushforward,
     raw_moment,
 )
@@ -99,15 +100,71 @@ def test_pushforward_producer_aggregates_its_contributions() -> None:
     } == expected
 
 
-def test_convolution_producer_builds_the_complete_product_measure() -> None:
+def test_convolution_support_collisions_at_the_output_boundary() -> None:
+    def uniform(count: int, stride: int) -> FiniteRationalDistribution:
+        return FiniteRationalDistribution(
+            atoms=tuple(
+                FiniteDistributionAtom(
+                    value=_q(index * stride), probability=_q(1, count)
+                )
+                for index in range(count)
+            )
+        )
+
+    left = uniform(16, 1)
+    for stride in (1, 14, 15, 16, 17):
+        right = uniform(17, stride)
+        if stride >= 16:
+            with pytest.raises(OperationDomainValidationError, match="256-atom"):
+                convolution(left, right)
+            continue
+        result = convolution(left, right)
+        # Each right atom translates an interval of 16 consecutive integers.
+        masses = {
+            Fraction(t): Fraction(
+                sum(0 <= t - j * stride < 16 for j in range(17)), 16 * 17
+            )
+            for t in range(16 * stride + 16)
+        }
+        assert [
+            (atom.value.as_fraction(), atom.probability.as_fraction())
+            for atom in result.distribution.atoms
+        ] == list(masses.items())
+        assert [
+            (
+                c.left_value.as_fraction(),
+                c.right_value.as_fraction(),
+                c.sum_value.as_fraction(),
+                c.probability.as_fraction(),
+            )
+            for c in result.contributions
+        ] == [
+            (
+                Fraction(i),
+                Fraction(j * stride),
+                Fraction(i + j * stride),
+                Fraction(1, 272),
+            )
+            for i in range(16)
+            for j in range(17)
+        ]
+
+
+@pytest.mark.parametrize("negative", [1, 3, 17])
+def test_native_event_probability_rejects_normalized_signed_mass(negative: int) -> None:
     source = _distribution()
-    result = convolution(source, source)
-    assert all(
-        item.sum_value.as_fraction()
-        == item.left_value.as_fraction() + item.right_value.as_fraction()
-        for item in result.contributions
+    forged = source.model_copy(
+        update={
+            "atoms": tuple(
+                atom.model_copy(update={"probability": _q(mass)})
+                for atom, mass in zip(
+                    source.atoms, (-negative, 1 + negative), strict=True
+                )
+            )
+        }
     )
-    assert len(result.contributions) == len(source.atoms) ** 2
+    with pytest.raises(OperationDomainValidationError, match="nonnegative"):
+        event_probability(forged, (_q(0),))
 
 
 def test_normalization_is_admitted_by_consuming_operations() -> None:

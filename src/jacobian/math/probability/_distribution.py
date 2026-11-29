@@ -260,11 +260,11 @@ def require_input_distribution(
                 max_digits=max_digits,
                 label="finite-distribution input probability",
             )
+    masses = tuple(atom.probability.as_fraction() for atom in atoms)
+    if any(mass < 0 for mass in masses):
+        raise _validation_error("finite-distribution probabilities must be nonnegative")
     if (
-        _bounded_fraction_sum(
-            tuple(atom.probability.as_fraction() for atom in atoms),
-            label="finite-distribution input probability",
-        )
+        _bounded_fraction_sum(masses, label="finite-distribution input probability")
         != 1
     ):
         raise _validation_error(

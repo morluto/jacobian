@@ -25,8 +25,6 @@ from jacobian.math.probability._distribution import (
 )
 from jacobian.math.probability._models import MAX_RESULT_RATIONAL_DIGITS
 from jacobian.math.probability.operations import (
-    MAX_CONVOLUTION_POWER_COEFFICIENT_PRODUCTS,
-    _admit_convolution_peak,
     _lcm_within_result_digits,
     condition,
     convolution,
@@ -313,13 +311,10 @@ def test_power_rejects_dense_lattice_span_before_backend_execution() -> None:
 
 def test_power_rejects_work_and_height_envelopes_separately() -> None:
     admitted = _three_point_lattice(971)
-    plan = _admit_convolution_peak(admitted, 12)
-    charged_products = sum(left * right for left, right in plan.multiplication_shapes)
-    assert charged_products == MAX_CONVOLUTION_POWER_COEFFICIENT_PRODUCTS - 292
     assert convolution_peak(admitted, 12).maximum_probability.as_fraction() > 0
 
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        convolution_peak(_three_point_lattice(121), 96)
+        convolution_peak(_three_point_lattice(972), 12)
     assert (
         exc_info.value.errors()[0]["type"] == "probability.convolution_power.work_bound"
     )

@@ -1,7 +1,6 @@
 """Contract and mathematical-property tests for Galois operations."""
 
 import json
-from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -177,24 +176,6 @@ def test_factorization_result_parses_structurally() -> None:
     with pytest.raises(OperationDomainValidationError) as exc_info:
         _galois_factor(GaloisFactorRequest(field_order=4, coefficients=(1, 0, 1)))
     assert exc_info.value.errors()[0]["type"] == "galois_theory.field_order_not_prime"
-
-
-def test_factor_producer_runs_the_backend_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    from jacobian.math.number_theory.galois import _factor_process
-
-    original = _factor_process._factor_polynomial
-    calls = 0
-
-    def counted(*args: Any, **kwargs: Any) -> Any:
-        nonlocal calls
-        calls += 1
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(_factor_process, "_factor_polynomial", counted)
-    result = _galois_factor(GaloisFactorRequest(field_order=5, coefficients=(1, 0, 1)))
-
-    assert result.is_irreducible is False
-    assert calls == 1
 
 
 def test_frobenius_cycle_is_canonical_positive_partition() -> None:

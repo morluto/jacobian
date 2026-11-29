@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tracemalloc
 from random import Random
 
 import networkx as nx
@@ -52,6 +53,18 @@ def test_decode_graph6_rejects_encodings_networkx_would_repair(
 ) -> None:
     with pytest.raises(ValueError, match=match):
         decode_graph6(payload)
+
+
+def test_native_oversized_graph6_is_rejected_before_copying_the_payload() -> None:
+    payload = ">>graph6<<A" + "?" * 2_000_000
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError, match="length"):
+            decode_graph6(payload)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 256 * 1024
 
 
 def test_decode_graph6_agrees_with_networkx_for_small_orders() -> None:

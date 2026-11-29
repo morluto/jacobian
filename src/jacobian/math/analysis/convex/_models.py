@@ -12,6 +12,7 @@ from jacobian._models import StrictModel
 
 MAX_DIMENSION = 100
 MAX_PIECES = 10_000
+MAX_PIECE_ID_LENGTH = 64
 _MAX_CONVEX_WORK_CELLS = 1_000_000
 # The operation retains the complete source function and point and, for
 # evaluation, one exact value per piece. This decimal-digit accounting unit
@@ -28,7 +29,7 @@ def _validation_error(reason: str, message: str) -> PydanticCustomError:
 class AffinePiece(StrictModel):
     """One affine piece: f(x) = <a, x> + b."""
 
-    piece_id: str = Field(min_length=1, max_length=64)
+    piece_id: str = Field(min_length=1, max_length=MAX_PIECE_ID_LENGTH)
     coefficients: tuple[CanonicalRational, ...] = Field(
         min_length=1, max_length=MAX_DIMENSION
     )

@@ -1,244 +1,276 @@
-"""Tests for convex analysis operations."""
+"""Max-affine evaluation and active-gradient laws."""
 
 import json
 from collections.abc import Callable
+from fractions import Fraction
+from itertools import product
 
 import pytest
 
-from jacobian._exact import CanonicalRational
+from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS, CanonicalRational
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
 from jacobian.math.analysis.convex._models import (
     AffinePiece,
-    MaxAffineEvalRequest,
-    MaxAffineEvalResult,
     MaxAffineFunction,
     MaxAffineSubdifferentialRequest,
-    MaxAffineSubdifferentialResult,
     RationalPoint,
 )
 from jacobian.math.analysis.convex.operations import (
     max_affine_evaluation,
     max_affine_subdifferential,
+    verify_max_affine_evaluation,
+    verify_max_affine_subdifferential,
 )
-
-
-def compute_max_affine_evaluation(request: MaxAffineEvalRequest) -> MaxAffineEvalResult:
-    return max_affine_evaluation(request.function, request.point)
-
-
-def compute_subdifferential(
-    request: MaxAffineSubdifferentialRequest,
-) -> MaxAffineSubdifferentialResult:
-    return max_affine_subdifferential(request.function, request.point)
 
 
 def _rational(num: int, den: int = 1) -> CanonicalRational:
     return CanonicalRational(num=num, den=den)
 
 
-def test_native_surface_accepts_canonical_function_and_point() -> None:
+def test_translated_absolute_value_and_active_gradients_bind_their_sources() -> None:
+    # f(x,y) = 1/2 + tx + |x-y|. The redundant positive piece makes multiplicity
+    # and source order visible, including at the four-way tie.
+    labels = ("positive", "negative", "flat", "positive-again")
+    signs = (1, -1, 0, 1)
+    for tilt in (-2, 0, 3):
+        pieces = tuple(
+            AffinePiece(
+                piece_id=label,
+                coefficients=(_rational(tilt + s), _rational(-s)),
+                intercept=_rational(1, 2),
+            )
+            for label, s in zip(labels, signs, strict=True)
+        )
+        function = MaxAffineFunction(pieces=pieces)
+        for i, j in product(range(-2, 3), repeat=2):
+            x, y = Fraction(i, 2), Fraction(j, 2)
+            point = RationalPoint(
+                coordinates=(
+                    CanonicalRational.from_fraction(x),
+                    CanonicalRational.from_fraction(y),
+                )
+            )
+            affine = Fraction(1, 2) + tilt * x
+            winners = [k for k, s in enumerate(signs) if s * (x - y) == abs(x - y)]
+            evaluation = max_affine_evaluation(function, point)
+            gradients = max_affine_subdifferential(function, point)
+            assert evaluation.value.as_fraction() == affine + abs(x - y)
+            assert evaluation.active_pieces == tuple(labels[k] for k in winners)
+            assert [(label, v.as_fraction()) for label, v in evaluation.all_values] == [
+                (label, affine + s * (x - y))
+                for label, s in zip(labels, signs, strict=True)
+            ]
+            assert [
+                tuple(v.as_fraction() for v in row)
+                for row in gradients.active_gradients
+            ] == [(Fraction(tilt + signs[k]), Fraction(-signs[k])) for k in winners]
+            other = RationalPoint(
+                coordinates=(
+                    CanonicalRational.from_fraction(y + (1 if x <= y else -1)),
+                    CanonicalRational.from_fraction(y),
+                )
+            )
+            decoded = type(evaluation).model_validate_json(evaluation.model_dump_json())
+            assert decoded.function == function and decoded.point == point
+            assert verify_max_affine_evaluation(decoded)
+            assert not verify_max_affine_evaluation(
+                decoded.model_copy(update={"point": other})
+            )
+            decoded_gradients = type(gradients).model_validate_json(
+                gradients.model_dump_json()
+            )
+            assert (
+                decoded_gradients.function == function
+                and decoded_gradients.point == point
+            )
+            assert verify_max_affine_subdifferential(decoded_gradients)
+            assert not verify_max_affine_subdifferential(
+                decoded_gradients.model_copy(update={"point": other})
+            )
+
+
+def test_native_claim_rationals_require_integer_components() -> None:
+    one = _rational(1)
     function = MaxAffineFunction(
-        pieces=(
-            AffinePiece(
-                piece_id="p1",
-                coefficients=(_rational(1),),
-                intercept=_rational(0),
-            ),
-            AffinePiece(
-                piece_id="p2",
-                coefficients=(_rational(-1),),
-                intercept=_rational(0),
-            ),
-        )
+        pieces=(AffinePiece(piece_id="p", coefficients=(one,), intercept=_rational(0)),)
     )
-    point = RationalPoint(coordinates=(_rational(0),))
-
-    assert max_affine_evaluation(function, point).active_pieces == ("p1", "p2")
-    assert len(max_affine_subdifferential(function, point).active_gradients) == 2
-
-
-class TestMaxAffineEvaluation:
-    def test_simple_max(self) -> None:
-        """max(x, -x) at x=2 should give 2."""
-        req = MaxAffineEvalRequest(
-            function=MaxAffineFunction(
-                pieces=(
-                    AffinePiece(
-                        piece_id="p1",
-                        coefficients=(_rational(1),),
-                        intercept=_rational(0),
-                    ),
-                    AffinePiece(
-                        piece_id="p2",
-                        coefficients=(_rational(-1),),
-                        intercept=_rational(0),
-                    ),
-                ),
-            ),
-            point=RationalPoint(coordinates=(_rational(2),)),
+    point = RationalPoint(coordinates=(one,))
+    evaluation = max_affine_evaluation(function, point)
+    gradients = max_affine_subdifferential(function, point)
+    for key, alias in product(("num", "den"), (True, 1.0)):
+        forged = one.model_copy(update={key: alias})
+        assert not verify_max_affine_evaluation(
+            evaluation.model_copy(update={"value": forged})
         )
-        result = compute_max_affine_evaluation(req)
-        assert result.value.as_fraction() == 2
-        assert "p1" in result.active_pieces
-
-    def test_tie(self) -> None:
-        """max(x, -x) at x=0 should give 0 with both pieces active."""
-        req = MaxAffineEvalRequest(
-            function=MaxAffineFunction(
-                pieces=(
-                    AffinePiece(
-                        piece_id="p1",
-                        coefficients=(_rational(1),),
-                        intercept=_rational(0),
-                    ),
-                    AffinePiece(
-                        piece_id="p2",
-                        coefficients=(_rational(-1),),
-                        intercept=_rational(0),
-                    ),
-                ),
-            ),
-            point=RationalPoint(coordinates=(_rational(0),)),
+        assert not verify_max_affine_evaluation(
+            evaluation.model_copy(update={"all_values": (("p", forged),)})
         )
-        result = compute_max_affine_evaluation(req)
-        assert result.value.as_fraction() == 0
-        assert len(result.active_pieces) == 2
+        assert not verify_max_affine_subdifferential(
+            gradients.model_copy(update={"active_gradients": ((forged,),)})
+        )
+        assert not verify_max_affine_evaluation(
+            evaluation.model_copy(
+                update={"point": point.model_copy(update={"coordinates": (forged,)})}
+            )
+        )
 
-    def test_large_source_scalars_are_admitted_when_product_height_is_small(
-        self,
-    ) -> None:
-        height = 20_000
-        coefficient = 10**height
+
+def test_native_operations_reject_incomplete_sources_at_admission() -> None:
+    one = _rational(1)
+    piece = AffinePiece(piece_id="p", coefficients=(one,), intercept=one)
+    function = MaxAffineFunction(pieces=(piece,))
+    point = RationalPoint(coordinates=(one,))
+    for source, argument in (
+        (function.model_copy(update={"pieces": ()}), point),
+        (function, point.model_copy(update={"coordinates": ()})),
+        (
+            function.model_copy(update={"pieces": (AffinePiece.model_construct(),)}),
+            point,
+        ),
+        (
+            function,
+            point.model_copy(
+                update={"coordinates": (one.model_copy(update={"num": True}),)}
+            ),
+        ),
+    ):
+        for operation in (max_affine_evaluation, max_affine_subdifferential):
+            with pytest.raises(OperationDomainValidationError) as exc:
+                operation(source, argument)
+            assert exc.value.errors()[0]["type"] == "convex_analysis.invalid_source"
+
+
+def test_unit_coefficients_preserve_the_scalar_height_boundary() -> None:
+    height = 10 ** (MAX_CANONICAL_RATIONAL_DIGITS - 1)
+    for coefficient in (-1, 1):
         function = MaxAffineFunction(
             pieces=(
                 AffinePiece(
-                    piece_id="p1",
+                    piece_id="p",
                     coefficients=(_rational(coefficient),),
                     intercept=_rational(0),
                 ),
             )
         )
-        point = RationalPoint(coordinates=(_rational(1, coefficient),))
-
-        result = max_affine_evaluation(function, point)
-
-        assert result.value.as_fraction() == 1
-
-    def test_product_at_canonical_height_boundary_is_admitted(self) -> None:
-        value = 10**16_383
-        function = MaxAffineFunction(
-            pieces=(
-                AffinePiece(
-                    piece_id="p1",
-                    coefficients=(_rational(value),),
-                    intercept=_rational(0),
-                ),
+        for value in (_rational(height), _rational(1, height)):
+            point = RationalPoint(coordinates=(value,))
+            assert (
+                max_affine_evaluation(function, point).value.as_fraction()
+                == coefficient * value.as_fraction()
             )
-        )
-        point = RationalPoint(coordinates=(_rational(value),))
+            assert max_affine_subdifferential(function, point).active_gradients == (
+                (_rational(coefficient),),
+            )
 
-        result = max_affine_evaluation(function, point)
 
-        assert result.value.num == 10**32_766
-
-    @pytest.mark.parametrize(
-        "operation", [max_affine_evaluation, max_affine_subdifferential]
+@pytest.mark.scale
+def test_retained_digit_budget_counts_the_ids_of_exactly_the_active_pieces() -> None:
+    # 10,000 64-character labels. Evaluation repeats every label in its
+    # table, then repeats the maximizing labels once more in the active face.
+    unit = _rational(1)
+    base = _rational(10**702)
+    point = RationalPoint(coordinates=(_rational(0),))
+    rows = tuple(
+        AffinePiece(piece_id=str(i).zfill(64), coefficients=(unit,), intercept=base)
+        for i in range(10_000)
     )
-    def test_derived_product_height_is_rejected_before_exact_evaluation(
-        self, operation: Callable[..., object]
-    ) -> None:
-        height = 16_384
-        value = 10**height
-        function = MaxAffineFunction(
-            pieces=(
-                AffinePiece(
-                    piece_id="p1",
-                    coefficients=(_rational(value),),
-                    intercept=_rational(0),
-                ),
-            )
-        )
-        point = RationalPoint(coordinates=(_rational(value),))
-
-        with pytest.raises(OperationResourceAdmissionError) as exc_info:
-            operation(function, point)
-        assert exc_info.value.errors()[0]["type"] == (
-            "convex_analysis.derived_height_exceeded"
-        )
+    function = MaxAffineFunction(pieces=rows)
+    with pytest.raises(OperationResourceAdmissionError) as caught:
+        max_affine_evaluation(function, point)
+    assert caught.value.errors()[0]["type"] == "convex_analysis.output_height_exceeded"
+    leader = rows[0].model_copy(update={"intercept": _rational(base.num + 1)})
+    distinct = MaxAffineFunction(pieces=(leader, *rows[1:]))
+    assert max_affine_evaluation(distinct, point).active_pieces == (leader.piece_id,)
 
 
-class TestSubdifferential:
-    def test_subdifferential_at_nonzero(self) -> None:
-        """At x=2, only p1 is active, so subdifferential is {(1,)}."""
-        req = MaxAffineSubdifferentialRequest(
-            function=MaxAffineFunction(
-                pieces=(
-                    AffinePiece(
-                        piece_id="p1",
-                        coefficients=(_rational(1),),
-                        intercept=_rational(0),
-                    ),
-                    AffinePiece(
-                        piece_id="p2",
-                        coefficients=(_rational(-1),),
-                        intercept=_rational(0),
-                    ),
-                ),
+def test_large_source_scalars_are_admitted_when_product_height_is_small() -> None:
+    height = 20_000
+    coefficient = 10**height
+    function = MaxAffineFunction(
+        pieces=(
+            AffinePiece(
+                piece_id="p1",
+                coefficients=(_rational(coefficient),),
+                intercept=_rational(0),
             ),
-            point=RationalPoint(coordinates=(_rational(2),)),
         )
-        result = compute_subdifferential(req)
-        assert len(result.active_gradients) == 1
+    )
+    point = RationalPoint(coordinates=(_rational(1, coefficient),))
 
-    def test_subdifferential_at_origin(self) -> None:
-        """At x=0, both pieces are active."""
-        req = MaxAffineSubdifferentialRequest(
-            function=MaxAffineFunction(
-                pieces=(
-                    AffinePiece(
-                        piece_id="p1",
-                        coefficients=(_rational(1),),
-                        intercept=_rational(0),
-                    ),
-                    AffinePiece(
-                        piece_id="p2",
-                        coefficients=(_rational(-1),),
-                        intercept=_rational(0),
-                    ),
-                ),
+    result = max_affine_evaluation(function, point)
+
+    assert result.value.as_fraction() == 1
+
+
+def test_product_at_canonical_height_boundary_is_admitted() -> None:
+    value = 10**16_383
+    function = MaxAffineFunction(
+        pieces=(
+            AffinePiece(
+                piece_id="p1",
+                coefficients=(_rational(value),),
+                intercept=_rational(0),
             ),
-            point=RationalPoint(coordinates=(_rational(0),)),
         )
-        result = compute_subdifferential(req)
-        assert len(result.active_gradients) == 2
-        assert result.active_gradients[0][0].as_fraction() in {1, -1}
+    )
+    point = RationalPoint(coordinates=(_rational(value),))
 
-    def test_rejects_mismatched_point_dimension(self) -> None:
-        request = MaxAffineSubdifferentialRequest.model_validate_json(
-            json.dumps(
-                {
-                    "function": {
-                        "pieces": [
-                            {
-                                "piece_id": "p1",
-                                "coefficients": [
-                                    {"num": "1", "den": "1"},
-                                    {"num": "0", "den": "1"},
-                                ],
-                                "intercept": {"num": "0", "den": "1"},
-                            },
-                        ],
-                    },
-                    "point": {"coordinates": [{"num": "1", "den": "1"}]},
-                }
-            )
+    result = max_affine_evaluation(function, point)
+
+    assert result.value.num == 10**32_766
+
+
+@pytest.mark.parametrize(
+    "operation", [max_affine_evaluation, max_affine_subdifferential]
+)
+def test_derived_product_height_is_rejected_before_exact_evaluation(
+    operation: Callable[..., object],
+) -> None:
+    height = 16_384
+    value = 10**height
+    function = MaxAffineFunction(
+        pieces=(
+            AffinePiece(
+                piece_id="p1",
+                coefficients=(_rational(value),),
+                intercept=_rational(0),
+            ),
         )
-        with pytest.raises(OperationDomainValidationError) as exc_info:
-            compute_subdifferential(request)
-        assert (
-            exc_info.value.errors()[0]["type"]
-            == "convex_analysis.point_dimension_mismatch"
+    )
+    point = RationalPoint(coordinates=(_rational(value),))
+
+    with pytest.raises(OperationResourceAdmissionError) as exc_info:
+        operation(function, point)
+    assert exc_info.value.errors()[0]["type"] == (
+        "convex_analysis.derived_height_exceeded"
+    )
+
+
+def test_rejects_mismatched_point_dimension() -> None:
+    request = MaxAffineSubdifferentialRequest.model_validate_json(
+        json.dumps(
+            {
+                "function": {
+                    "pieces": [
+                        {
+                            "piece_id": "p1",
+                            "coefficients": [
+                                {"num": "1", "den": "1"},
+                                {"num": "0", "den": "1"},
+                            ],
+                            "intercept": {"num": "0", "den": "1"},
+                        },
+                    ],
+                },
+                "point": {"coordinates": [{"num": "1", "den": "1"}]},
+            }
         )
+    )
+    with pytest.raises(OperationDomainValidationError) as exc_info:
+        max_affine_subdifferential(request.function, request.point)
+    assert (
+        exc_info.value.errors()[0]["type"] == "convex_analysis.point_dimension_mismatch"
+    )

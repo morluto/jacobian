@@ -117,3 +117,12 @@ def test_equal_nonintegers_cannot_cover_an_integer(noninteger: object) -> None:
         sets.exact_cover(sets.FiniteIntegerSet(elements=(1,)), (noninteger,))  # type: ignore[arg-type]
     assert caught.value.errors()[0]["loc"] == ("values", 0)
     assert caught.value.errors()[0]["type"] == "finite_set.integer_type"
+
+
+def test_exact_cover_uses_the_native_integer_value_before_counting() -> None:
+    class TaggedInteger(int):
+        def __hash__(self) -> int:
+            return 17
+
+    scope = sets.FiniteIntegerSet(elements=(1,))
+    assert sets.exact_cover(scope, (TaggedInteger(1),)) == sets.exact_cover(scope, (1,))

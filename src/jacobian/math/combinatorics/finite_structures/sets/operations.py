@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from operator import index as integer_index
 
 from jacobian._exact import MAX_CANONICAL_INTEGER_DIGITS, ExactInteger
 from jacobian.canonical import decimal_digit_width
@@ -22,9 +23,9 @@ _INTEGER_CEILING = 10**MAX_CANONICAL_INTEGER_DIGITS
 _INTEGER_FLOOR = -_INTEGER_CEILING
 
 
-def _require_integer_elements(
+def _integer_elements(
     elements: tuple[ExactInteger, ...], *, location: tuple[str, ...]
-) -> None:
+) -> Iterator[int]:
     for index, element in enumerate(elements):
         if isinstance(element, bool) or not isinstance(element, int):
             raise OperationDomainValidationError(
@@ -32,12 +33,14 @@ def _require_integer_elements(
                 code="finite_set.integer_type",
                 message="finite-set elements must be native integers",
             )
-        if not _INTEGER_FLOOR < element < _INTEGER_CEILING:
+        integer = integer_index(element)
+        if not _INTEGER_FLOOR < integer < _INTEGER_CEILING:
             raise OperationDomainValidationError(
                 location=location,
                 code="finite_set.integer_digit_bound",
                 message="finite-set elements exceed the canonical integer digit bound",
             )
+        yield integer
 
 
 def _require_digit_budget(
@@ -55,9 +58,15 @@ def _require_digit_budget(
 
 
 def _integers(value: FiniteIntegerSet) -> set[int]:
-    _require_integer_elements(value.elements, location=("value",))
-    _require_digit_budget(((v, 1) for v in value.elements), location=("value",))
-    return set(value.elements)
+    values = set(_integer_elements(value.elements, location=("value",)))
+    if len(values) != len(value.elements):
+        raise OperationDomainValidationError(
+            location=("value",),
+            code="finite_set.elements_not_unique",
+            message="finite set elements must be unique",
+        )
+    _require_digit_budget(((v, 1) for v in values), location=("value",))
+    return values
 
 
 def _canonical(values: set[int]) -> tuple[ExactInteger, ...]:
@@ -97,8 +106,7 @@ def exact_cover(
             ),
         )
     scope_values = _integers(scope)
-    _require_integer_elements(values, location=("values",))
-    counts = Counter(values)
+    counts = Counter(_integer_elements(values, location=("values",)))
     _require_digit_budget(counts.items(), location=("values",))
     missing = scope_values - counts.keys()
     duplicates = {value for value, count in counts.items() if count > 1}

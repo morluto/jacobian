@@ -19,6 +19,10 @@ from jacobian.math.lattices._hnf_bounds import (
     MAX_HNF_ROWS,
     MAX_HNF_WORK_UNITS,
 )
+from jacobian.math.lattices._row_claims import (
+    require_hermite_row_claim,
+    require_lll_row_claim,
+)
 from jacobian.math.matrices.values import (
     MAX_MATRIX_DIMENSION,
     IntegerMatrix,
@@ -142,6 +146,19 @@ class HermiteNormalFormResult(StrictModel):
             raise _validation_error(
                 "hnf_transformation_square", "HNF transformation must be square"
             )
+        if not (
+            1 <= rows <= MAX_HNF_ROWS
+            and 1 <= self.matrix.column_count <= MAX_HNF_COLUMNS
+        ):
+            raise _validation_error(
+                "hnf_replay_axes", "row Hermite replay exceeds the admitted matrix axes"
+            )
+        require_matrix_scalar_digits(
+            self.matrix.entries,
+            maximum=_MAX_LATTICE_INPUT_SCALAR_DIGITS,
+            label="Hermite normal form input",
+        )
+        require_hermite_row_claim(self.matrix, self.normal_form, self.transformation)
         return self
 
 
@@ -213,6 +230,8 @@ class LatticeReductionResult(StrictModel):
                 "lll_transformation_square",
                 "LLL transformation must be square by basis row count",
             )
+        _require_lattice_matrix_envelope(self.basis, label="basis input")
+        require_lll_row_claim(self.basis, self.reduced_basis, self.transformation)
         return self
 
 

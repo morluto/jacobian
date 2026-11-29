@@ -8,7 +8,7 @@ from collections.abc import Callable
 from fractions import Fraction
 from functools import reduce
 from itertools import combinations, pairwise, permutations, product
-from math import gcd, nextafter
+from math import gcd, isqrt, nextafter
 
 import pytest
 from pydantic import ValidationError
@@ -20,6 +20,7 @@ from jacobian.math.lattices._lattice import reduce_lattice_basis
 from jacobian.math.lattices._lattice_ops import smith_invariant_factors
 from jacobian.math.lattices._models import (
     HermiteNormalFormRequest,
+    HermiteNormalFormResult,
     IntegerLattice,
     LatticeReductionRequest,
     LatticeReductionResult,
@@ -763,3 +764,109 @@ def test_dual_and_discriminant_reject_a_rank_deficient_basis() -> None:
     with pytest.raises(OperationDomainValidationError) as exc_info:
         compute_discriminant_group(deficient)
     assert exc_info.value.errors()[0]["type"] == "lattice.basis_not_full_rank"
+
+
+@pytest.mark.parametrize("hermite", (False, True))
+@pytest.mark.parametrize("multiplier", (-3, -2, 0, 2, 3))
+def test_decoding_rejects_nonunimodular_row_transformations(
+    hermite: bool, multiplier: int
+) -> None:
+    generator = -2 if hermite and multiplier < 0 else 2
+    source = IntegerMatrix(entries=((generator,),))
+    target = IntegerMatrix(entries=((generator * multiplier,),))
+    transform = IntegerMatrix(entries=((multiplier,),))
+    payload = {
+        "transformation": transform.model_dump(mode="json"),
+        **(
+            {
+                "matrix": source.model_dump(mode="json"),
+                "normal_form": target.model_dump(mode="json"),
+            }
+            if hermite
+            else {
+                "basis": source.model_dump(mode="json"),
+                "reduced_basis": target.model_dump(mode="json"),
+                "rank": int(multiplier != 0),
+            }
+        ),
+    }
+    model = HermiteNormalFormResult if hermite else LatticeReductionResult
+    with pytest.raises(ValidationError, match="unimodular"):
+        model.model_validate_json(json.dumps(payload))
+
+
+@pytest.mark.parametrize("hermite", (False, True))
+def test_decoding_rejects_transformations_that_do_not_reconstruct(
+    hermite: bool,
+) -> None:
+    source = IntegerMatrix(entries=((2,),))
+    target = IntegerMatrix(entries=((3,),))
+    transform = IntegerMatrix(entries=((1,),))
+    payload = {
+        "transformation": transform.model_dump(mode="json"),
+        **(
+            {
+                "matrix": source.model_dump(mode="json"),
+                "normal_form": target.model_dump(mode="json"),
+            }
+            if hermite
+            else {
+                "basis": source.model_dump(mode="json"),
+                "reduced_basis": target.model_dump(mode="json"),
+                "rank": 1,
+            }
+        ),
+    }
+    model = HermiteNormalFormResult if hermite else LatticeReductionResult
+    with pytest.raises(ValidationError, match="reconstruct"):
+        model.model_validate_json(json.dumps(payload))
+
+
+def test_hermite_result_rejects_an_equivalent_matrix_without_canonical_pivots() -> None:
+    source = IntegerMatrix(entries=((1, 0), (0, 1)))
+    permuted = IntegerMatrix(entries=((0, 1), (1, 0)))
+    with pytest.raises(ValidationError, match="row Hermite normal form"):
+        HermiteNormalFormResult(
+            matrix=source, normal_form=permuted, transformation=permuted
+        )
+
+
+@pytest.mark.parametrize(
+    ("entries", "code"),
+    (
+        (((1, 0), (1, 1)), "lattice.lll_size_reduction"),
+        (((3, 0), (0, 1)), "lattice.lll_lovasz"),
+        (((2, 0), (1, 0)), "lattice.lll_lovasz"),
+    ),
+)
+def test_lll_result_requires_exact_reduction_even_with_a_valid_transform(
+    entries: tuple[tuple[int, ...], ...], code: str
+) -> None:
+    source = IntegerMatrix(entries=entries)
+    with pytest.raises(ValidationError) as caught:
+        LatticeReductionResult(
+            basis=source,
+            reduced_basis=source,
+            transformation=IntegerMatrix(entries=((1, 0), (0, 1))),
+            rank=2,
+        )
+    assert error_code(caught.value) == code
+
+
+@pytest.mark.parametrize("digits", (16, 32, 100, 250))
+def test_published_lll_resolves_size_and_lovasz_rounding_edges(digits: int) -> None:
+    q = 10**digits
+    for entries in (
+        ((q, 0), (51 * q // 100 + 1, q)),
+        ((10 * q, 0), (0, isqrt(99 * q * q) - 1)),
+    ):
+        result = reduce_lattice_basis(
+            LatticeReductionRequest(basis=IntegerMatrix(entries=entries))
+        )
+        first, second = result.reduced_basis.entries
+        norm_first = sum(x * x for x in first)
+        norm_second = sum(y * y for y in second)
+        dot = sum(x * y for x, y in zip(first, second, strict=True))
+        assert abs(Fraction(dot, norm_first)) <= Fraction(51, 100)
+        assert norm_second >= Fraction(99, 100) * norm_first
+        assert type(result).model_validate_json(result.model_dump_json()) == result

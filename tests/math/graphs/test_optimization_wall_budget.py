@@ -321,4 +321,4 @@ def test_independence_does_not_enter_z3_after_seed_budget_exhaustion(
 
     assert result.status == "UNKNOWN"
     assert result.termination_reason == "WALL_TIME"
-    assert result.witness_vertices == ("a",)
+    assert result.witness_vertices == ("a", "c")

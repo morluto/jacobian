@@ -168,9 +168,7 @@ def _solve_sat_kernel(
         if outcome == z3.unsat:
             from jacobian.math.logic._z3_cnf_proof import write_refutation
 
-            proof = solver.proof()
-            del solver
-            write_refutation(proof, variables, cnf.clauses, proof_path)
+            write_refutation(solver.proof(), variables, cnf.clauses, proof_path)
             return _Refuted(proof="rup_hints_v1")
     except (OperationExecutionTimeoutError, OperationExecutionCancelledError):
         raise

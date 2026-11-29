@@ -38,9 +38,12 @@ class CoherentConfigurationInput(StrictModel):
     relation_ids: tuple[RelationId, ...] = Field(
         min_length=1, max_length=MAX_COHERENT_CONFIGURATION_RELATIONS
     )
-    relation_matrix: tuple[tuple[RelationId, ...], ...] = Field(
-        min_length=1, max_length=MAX_COHERENT_CONFIGURATION_POINTS
-    )
+    relation_matrix: tuple[
+        Annotated[
+            tuple[RelationId, ...], Field(max_length=MAX_COHERENT_CONFIGURATION_POINTS)
+        ],
+        ...,
+    ] = Field(min_length=1, max_length=MAX_COHERENT_CONFIGURATION_POINTS)
 
     @model_validator(mode="after")
     def require_complete_bounded_pair_partition(self) -> Self:

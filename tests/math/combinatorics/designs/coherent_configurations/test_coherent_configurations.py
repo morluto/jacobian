@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics.designs.coherent_configurations._models import (
     CoherentConfigurationAnalyzeRequest,
     CoherentConfigurationAnalyzeResult,
@@ -338,3 +339,71 @@ def test_over_relation_bound_is_rejected_before_analysis() -> None:
 
     with pytest.raises(ValidationError):
         _request(payload)
+
+
+def test_two_point_partitions_match_their_indicator_matrix_algebra() -> None:
+    from itertools import product
+
+    points = ("a", "b")
+    for cells in product(range(4), repeat=4):
+        # Give each set partition one labeling in order of first occurrence.
+        if tuple(dict.fromkeys(cells)) != tuple(range(len(set(cells)))):
+            continue
+        labels = tuple(str(i) for i in range(len(set(cells))))
+        matrix = tuple(tuple(str(v) for v in cells[i : i + 2]) for i in (0, 2))
+        result = compute_analyze(
+            _request(
+                {
+                    "points": list(points),
+                    "relation_ids": list(labels),
+                    "relation_matrix": matrix,
+                }
+            )
+        )
+        expected = {}
+        coherent = True
+        for r in labels:
+            positions = [
+                (a, b) for a, b in product(range(2), repeat=2) if matrix[a][b] == r
+            ]
+            coherent &= (
+                len({a == b for a, b in positions}) == 1
+                and len({matrix[b][a] for a, b in positions}) == 1
+            )
+            for i, j in product(labels, repeat=2):
+                values = {
+                    sum(matrix[a][m] == i and matrix[m][b] == j for m in range(2))
+                    for a, b in positions
+                }
+                coherent &= len(values) == 1
+                expected[i, j, r] = min(values)
+        assert (result.status == "COHERENT_CONFIGURATION") == coherent
+        assert type(result).model_validate_json(result.model_dump_json()) == result
+        if coherent:
+            assert {
+                (v.left_relation_id, v.right_relation_id, v.target_relation_id): v.value
+                for v in result.intersection_numbers
+            } == expected
+            invalid = {**result.model_dump(mode="json"), "fibers": []}
+        else:
+            invalid = result.model_dump(mode="json")
+            invalid["obstruction"]["first_pair"] = ["foreign", "foreign"]
+        with pytest.raises(ValidationError):
+            type(result).model_validate(invalid)
+
+
+def test_native_configuration_and_coefficient_types() -> None:
+    config = _request(_complete_graph_k3()).configuration
+    malformed = config.model_copy(update={"relation_ids": ("diagonal",)})
+    with pytest.raises(OperationDomainValidationError):
+        analyze_configuration(malformed)
+    claim = analyze_configuration(config)
+    for index, coefficient in enumerate(claim.intersection_numbers):
+        if coefficient.value in (0, 1):
+            numbers = list(claim.intersection_numbers)
+            numbers[index] = coefficient.model_copy(
+                update={"value": bool(coefficient.value)}
+            )
+            assert not verify_coherent_configuration(
+                claim.model_copy(update={"intersection_numbers": tuple(numbers)})
+            )

@@ -105,17 +105,22 @@ def _one_edge(
     )
 
 
+@pytest.fixture(scope="module")
+def disconnected_ledger_json() -> str:
+    result = _one_edge(("a", "b", "c", "d"), ("c", "d"))
+    assert result.connection_probability.num == 0
+    return result.model_dump_json()
+
+
 @pytest.mark.property
 @given(
     delta=st.fractions(min_value=Fraction(1, 100), max_value=10, max_denominator=100),
     reverse=st.booleans(),
 )
 def test_state_masses_must_be_probabilities_even_when_the_total_is_one(
-    delta: Fraction, reverse: bool
+    disconnected_ledger_json: str, delta: Fraction, reverse: bool
 ) -> None:
-    result = _one_edge(("a", "b", "c", "d"), ("c", "d"))
-    assert result.connection_probability.num == 0
-    payload = json.loads(result.model_dump_json())
+    payload = json.loads(disconnected_ledger_json)
     masses = (-delta, 1 + delta)
     for row, mass in zip(
         payload["states"], reversed(masses) if reverse else masses, strict=True

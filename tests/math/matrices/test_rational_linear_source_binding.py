@@ -364,25 +364,26 @@ def test_inconsistent_result_rejects_wrong_witness_shape() -> None:
         LinearRationalInconsistencyResult.model_validate(dropped_coordinate)
 
 
-def test_consistent_outcome_rejects_a_bare_witness() -> None:
-    """A consistent outcome cannot carry an inconsistency witness."""
-
-    consistent = _mutable(
-        compute_rational_inconsistency(
-            LinearRationalInconsistencyFindRequest.model_validate(
-                {"system": _unique_system()}
-            )
-        ).model_dump()
-    )
-    assert consistent["status"] == "CONSISTENT"
-    assert consistent["left_witness"] is None
-    assert consistent["rhs_pairing"] is None
-
-    bare_witness = copy.deepcopy(consistent)
-    bare_witness["left_witness"] = [_q(Fraction(1)), _q(Fraction(-1))]
-    bare_witness["rhs_pairing"] = _q(Fraction(1))
-    with pytest.raises(ValidationError):
-        LinearRationalInconsistencyResult.model_validate(bare_witness)
+@pytest.mark.parametrize("with_witness", (False, True))
+@pytest.mark.parametrize("with_pairing", (False, True))
+@pytest.mark.parametrize("status", ("CONSISTENT", "INCONSISTENT"))
+def test_separator_payload_is_present_exactly_for_inconsistent_systems(
+    with_witness: bool, with_pairing: bool, status: str
+) -> None:
+    payload = {
+        "system": _inconsistent_system(),
+        "status": status,
+        "left_witness": [_q(Fraction(-1)), _q(Fraction(1))] if with_witness else None,
+        "rhs_pairing": _q(Fraction(1)) if with_pairing else None,
+    }
+    if with_witness == with_pairing == (status == "INCONSISTENT"):
+        assert (
+            LinearRationalInconsistencyResult.model_validate(payload).status == status
+        )
+    else:
+        with pytest.raises(ValidationError) as exc_info:
+            LinearRationalInconsistencyResult.model_validate(payload)
+        assert exc_info.value.errors()[0]["type"] == "matrix.invariant_mismatch"
 
 
 def test_negative_solution_status_is_structural_not_a_backend_replay() -> None:
@@ -612,6 +613,46 @@ def test_sparse_coefficients_reject_noncanonical_storage(
         )
 
 
+@pytest.mark.parametrize(
+    "rhs_at_empty_row", (Fraction(0), Fraction(-3, 7), Fraction(1, 10**255))
+)
+def test_decisive_rows_in_large_systems_have_exact_primal_and_dual_outcomes(
+    rhs_at_empty_row: Fraction,
+) -> None:
+    rows, columns = 802, 800
+    system = LinearRationalSystem.model_validate(
+        {
+            "variables": [f"x_{i}" for i in range(columns)],
+            "coefficients": {
+                "row_count": rows,
+                "column_count": columns,
+                "entries": [
+                    {"row": 0, "column": columns - 1, "value": _q(Fraction(2))}
+                ],
+            },
+            "rhs": [_q(Fraction(0))] * (rows - 1) + [_q(rhs_at_empty_row)],
+        }
+    )
+    primal = compute_rational_solution(LinearRationalSolutionFindRequest(system=system))
+    dual = compute_rational_inconsistency(
+        LinearRationalInconsistencyFindRequest(system=system)
+    )
+    if rhs_at_empty_row:
+        assert primal.status == "INCONSISTENT" and primal.values is None
+        assert dual.status == "INCONSISTENT" and dual.left_witness is not None
+        witness = [value.as_fraction() for value in dual.left_witness]
+        assert len(witness) == rows and witness[0] == 0
+        assert dual.rhs_pairing is not None
+        assert witness[-1] * rhs_at_empty_row == dual.rhs_pairing.as_fraction() != 0
+        assert verify_inconsistency(dual)
+    else:
+        assert primal.status == "SOLUTION" and primal.values is not None
+        assert len(primal.values) == columns and primal.values[-1].num == 0
+        assert verify_solution(primal)
+        assert dual.status == "CONSISTENT"
+        assert dual.left_witness is None and dual.rhs_pairing is None
+
+
 def test_flint_work_budget_rejects_large_fill_envelope() -> None:
     dimension = 800
     system = LinearRationalSystem.model_validate(
@@ -620,9 +661,13 @@ def test_flint_work_budget_rejects_large_fill_envelope() -> None:
             "coefficients": {
                 "row_count": dimension,
                 "column_count": dimension,
-                "entries": [],
+                "entries": [
+                    {"row": row, "column": column, "value": _q(Fraction(1))}
+                    for row in range(dimension)
+                    for column in sorted({row, (row + 1) % dimension})
+                ],
             },
-            "rhs": [_q(Fraction(0)) for _ in range(dimension)],
+            "rhs": [_q(Fraction(1))] * dimension,
         }
     )
     with pytest.raises(OperationDomainValidationError, match="scalar-work budget"):
@@ -666,7 +711,7 @@ def test_sparse_result_height_rejects_before_backend_expansion() -> None:
                     for column in range(64)
                 ],
             },
-            "rhs": [_q(Fraction(0)) for _ in range(64)],
+            "rhs": [_q(Fraction(1))] * 64,
         }
     )
     with pytest.raises(OperationDomainValidationError, match="result-height bound"):

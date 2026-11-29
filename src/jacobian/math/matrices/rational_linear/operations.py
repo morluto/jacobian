@@ -208,8 +208,21 @@ def _solve_flint(
     return tuple(values)
 
 
+def _contradictory_empty_row(system: LinearRationalSystem) -> int | None:
+    occupied = {entry.row for entry in system.coefficients.entries}
+    return next(
+        (i for i, value in enumerate(system.rhs) if value.num and i not in occupied),
+        None,
+    )
+
+
 def solve(system: LinearRationalSystem) -> tuple[CanonicalRational, ...] | None:
     """Return one exact solution, or ``None`` when the system is inconsistent."""
+
+    if not any(value.num for value in system.rhs):
+        return (CanonicalRational(num=0, den=1),) * len(system.variables)
+    if _contradictory_empty_row(system) is not None:
+        return None
 
     plan = _admit_system(system, outcome="solution")
     return _solve_admitted(plan)
@@ -230,18 +243,6 @@ def _solve_admitted(plan: _LinearPlan) -> tuple[CanonicalRational, ...] | None:
     return tuple(_canonical_rational(value) for value in values)
 
 
-def _system_rows(
-    system: LinearRationalSystem,
-) -> tuple[dict[int, Fraction], ...]:
-    """Expand the sparse rows of a retained system as exact fractions."""
-    rows: tuple[dict[int, Fraction], ...] = tuple(
-        {} for _ in range(system.coefficients.row_count)
-    )
-    for item in system.coefficients.entries:
-        rows[item.row][item.column] = item.value.as_fraction()
-    return rows
-
-
 def verify_solution(claim: LinearRationalSolutionResult) -> bool:
     """Check ``A x = b`` for a retained solution claim without resolving.
 
@@ -253,12 +254,10 @@ def verify_solution(claim: LinearRationalSolutionResult) -> bool:
     if len(claim.values) != len(claim.system.variables):
         return False
     point = tuple(value.as_fraction() for value in claim.values)
-    rows = _system_rows(claim.system)
-    return all(
-        (sum(coefficient * point[column] for column, coefficient in row.items()))
-        == bound.as_fraction()
-        for row, bound in zip(rows, claim.system.rhs, strict=True)
-    )
+    residual = [-bound.as_fraction() for bound in claim.system.rhs]
+    for entry in claim.system.coefficients.entries:
+        residual[entry.row] += entry.value.as_fraction() * point[entry.column]
+    return not any(residual)
 
 
 def verify_inconsistency(claim: LinearRationalInconsistencyResult) -> bool:
@@ -274,16 +273,11 @@ def verify_inconsistency(claim: LinearRationalInconsistencyResult) -> bool:
     if len(claim.left_witness) != len(claim.system.rhs):
         return False
     witness = tuple(value.as_fraction() for value in claim.left_witness)
-    rows = _system_rows(claim.system)
-    for column in range(len(claim.system.variables)):
-        if (
-            sum(
-                witness[row] * row_map.get(column, Fraction(0))
-                for row, row_map in enumerate(rows)
-            )
-            != 0
-        ):
-            return False
+    column_pairings = [Fraction(0)] * len(claim.system.variables)
+    for entry in claim.system.coefficients.entries:
+        column_pairings[entry.column] += witness[entry.row] * entry.value.as_fraction()
+    if any(column_pairings):
+        return False
     pairing = sum(
         (
             coordinate * bound.as_fraction()
@@ -299,6 +293,16 @@ def inconsistency_witness(
 ) -> tuple[tuple[CanonicalRational, ...], CanonicalRational] | None:
     """Return a separating left witness and nonzero RHS pairing, if any."""
 
+    if not any(value.num for value in system.rhs):
+        return None
+    row = _contradictory_empty_row(system)
+    if row is not None:
+        # Row k is 0 = b_k with b_k nonzero, so e_k / b_k pairs to one.
+        witness = [CanonicalRational(num=0, den=1)] * len(system.rhs)
+        witness[row] = CanonicalRational.from_fraction(
+            1 / system.rhs[row].as_fraction()
+        )
+        return tuple(witness), CanonicalRational(num=1, den=1)
     plan = _admit_system(system, outcome="witness")
     dual = {(column, row): value for (row, column), value in plan.entries.items()}
     dual.update(
@@ -317,12 +321,12 @@ def inconsistency_witness(
     )
     if values is None:
         return None
-    witness = tuple(_canonical_rational(value) for value in values)
+    witness_values = tuple(_canonical_rational(value) for value in values)
     pairing = sum(
         (
             bound * coordinate.as_fraction()
-            for bound, coordinate in zip(plan.bounds, witness, strict=True)
+            for bound, coordinate in zip(plan.bounds, witness_values, strict=True)
         ),
         Fraction(0),
     )
-    return witness, CanonicalRational.from_fraction(pairing)
+    return witness_values, CanonicalRational.from_fraction(pairing)

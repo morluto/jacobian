@@ -10,7 +10,6 @@ import pytest
 from tests.support.vf2_timeout import VF2_PAYLOAD, TimeoutPath, patch_vf2_timeout
 
 from jacobian import _execution, process
-from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian._execution import (
     BackendFailureReason,
     OperationBackendError,
@@ -22,6 +21,7 @@ from jacobian._execution import (
     current_request_execution,
     request_execution,
 )
+from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian.catalog.catalog import Catalog
 from jacobian.dispatch import invoke_operation
 from jacobian.math.graphs.isomorphism import _vf2_process

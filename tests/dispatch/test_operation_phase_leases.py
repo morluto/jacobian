@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from contextlib import nullcontext
+from itertools import product
 from threading import Event
 
 import pytest
@@ -16,44 +17,10 @@ from jacobian._execution import (
     bind_request_deadline,
     lease_operation_phases,
     request_cancellation,
+    request_checkpoint,
     request_execution,
     request_stage,
 )
-
-
-@pytest.mark.parametrize(
-    ("outer_deadline", "bound_deadline", "wall_seconds", "expected_deadline"),
-    [
-        (None, None, 10.0, 110.0),
-        (105.0, None, 10.0, 105.0),
-        (None, 102.0, 10.0, 102.0),
-        (108.0, 102.0, 10.0, 102.0),
-        (102.0, 108.0, 10.0, 102.0),
-        (105.0, 108.0, 2.0, 102.0),
-    ],
-)
-def test_phase_reserves_fit_inside_the_effective_deadline(
-    monkeypatch: pytest.MonkeyPatch,
-    outer_deadline: float | None,
-    bound_deadline: float | None,
-    wall_seconds: float,
-    expected_deadline: float,
-) -> None:
-    monkeypatch.setattr(time, "monotonic", lambda: 101.0)
-    with request_execution(100.0, outer_deadline=outer_deadline) as execution:
-        if bound_deadline is not None:
-            bind_request_deadline(bound_deadline)
-        enclosing_deadline = execution.deadline
-        lease = lease_operation_phases(
-            wall_seconds, admitted_response_bytes=400_000, validation_work=300_000
-        )
-        assert lease.operation_deadline == expected_deadline
-        assert lease.delivery_reserve_seconds == pytest.approx(0.04)
-        assert lease.teardown_reserve_seconds == pytest.approx(0.05)
-        assert lease.backend_deadline == pytest.approx(expected_deadline - 0.09)
-        assert execution.deadline == (
-            enclosing_deadline if bound_deadline is not None else expected_deadline
-        )
 
 
 def test_repeated_leases_keep_the_enclosing_allowance_and_original_clock(
@@ -75,7 +42,10 @@ def test_repeated_leases_keep_the_enclosing_allowance_and_original_clock(
         later = lease_operation_phases(
             30.0, admitted_response_bytes=0, validation_work=0
         )
-        assert later == first
+        assert later.operation_deadline == first.operation_deadline
+        assert later.backend_deadline == first.backend_deadline
+        assert first.configured_seconds == 10.0
+        assert later.configured_seconds is None
         assert execution.deadline == 110.0
 
 
@@ -100,7 +70,7 @@ def test_exhausted_enclosing_reserves_raise_an_operational_timeout(
             )
         assert execution.deadline == 101.08
     assert error.value.timeout_owner is TimeoutOwner.OPERATION_WALL
-    assert error.value.configured_seconds == 10.0
+    assert error.value.configured_seconds is None
     assert error.value.elapsed_seconds == 1.0
 
 
@@ -122,3 +92,68 @@ def test_cancellation_precedes_exhausted_reserves_in_the_current_stage(
         with pytest.raises(OperationExecutionCancelledError) as error:
             lease_operation_phases(10.0, admitted_response_bytes=0, validation_work=0)
     assert error.value.stage is OperationExecutionStage.RESULT_PROJECTION
+
+
+def test_phase_lease_preserves_the_earliest_budget_through_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Selection depends only on order and equality among at most three finite
+    # cutoffs. Mapping distinct values to their ranks preserves every comparison.
+    # Three ranks therefore cover every possible ordering, including all ties.
+    clock = 100.0
+    monkeypatch.setattr(time, "monotonic", lambda: clock)
+    ranks = (1, 2, 3)
+    for wall, outer, bound, outer_owner in product(
+        ranks, (None, *ranks), (None, *ranks), TimeoutOwner
+    ):
+        budgets: list[tuple[float, TimeoutOwner, int | None]] = []
+        outer_deadline = 100.0 + outer if outer is not None else None
+        if outer_deadline is not None:
+            budgets.append((outer_deadline, outer_owner, None))
+        if bound is not None:
+            budgets.append((100.0 + bound, TimeoutOwner.OPERATION_WALL, None))
+        budgets.append((100.0 + wall, TimeoutOwner.OPERATION_WALL, wall))
+        cutoff, owner, configured = min(budgets, key=lambda budget: budget[0])
+
+        clock = 100.0
+        with request_execution(
+            100.0, outer_deadline=outer_deadline, timeout_owner=outer_owner
+        ) as execution:
+            if bound is not None:
+                bind_request_deadline(100.0 + bound)
+            enclosing = execution.deadline
+            lease = lease_operation_phases(
+                wall, admitted_response_bytes=400_000, validation_work=300_000
+            )
+            assert (
+                lease.operation_deadline,
+                lease.timeout_owner,
+                lease.configured_seconds,
+            ) == (cutoff, owner, configured)
+            assert lease.delivery_reserve_seconds == pytest.approx(0.04)
+            assert lease.teardown_reserve_seconds == pytest.approx(0.05)
+            assert lease.backend_deadline == pytest.approx(cutoff - 0.09)
+            assert execution.deadline == (enclosing if bound is not None else cutoff)
+            clock = cutoff - 0.01
+            request_checkpoint("during result validation", lease=lease)
+            for observation in (cutoff, cutoff + 3):
+                clock = observation
+                with pytest.raises(OperationExecutionTimeoutError) as caught:
+                    request_checkpoint("after result validation", lease=lease)
+                assert caught.value.timeout_owner is owner
+
+        # Exercise initial admission independently, before it can bind a deadline.
+        clock = cutoff - 0.01
+        with request_execution(
+            100.0, outer_deadline=outer_deadline, timeout_owner=outer_owner
+        ):
+            if bound is not None:
+                bind_request_deadline(100.0 + bound)
+            with pytest.raises(OperationExecutionTimeoutError) as caught:
+                lease_operation_phases(
+                    wall, admitted_response_bytes=400_000, validation_work=300_000
+                )
+            assert (caught.value.timeout_owner, caught.value.configured_seconds) == (
+                owner,
+                configured,
+            )

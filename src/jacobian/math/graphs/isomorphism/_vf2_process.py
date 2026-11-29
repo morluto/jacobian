@@ -15,8 +15,7 @@ from jacobian._execution import (
     BackendFailureReason,
     OperationBackendError,
     OperationExecutionTimeoutError,
-    TimeoutOwner,
-    current_request_execution,
+    OperationPhaseLease,
     lease_operation_phases,
     request_checkpoint,
     require_execution_deadline,
@@ -86,23 +85,17 @@ def _admit_graph_isomorphism(request: GraphIsomorphismRequest) -> None:
         )
 
 
-def _apply_vf2_timeout_context(
-    error: OperationExecutionTimeoutError,
-    *,
-    timeout_owner: TimeoutOwner,
-    source_wall_owns_deadline: bool,
-) -> None:
-    error.timeout_owner = timeout_owner
-    if not source_wall_owns_deadline:
-        error.configured_seconds = None
-        error.adjustable_field_path = None
-
-
 def _vertex_mapping(
     graph_a: SimpleGraph,
     graph_b: SimpleGraph,
-) -> list[VertexMappingPair] | None:
-    """Return a worker-derived witness, or ``None`` when absent.
+) -> tuple[list[VertexMappingPair] | None, OperationPhaseLease]:
+    """Return a worker-derived witness and its winning phase lease.
+
+    The witness is ``None`` when the worker reports a completed negative
+    decision. The caller keeps the lease through result construction: the
+    result constructor revalidates both graphs and the witness, and that work
+    can cross a local cutoff an enclosing request with a later bound would
+    otherwise miss.
 
     VF2 is deliberately isolated because its search cannot be interrupted in
     the host process. A stopped or malformed worker raises an operational
@@ -117,47 +110,10 @@ def _vertex_mapping(
     )
 
     request_checkpoint("before graph isomorphism")
-    # Retain the enclosing winner before the lease binds an operation deadline.
-    execution = current_request_execution()
-    enclosing_deadline = execution.deadline if execution is not None else None
-    enclosing_owner = (
-        execution.timeout_owner
-        if execution is not None
-        and execution.outer_deadline is not None
-        and enclosing_deadline == execution.outer_deadline
-        else TimeoutOwner.OPERATION_WALL
-    )
-    requested_deadline = (
-        execution.started_at + _VF2_WALL_SECONDS if execution is not None else None
-    )
-    source_wall_owns_deadline = (
-        requested_deadline is None
-        or enclosing_deadline is None
-        or requested_deadline < enclosing_deadline
-    )
-    timeout_owner = (
-        TimeoutOwner.OPERATION_WALL if source_wall_owns_deadline else enclosing_owner
-    )
-    try:
-        lease = lease_operation_phases(
-            _VF2_WALL_SECONDS,
-            admitted_response_bytes=_VF2_STDOUT_LIMIT,
-            validation_work=graph_a.vertex_count
-            + len(graph_a.edges)
-            + len(graph_b.edges),
-        )
-    except OperationExecutionTimeoutError as exc:
-        _apply_vf2_timeout_context(
-            exc,
-            timeout_owner=timeout_owner,
-            source_wall_owns_deadline=source_wall_owns_deadline,
-        )
-        raise
-    source_wall_owns_deadline = source_wall_owns_deadline and (
-        requested_deadline is None or lease.operation_deadline == requested_deadline
-    )
-    timeout_owner = (
-        TimeoutOwner.OPERATION_WALL if source_wall_owns_deadline else enclosing_owner
+    lease = lease_operation_phases(
+        _VF2_WALL_SECONDS,
+        admitted_response_bytes=_VF2_STDOUT_LIMIT,
+        validation_work=graph_a.vertex_count + len(graph_a.edges) + len(graph_b.edges),
     )
     request = {
         "graph_a": {
@@ -177,10 +133,8 @@ def _vertex_mapping(
             if remaining_seconds <= 0:
                 raise OperationExecutionTimeoutError(
                     "graph isomorphism backend lease expired",
-                    timeout_owner=timeout_owner,
-                    configured_seconds=(
-                        _VF2_WALL_SECONDS if source_wall_owns_deadline else None
-                    ),
+                    timeout_owner=lease.timeout_owner,
+                    configured_seconds=lease.configured_seconds,
                 )
             completed = run_bounded_process(
                 [sys.executable, str(_VF2_WORKER)],
@@ -201,26 +155,18 @@ def _vertex_mapping(
         raise
     except OSError as exc:
         raise OperationBackendError(BackendFailureReason.STARTUP) from exc
-    request_checkpoint("after graph isomorphism worker")
+    request_checkpoint("after graph isomorphism worker", lease=lease)
     try:
         check_bounded_process_result(completed)
     except OperationExecutionTimeoutError as exc:
-        _apply_vf2_timeout_context(
-            exc,
-            timeout_owner=timeout_owner,
-            source_wall_owns_deadline=source_wall_owns_deadline,
-        )
+        lease.attribute_timeout(exc)
         raise
 
     def check_delivery_deadline() -> None:
         try:
             require_execution_deadline(lease.operation_deadline)
         except OperationExecutionTimeoutError as exc:
-            _apply_vf2_timeout_context(
-                exc,
-                timeout_owner=timeout_owner,
-                source_wall_owns_deadline=source_wall_owns_deadline,
-            )
+            lease.attribute_timeout(exc)
             raise
 
     try:
@@ -229,11 +175,11 @@ def _vertex_mapping(
             decode_result=lambda value: value,
             checkpoint=check_delivery_deadline,
         )
-        request_checkpoint("during graph isomorphism response validation")
+        request_checkpoint("during graph isomorphism response validation", lease=lease)
         mapping = response["mapping"] if response["ok"] is True else None
         if mapping is None:
             if response.get("ok") is True:
-                return None
+                return None, lease
             raise ValueError("worker reported a failure")
         if not isinstance(mapping, list):
             raise ValueError("worker mapping is malformed")
@@ -260,8 +206,8 @@ def _vertex_mapping(
     )
     if not _is_isomorphism_mapping(graph_a, graph_b, witness):
         raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
-    request_checkpoint("after graph isomorphism response validation")
-    return list(witness)
+    request_checkpoint("after graph isomorphism response validation", lease=lease)
+    return list(witness), lease
 
 
 def decide_graph_isomorphism(
@@ -269,20 +215,23 @@ def decide_graph_isomorphism(
 ) -> GraphIsomorphismResult:
     """Decide whether two simple graphs are isomorphic."""
     _admit_graph_isomorphism(request)
-    mapping = _vertex_mapping(request.graph_a, request.graph_b)
+    mapping, lease = _vertex_mapping(request.graph_a, request.graph_b)
     if mapping is None:
-        return GraphIsomorphismResult(
+        result = GraphIsomorphismResult(
             graph_a=request.graph_a,
             graph_b=request.graph_b,
             status="NOT_ISOMORPHIC",
             vertex_mapping=(),
         )
-    return GraphIsomorphismResult(
-        graph_a=request.graph_a,
-        graph_b=request.graph_b,
-        status="ISOMORPHIC",
-        vertex_mapping=tuple(mapping),
-    )
+    else:
+        result = GraphIsomorphismResult(
+            graph_a=request.graph_a,
+            graph_b=request.graph_b,
+            status="ISOMORPHIC",
+            vertex_mapping=tuple(mapping),
+        )
+    request_checkpoint("after graph isomorphism result construction", lease=lease)
+    return result
 
 
 def verify_graph_isomorphism(claim: GraphIsomorphismResult) -> bool:

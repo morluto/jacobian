@@ -271,6 +271,14 @@ def test_local_timeout_paths_preserve_captured_owner_and_original_metadata(
         graph=request.graph, s=1, t=1, status="NO_SPLIT", checked_partitions=0
     )
     completed_calls = 0
+    # Exercise the open interval after the source expires but before its parent.
+    observed_at = (
+        106
+        if boundary == "validation_checkpoint"
+        and retains_context
+        and enclosing_deadline is not None
+        else 111
+    )
 
     def lease(
         wall_seconds: float, *, admitted_response_bytes: int, validation_work: int
@@ -288,7 +296,7 @@ def test_local_timeout_paths_preserve_captured_owner_and_original_metadata(
         nonlocal completed_calls
         completed_calls += 1
         if boundary == "worker_checkpoint":
-            clock[0] = 111
+            clock[0] = observed_at
         return BoundedProcessResult(
             0,
             encode_worker_result_frame(result.model_dump(mode="json")),
@@ -298,16 +306,16 @@ def test_local_timeout_paths_preserve_captured_owner_and_original_metadata(
             False,
         )
 
-    def checkpoint(stage: str) -> None:
+    def checkpoint(stage: str, *, lease: OperationPhaseLease | None = None) -> None:
         if boundary == "validation_checkpoint" and "response validation" in stage:
-            clock[0] = 111
-        request_checkpoint(stage)
+            clock[0] = observed_at
+        request_checkpoint(stage, lease=lease)
         if boundary == "after_worker" and stage == "after chromatic bipartition worker":
-            clock[0] = 111
+            clock[0] = observed_at
 
     def require_deadline(deadline: float) -> None:
         if boundary == "decode_checkpoint":
-            clock[0] = 111
+            clock[0] = observed_at
         require_execution_deadline(deadline)
 
     monkeypatch.setattr(process_owner, "lease_operation_phases", lease)
@@ -334,7 +342,9 @@ def test_local_timeout_paths_preserve_captured_owner_and_original_metadata(
         if checkpoint_timeout
         else OperationExecutionStage.OPERATION_EXECUTION
     )
-    assert caught.value.elapsed_seconds == (11 if checkpoint_timeout else None)
+    assert caught.value.elapsed_seconds == (
+        observed_at - 100 if checkpoint_timeout else None
+    )
     assert caught.value.configured_seconds == (
         5 if retains_context and not checkpoint_timeout else None
     )

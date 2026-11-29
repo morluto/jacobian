@@ -75,11 +75,7 @@ def _admit[T](
 
 
 def compute_factors_length(request: FactorsLengthRequest) -> FactorsLengthResult:
-    analysis = _admit(
-        lambda: factors_of_length(request.word, request.factor_length),
-        location=("factor_length",),
-        code="word.factor_length_out_of_range",
-    )
+    analysis = factors_of_length(request.word, request.factor_length)
     return FactorsLengthResult._from_kernel(
         request, factors=analysis.factors, occurrences=analysis.occurrences
     )
@@ -151,38 +147,22 @@ def compute_substitution_fixed_point_prefix(
 
 
 def compute_morphism_apply(request: MorphismApplyRequest) -> MorphismApplyResult:
-    image = _admit(
-        lambda: apply_morphism(request.morphism, request.word),
-        location=("morphism", "word"),
-        code="words.morphism_apply_not_admitted",
-    )
+    image = apply_morphism(request.morphism, request.word)
     return MorphismApplyResult._from_kernel(request, image)
 
 
 def compute_morphism_compose(request: MorphismComposeRequest) -> MorphismComposeResult:
-    composite = _admit(
-        lambda: compose_morphisms(request.first, request.second),
-        location=("first", "second"),
-        code="words.morphism_compose_not_admitted",
-    )
+    composite = compose_morphisms(request.first, request.second)
     return MorphismComposeResult._from_kernel(request, composite)
 
 
 def compute_morphism_power(request: MorphismPowerRequest) -> MorphismPowerResult:
-    power = _admit(
-        lambda: morphism_power(request.morphism, request.exponent),
-        location=("morphism", "exponent"),
-        code="words.morphism_power_not_admitted",
-    )
+    power = morphism_power(request.morphism, request.exponent)
     return MorphismPowerResult._from_kernel(request, power)
 
 
 def compute_morphism_iterate(request: MorphismIterateRequest) -> MorphismIterateResult:
-    image = _admit(
-        lambda: iterate_morphism(request.morphism, request.word, request.steps),
-        location=("morphism", "word", "steps"),
-        code="words.morphism_iterate_not_admitted",
-    )
+    image = iterate_morphism(request.morphism, request.word, request.steps)
     return MorphismIterateResult._from_kernel(request, image)
 
 

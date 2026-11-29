@@ -20,7 +20,10 @@ def require_fixed_point_prefix_budget(
 ) -> None:
     """Admit a fixed-point prefix before any iterate is materialized."""
 
-    if not 0 <= prefix_length <= MAX_MORPHISM_OUTPUT_LENGTH:
+    if (
+        type(prefix_length) is not int
+        or not 0 <= prefix_length <= MAX_MORPHISM_OUTPUT_LENGTH
+    ):
         raise PydanticCustomError(
             "word.prefix_length",
             f"prefix length must be in 0..{MAX_MORPHISM_OUTPUT_LENGTH}",

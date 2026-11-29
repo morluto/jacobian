@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from itertools import product
+from operator import ge, gt, le, lt
 from typing import Literal
 
 import pytest
@@ -33,7 +34,7 @@ from jacobian.math.combinatorics.codes.linear.values import PrimeFieldLinearEnco
 
 Metric = Literal["DISTANCE", "AGREEMENT"]
 Comparison = Literal["LT", "LE", "GT", "GE"]
-WitnessMode = Literal["NONE", "COUNT", "FIRST", "ALL"]
+ThresholdMode = Literal["COUNT", "FIRST", "ALL"]
 
 
 @contextmanager
@@ -243,38 +244,83 @@ def test_ternary_repetition_profile_counts_every_distinct_codeword() -> None:
     assert sum(result.distance_histogram) == 3
 
 
-@pytest.mark.parametrize(
-    ("metric", "comparison", "mode", "expected_count", "expected_witnesses"),
-    [
-        ("AGREEMENT", "GT", "COUNT", 0, 0),
-        ("AGREEMENT", "GE", "COUNT", 2, 0),
-        ("AGREEMENT", "GE", "FIRST", 2, 1),
-        ("AGREEMENT", "GE", "ALL", 2, 2),
-        ("DISTANCE", "LT", "COUNT", 0, 0),
-        ("DISTANCE", "LE", "COUNT", 2, 0),
-    ],
-)
-def test_exact_threshold_modes_preserve_strict_boundary_semantics(
-    metric: Metric,
-    comparison: Comparison,
-    mode: WitnessMode,
-    expected_count: int,
-    expected_witnesses: int,
-) -> None:
-    request = ReceivedWordProfileRequest(
-        encoder=_encoder(((1, 1),)),
-        received_word=(1, 0),
-        threshold=_threshold(metric, comparison, 1),
-        witness_mode=mode,
+def test_threshold_modes_select_exactly_the_matching_messages() -> None:
+    encoder = _encoder(((1, 1),), field_order=3)
+    comparisons: dict[Comparison, Callable[[int, int], bool]] = {
+        "LT": lt,
+        "LE": le,
+        "GT": gt,
+        "GE": ge,
+    }
+    metrics: tuple[Metric, ...] = ("DISTANCE", "AGREEMENT")
+    modes: tuple[ThresholdMode, ...] = ("COUNT", "FIRST", "ALL")
+    # The ternary repetition code consists of (0, 0), (1, 1), (2, 2).
+    for received_word in product(range(3), repeat=2):
+        for metric, (comparison, compare), value in product(
+            metrics, comparisons.items(), range(3)
+        ):
+            matches = []
+            for symbol in range(3):
+                agreement = received_word.count(symbol)
+                distance = 2 - agreement
+                if compare(distance if metric == "DISTANCE" else agreement, value):
+                    matches.append(((symbol,), (symbol, symbol), distance, agreement))
+            for mode in modes:
+                request = ReceivedWordProfileRequest(
+                    encoder=encoder,
+                    received_word=received_word,
+                    threshold=_threshold(metric, comparison, value),
+                    witness_mode=mode,
+                )
+                result = compute_received_word_profile(request)
+                decoded = ReceivedWordProfileResult.model_validate_json(
+                    result.model_dump_json()
+                )
+                assert decoded.threshold_match_count == len(matches)
+                expected = {"COUNT": [], "FIRST": matches[:1], "ALL": matches}[mode]
+                assert [
+                    (w.message, w.codeword, w.distance, w.agreement)
+                    for w in decoded.witnesses
+                ] == expected
+                if expected:
+                    truncated = result.model_dump()
+                    truncated["witnesses"] = truncated["witnesses"][:-1]
+                    with _validation_error("witness_count_must_match_the_mode"):
+                        ReceivedWordProfileResult.model_validate(truncated)
+
+
+def test_decoded_profile_rejects_contradictory_histogram_and_witness_claims() -> None:
+    result = compute_received_word_profile(
+        ReceivedWordProfileRequest(
+            encoder=_encoder(((1, 1),)),
+            received_word=(1, 0),
+            threshold=_threshold("DISTANCE", "LE", 1),
+            witness_mode="ALL",
+        )
     )
-
-    result = compute_received_word_profile(request)
-
-    assert result.threshold_match_count == expected_count
-    assert len(result.witnesses) == expected_witnesses
-    assert all(witness.agreement == 1 for witness in result.witnesses)
-    if mode == "FIRST":
-        assert result.witnesses[0].message == (0,)
+    payload = result.model_dump()
+    contradictions: tuple[tuple[dict[str, object], str], ...] = (
+        (
+            {"codeword_count": 3, "distance_histogram": (0, 3, 0)},
+            "codeword_count_must_match_the_encoder",
+        ),
+        (
+            {"minimum_distance": 0, "maximum_agreement": 2},
+            "minimum_distance_must_match_the_histogram",
+        ),
+        (
+            {"threshold_match_count": 1},
+            "threshold_match_count_must_match_the_histogram",
+        ),
+        (
+            {"witnesses": tuple(reversed(result.witnesses))},
+            "strict_lexicographic_order",
+        ),
+        ({"witnesses": (result.witnesses[0],) * 2}, "strict_lexicographic_order"),
+    )
+    for changes, reason in contradictions:
+        with _validation_error(reason):
+            ReceivedWordProfileResult.model_validate(payload | changes)
 
 
 def test_small_binary_profiles_match_independent_set_enumeration() -> None:

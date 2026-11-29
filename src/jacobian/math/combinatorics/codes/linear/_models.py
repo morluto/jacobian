@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 from math import comb, isqrt
 from typing import Annotated, Literal, Self
 
@@ -81,8 +82,8 @@ def _threshold_matches_distance(
     return observed >= threshold.value
 
 
-class ReceivedWordProfileRequest(StrictModel):
-    """Profile one received word against every word of a linear encoder."""
+class _ReceivedWordProfileSource(StrictModel):
+    """Encoder coordinates and threshold selection shared by requests and results."""
 
     encoder: PrimeFieldLinearEncoder
     received_word: tuple[_FieldElement, ...] = Field(
@@ -138,6 +139,10 @@ class ReceivedWordProfileRequest(StrictModel):
 
         return self
 
+
+class ReceivedWordProfileRequest(_ReceivedWordProfileSource):
+    """Profile one received word against every word of a linear encoder."""
+
     @property
     def maximum_witness_cells(self) -> int:
         """Return the worst-case integer cells in a complete witness result."""
@@ -181,17 +186,13 @@ class ReceivedWordWitness(StrictModel):
     agreement: StrictInt = Field(ge=0, le=MAX_LINEAR_CODE_LENGTH)
 
 
-class ReceivedWordProfileResult(StrictModel):
+class ReceivedWordProfileResult(_ReceivedWordProfileSource):
     """A bounded received-word profile in its canonical source coordinates.
 
     Construction checks only the result's own shape and declared relations;
     the defining profile computation belongs to the producer operation.
     """
 
-    encoder: PrimeFieldLinearEncoder
-    received_word: tuple[_FieldElement, ...] = Field(max_length=MAX_LINEAR_CODE_LENGTH)
-    threshold: ReceivedWordThreshold | None = None
-    witness_mode: Literal["NONE", "COUNT", "FIRST", "ALL"] = "NONE"
     distance_histogram: tuple[_HistogramCount, ...] = Field(
         min_length=1,
         max_length=MAX_LINEAR_CODE_LENGTH + 1,
@@ -222,10 +223,8 @@ class ReceivedWordProfileResult(StrictModel):
     )
 
     @model_validator(mode="after")
-    def require_structural_profile_relations(self) -> Self:
+    def require_histogram_relations(self) -> Self:
         length = len(self.encoder.coordinate_axis)
-        dimension = len(self.encoder.message_axis)
-        field_order = self.encoder.field_order
         if len(self.distance_histogram) != length + 1:
             raise _validation_error(
                 "distance_histogram_must_cover_every_possible_distance",
@@ -236,11 +235,30 @@ class ReceivedWordProfileResult(StrictModel):
                 "codeword_count_must_equal_the_histogram_total",
                 "codeword count must equal the histogram total",
             )
+        if self.codeword_count != self.encoder.codeword_count:
+            raise _validation_error(
+                "codeword_count_must_match_the_encoder",
+                "codeword count must match the encoder message space",
+            )
+        if self.minimum_distance != next(
+            distance for distance, count in enumerate(self.distance_histogram) if count
+        ):
+            raise _validation_error(
+                "minimum_distance_must_match_the_histogram",
+                "minimum distance must be the first nonempty histogram bin",
+            )
         if self.maximum_agreement != length - self.minimum_distance:
             raise _validation_error(
                 "maximum_agreement_must_complement_minimum_distance",
                 "maximum agreement must complement minimum distance",
             )
+        return self
+
+    @model_validator(mode="after")
+    def require_threshold_evidence(self) -> Self:
+        length = len(self.encoder.coordinate_axis)
+        dimension = len(self.encoder.message_axis)
+        field_order = self.encoder.field_order
         threshold = self.threshold
         if threshold is None:
             if self.threshold_match_count is not None or self.witnesses:
@@ -254,20 +272,28 @@ class ReceivedWordProfileResult(StrictModel):
                 "threshold_profile_must_report_a_match_count",
                 "a threshold profile must report a match count",
             )
-        if self.witness_mode == "COUNT" and self.witnesses:
+        match_count = sum(
+            count
+            for distance, count in enumerate(self.distance_histogram)
+            if _threshold_matches_distance(threshold, distance=distance, length=length)
+        )
+        if self.threshold_match_count != match_count:
             raise _validation_error(
-                "count_mode_cannot_contain_witnesses",
-                "COUNT mode cannot contain witnesses",
+                "threshold_match_count_must_match_the_histogram",
+                "threshold match count must equal the sum of the matching bins",
             )
-        if self.witness_mode == "FIRST" and len(self.witnesses) > 1:
+        expected_count = {"COUNT": 0, "FIRST": min(1, match_count), "ALL": match_count}
+        if len(self.witnesses) != expected_count[self.witness_mode]:
             raise _validation_error(
-                "first_mode_can_contain_at_most_one_witness",
-                "FIRST mode can contain at most one witness",
+                "witness_count_must_match_the_mode",
+                "witness count must match the selected mode and number of matches",
             )
-        if len(self.witnesses) > self.threshold_match_count:
+        if any(
+            left.message >= right.message for left, right in pairwise(self.witnesses)
+        ):
             raise _validation_error(
-                "witnesses_cannot_exceed_the_threshold_match_count",
-                "witnesses cannot exceed the threshold match count",
+                "witness_messages_must_be_in_strict_lexicographic_order",
+                "witness messages must be in strict lexicographic order",
             )
         for witness in self.witnesses:
             if len(witness.message) != dimension or len(witness.codeword) != length:
@@ -287,42 +313,6 @@ class ReceivedWordProfileResult(StrictModel):
                     "witness_agreement_must_complement_its_distance",
                     "witness agreement must complement its distance",
                 )
-        return self
-
-    @model_validator(mode="after")
-    def require_received_word_alignment(self) -> Self:
-        length = len(self.encoder.coordinate_axis)
-        if len(self.received_word) != length:
-            raise _validation_error(
-                "received_word_must_match_the_encoder_coordinate_axis",
-                "received word must match the encoder coordinate axis",
-            )
-        if any(value >= self.encoder.field_order for value in self.received_word):
-            raise _validation_error(
-                "received_word_entries_must_be_canonical_field_residues",
-                "received-word entries must be canonical field residues",
-            )
-        return self
-
-    @model_validator(mode="after")
-    def require_source_threshold_mode(self) -> Self:
-        if self.threshold is None and self.witness_mode != "NONE":
-            raise _validation_error(
-                "a_witness_mode_requires_an_exact_threshold",
-                "a witness mode requires an exact threshold",
-            )
-        if self.threshold is not None and self.witness_mode == "NONE":
-            raise _validation_error(
-                "a_threshold_requires_count_first_or_all_mode",
-                "a threshold requires COUNT, FIRST, or ALL mode",
-            )
-        if self.threshold is not None and self.threshold.value > len(
-            self.encoder.coordinate_axis
-        ):
-            raise _validation_error(
-                "threshold_value_cannot_exceed_the_code_length",
-                "threshold value cannot exceed the code length",
-            )
         return self
 
     @classmethod

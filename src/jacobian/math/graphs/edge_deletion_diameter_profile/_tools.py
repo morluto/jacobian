@@ -26,8 +26,8 @@ TOOLS: MathTools = (
             "exact diameter of G-e for every source edge e, or DISCONNECTED when "
             "deletion disconnects G. A singleton has diameter 0. Admission charges "
             "two diameter sweeps on trees and all-sources BFS for the cyclic graph "
-            "and each connected single-edge deletion; it "
-            f"and admits at most {MAX_EDGE_DELETION_DIAMETER_WORK} such units, "
+            "and each connected single-edge deletion. Admission "
+            f"allows at most {MAX_EDGE_DELETION_DIAMETER_WORK} such units, "
             "together with a retained source-and-entry label bound."
         ),
         request_type=EdgeDeletionDiameterProfileRequest,

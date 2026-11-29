@@ -172,6 +172,24 @@ def test_decoded_diameters_respect_graph_order_and_deletion_monotonicity(
         EdgeDeletionDiameterProfileResult.model_validate(raw)
 
 
+@pytest.mark.parametrize("remove_edge", [True, False])
+def test_decoded_connected_profile_respects_the_minimum_edge_count(
+    remove_edge: bool,
+) -> None:
+    result = edge_deletion_diameter_profile(_graph(("a", "b"), (("a", "b"),)))
+    payload = result.model_dump(mode="json")
+    if remove_edge:
+        payload["graph"]["edges"] = []
+        payload["entries"] = []
+        expected = "graph.connected_edge_count"
+    else:
+        payload["entries"][0].update(result="DIAMETER", diameter=1)
+        expected = "graph.tree_deletion"
+    with pytest.raises(ValidationError) as exc:
+        EdgeDeletionDiameterProfileResult.model_validate(payload)
+    assert exc.value.errors()[0]["type"] == expected
+
+
 def test_work_bound_charges_per_vertex_traversals() -> None:
     """Forgetting the n eccentricity factor would admit this complete graph."""
 

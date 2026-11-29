@@ -104,7 +104,13 @@ class EdgeDeletionDiameterProfileResult(StrictModel):
             raise _validation_error(
                 "source_diameter", "diameter is inconsistent with graph order"
             )
-        if len(self.entries) != len(self.graph.edges):
+        edge_count = len(self.graph.edges)
+        if edge_count < order - 1:
+            raise _validation_error(
+                "connected_edge_count",
+                "a connected graph needs at least order minus one edges",
+            )
+        if len(self.entries) != edge_count:
             raise _validation_error(
                 "edge_count_mismatch", "entries must have one per source edge"
             )
@@ -112,6 +118,10 @@ class EdgeDeletionDiameterProfileResult(StrictModel):
             if entry.edge_index != idx:
                 raise _validation_error(
                     "edge_index_order", "entries must be in graph.edges order"
+                )
+            if edge_count == order - 1 and entry.result != "DISCONNECTED":
+                raise _validation_error(
+                    "tree_deletion", "every edge deletion disconnects a tree"
                 )
             if (
                 entry.diameter is not None

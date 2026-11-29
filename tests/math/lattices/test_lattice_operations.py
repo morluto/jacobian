@@ -8,7 +8,7 @@ from collections.abc import Callable
 from fractions import Fraction
 from functools import reduce
 from itertools import combinations, pairwise, permutations, product
-from math import gcd
+from math import gcd, nextafter
 
 import pytest
 from pydantic import ValidationError
@@ -507,6 +507,21 @@ def test_native_lll_parameter_domain_is_independent_of_matrix_shape(
         with pytest.raises(OperationDomainValidationError) as caught:
             reduce_basis(_identity_entries(size), delta=delta, eta=eta)
         assert caught.value.errors()[0]["loc"] == (field,)
+
+
+def test_lll_admits_exact_float_parameters_across_a_rounded_square() -> None:
+    from jacobian.math.lattices import reduce_basis
+
+    eta = 0.9
+    rounded = eta * eta
+    for delta in (nextafter(rounded, 0.0), rounded, nextafter(rounded, 1.0)):
+        if Fraction(eta) ** 2 < Fraction(delta):
+            reduced, transformation, rank = reduce_basis([[3]], delta=delta, eta=eta)
+            assert (int(reduced[0, 0]), int(transformation[0, 0]), rank) == (3, 1, 1)
+        else:
+            with pytest.raises(OperationDomainValidationError) as caught:
+                reduce_basis([[3]], delta=delta, eta=eta)
+            assert caught.value.errors()[0]["loc"] == ("eta",)
 
 
 @pytest.mark.parametrize("rows, columns", [(1, 3), (3, 1), (2, 2)])

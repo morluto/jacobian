@@ -147,3 +147,14 @@ def test_nested_subset_instances_are_revalidated() -> None:
     with pytest.raises(ValidationError) as exc_info:
         _SubsetEnvelope(subset=forged)
     assert error_code(exc_info.value) == "finite_abelian_group.subset_duplicate_row"
+
+
+@pytest.mark.parametrize("moduli", [(1,), (0,), (2, 0)])
+def test_subset_revalidates_a_forged_parent_group(moduli: tuple[int, ...]) -> None:
+    forged = FiniteAbelianProductGroup(moduli=(2,) * len(moduli)).model_copy(
+        update={"moduli": moduli}
+    )
+
+    with pytest.raises(ValidationError) as exc_info:
+        FiniteAbelianSubset(group=forged, elements=((0,) * len(moduli),))
+    assert error_code(exc_info.value) == "finite_abelian_group.modulus_range"

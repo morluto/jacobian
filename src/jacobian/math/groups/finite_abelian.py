@@ -180,11 +180,15 @@ class FiniteAbelianSubset(StrictModel):
 
     @model_validator(mode="after")
     def canonicalize_elements(self) -> Self:
+        # The group model does not revalidate already-constructed instances, so a
+        # native model_copy can carry an invalid modulus into residue reduction.
+        group = FiniteAbelianProductGroup.model_validate(self.group)
+        object.__setattr__(self, "group", group)
         object.__setattr__(
             self,
             "elements",
             _canonicalize_residue_rows(
-                self.group,
+                group,
                 self.elements,
                 rank_error_reason="subset_row_rank",
                 rank_error_message="every subset row must match the group rank",

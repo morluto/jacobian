@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 from jsonschema import Draft202012Validator
+from referencing import Registry
+from referencing.jsonschema import DRAFT202012, Schema
 
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.builtins import BUILTIN_TOOLS
@@ -30,14 +32,6 @@ _SINGULAR_OPERATION_IDS = frozenset(
 _FACTOR_WORKER_OPERATION_IDS = frozenset({"polynomial.multivariate.factor.compute"})
 
 
-def _builtin_operations() -> tuple[MathTool[Any, Any], ...]:
-    # Do not build every input and output JSON schema while pytest is merely
-    # collecting this parametrized test. The selected operation's request
-    # schema is validated inside the test itself; Catalog.open() still supplies
-    # the full dispatch catalog for the public invocation check.
-    return BUILTIN_TOOLS
-
-
 def _builtin_operation_parameters() -> tuple[Any, ...]:
     return tuple(
         pytest.param(
@@ -49,8 +43,28 @@ def _builtin_operation_parameters() -> tuple[Any, ...]:
                 else ()
             ),
         )
-        for operation in _builtin_operations()
+        for operation in BUILTIN_TOOLS
     )
+
+
+def _validate_advertised_schema(schema: dict[str, Any]) -> Draft202012Validator:
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    root = DRAFT202012.create_resource(schema)
+    registry: Registry[Schema] = Registry()
+    pending = [(root, registry.resolver_with_root(root))]
+    while pending:
+        resource, resolver = pending.pop()
+        node = resource.contents
+        if isinstance(node, bool):
+            continue
+        for example in node.get("examples", ()):
+            for error in validator.descend(example, node, resolver=resolver):
+                raise error
+        pending.extend(
+            (child, resolver.in_subresource(child)) for child in resource.subresources()
+        )
+    return validator
 
 
 @pytest.mark.parametrize("operation", _builtin_operation_parameters())
@@ -59,11 +73,12 @@ def test_advertised_invocation_example_executes_when_backend_is_available(
 ) -> None:
     operation_id = operation.operation_id
     assert _CATALOG.operation(operation_id) is operation
+    descriptor = _CATALOG.inspect(operation_id)
+    assert descriptor is not None
     examples = operation.examples
     assert examples, f"{operation_id} must advertise one executable example"
-    request_schema = operation.request_type.model_json_schema()
-    Draft202012Validator.check_schema(request_schema)
-    request_validator = Draft202012Validator(request_schema)
+    request_validator = _validate_advertised_schema(descriptor.input_schema)
+    result_validator = _validate_advertised_schema(descriptor.output_schema)
     for invocation_example in examples:
         request_validator.validate(invocation_example.input)
         operation.request_type.model_validate_json(
@@ -88,6 +103,7 @@ def test_advertised_invocation_example_executes_when_backend_is_available(
         assert public_result.operation_id == operation_id
         serialized = public_result.output
         assert serialized, f"{operation_id} example produced an empty result"
+        result_validator.validate(serialized)
         validated = operation.result_type.model_validate_json(
             encode_strict_json(serialized)
         )

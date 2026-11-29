@@ -57,7 +57,7 @@ class IndexedIntegerSequence(StrictModel):
             f"integer has at most {MAX_SUBSET_SUM_ITEM_DIGITS:,} decimal "
             "digits, excluding its optional sign."
         ),
-        examples=[(1, 1, 3)],
+        examples=[["1", "1", "3"]],
     )
 
     @model_validator(mode="after")

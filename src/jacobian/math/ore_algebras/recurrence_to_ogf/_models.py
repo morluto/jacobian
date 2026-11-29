@@ -38,7 +38,7 @@ class RecurrenceOGFEquationRequest(StrictModel):
         ),
         json_schema_extra={
             "x-cross-field-rule": "length(values) equals recurrence.order",
-            "examples": [{"values": [1, 1]}],
+            "examples": [{"values": ["1", "1"]}],
         },
     )
 

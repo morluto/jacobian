@@ -1,124 +1,103 @@
-import importlib.util
+"""Independent rational spike tables replay through the benchmark reward boundary."""
+
 import json
 import shutil
-import sys
 from fractions import Fraction
 from pathlib import Path
 
+import pytest
 from benchmarks.validation.mathematical_benchmarks_v1._verifier import _run_verifier
 
-ROOT = Path(__file__).resolve().parents[3]
 TASK = (
-    ROOT
+    Path(__file__).resolve().parents[3]
     / "benchmarks/datasets/mathematical-benchmarks-v1/continuous-spike-integral-separation"
 )
-TASK_NAME = "continuous-spike-integral-separation"
 
 
-def load_verifier():
-    saved_path = sys.path[:]
-    saved_modules = dict(sys.modules)
-    try:
-        sys.path.insert(0, str(TASK / "tests"))
-        spec = importlib.util.spec_from_file_location(
-            "continuous_spike_verifier", TASK / "tests/verifier.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        assert spec and spec.loader
-        spec.loader.exec_module(module)
-        sys.modules.pop("verifier_support", None)
-        return module
-    finally:
-        sys.path[:] = saved_path
-        sys.modules.clear()
-        sys.modules.update(saved_modules)
-
-
-def candidate(alpha=Fraction(1, 4)):
-    verifier = load_verifier()
+def _wire(value: Fraction, multiple: int) -> dict[str, int]:
     return {
-        "alpha": verifier.encoded(alpha),
-        "spikes": [verifier.expected_spike(n, alpha) for n in range(1, 13)],
+        "numerator": value.numerator * multiple,
+        "denominator": value.denominator * multiple,
     }
 
 
-def test_accepts_alternative_width_scales():
-    verifier = load_verifier()
-    assert verifier.valid_result(candidate(Fraction(1, 4)))
-    assert verifier.valid_result(candidate(Fraction(1, 7)))
+def _result(alpha: Fraction, *, scaled: bool = False):
+    spikes = []
+    for n in range(12, 0, -1):
+        center = n + Fraction(1, 2)
+        left, right = center - alpha / n, center + alpha / n
+        quantities = {
+            "center": center,
+            "half_width": (right - left) / 2,
+            "left": left,
+            "right": right,
+            "area": (right - left) / 2,
+            "integer_sample": Fraction(1, n) ** 2,
+        }
+        spikes.append(
+            {
+                "n": n,
+                **{
+                    key: _wire(value, 2 + n if scaled else 1)
+                    for key, value in quantities.items()
+                },
+            }
+        )
+    return {"alpha": _wire(alpha, 3 if scaled else 1), "spikes": spikes}
 
 
-def test_rejects_width_touching_integer_and_corrupt_area():
-    verifier = load_verifier()
-    assert not verifier.valid_result(candidate(Fraction(1, 2)))
-    bad = candidate()
-    bad["spikes"][6]["area"] = "1"
-    assert not verifier.valid_result(bad)
-
-
-def test_rejects_finite_or_reversed_classification():
-    verifier = load_verifier()
-    bad = candidate()
-    bad["spikes"] = bad["spikes"][:-1]
-    assert not verifier.valid_result(bad)
-
-
-def test_rejects_boolean_spike_index():
-    verifier = load_verifier()
-    bad = candidate()
-    bad["spikes"][0]["n"] = True
-    assert not verifier.valid_result(bad)
-
-
-def test_accepts_permuted_spike_order():
-    verifier = load_verifier()
-    good = candidate()
-    good["spikes"] = list(reversed(good["spikes"]))
-    assert verifier.valid_result(good)
-
-
-def test_accepts_unreduced_rational_and_rejects_string_coercion():
-    verifier = load_verifier()
-    unreduced = candidate()
-    unreduced["alpha"] = {"numerator": 2, "denominator": 8}
-    assert verifier.valid_result(unreduced)
-    bad = candidate()
-    bad["alpha"] = "1/4"
-    assert not verifier.valid_result(bad)
-
-
-def _digest(path: Path) -> str:
-    import hashlib
-
-    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _write_json(path: Path, value: object) -> None:
-    path.write_text(
-        json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n",
-        encoding="utf-8",
-    )
-
-
-def _case(tmp_path: Path):
-    root = tmp_path / TASK_NAME / "computed"
-    app = root / "app"
-    logs = root / "logs"
-    app.mkdir(parents=True)
-    logs.mkdir(parents=True)
+def _reward(tmp_path: Path, result) -> float:
+    app = tmp_path / "app"
+    logs = tmp_path / "logs"
+    app.mkdir()
+    logs.mkdir()
     shutil.copy2(TASK / "environment" / "input.json", app / "input.json")
-    submission = json.loads((TASK / "solution" / "submission.json").read_text())
-    _write_json(app / "submission.json", submission)
-    return TASK, app, logs
+    (app / "submission.json").write_text(json.dumps({"result": result}))
+    scored = _run_verifier(TASK, app, logs)
+    assert scored.details["correctness"] == scored.reward
+    return scored.reward
 
 
-def _rewrite(app: Path, submission: dict) -> None:
-    _write_json(app / "submission.json", submission)
+@pytest.mark.parametrize("alpha", [Fraction(1, 4), Fraction(1, 7), Fraction(3, 13)])
+@pytest.mark.parametrize("scaled", [False, True])
+def test_reward_accepts_equivalent_rational_spike_tables(
+    tmp_path: Path, alpha: Fraction, scaled: bool
+) -> None:
+    assert _reward(tmp_path, _result(alpha, scaled=scaled)) == 1.0
 
 
-def test_canonical_computed_submission_passes(tmp_path: Path):
-    task, app, logs = _case(tmp_path)
-    result = _run_verifier(task, app, logs)
-    assert result.details["correctness"] == 1.0
-    assert result.reward == 1.0
-    assert result.reward == 1.0
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "too_wide",
+        "wrong_area",
+        "duplicate",
+        "missing",
+        "boolean_index",
+        "boolean_area",
+        "floating_sample",
+        "string_alpha",
+    ],
+)
+def test_reward_rejects_malformed_or_mathematically_wrong_spikes(
+    tmp_path: Path, mutation: str
+) -> None:
+    result = _result(Fraction(1, 2) if mutation == "too_wide" else Fraction(1, 4))
+    spikes = result["spikes"]
+    first = spikes[-1]
+    match mutation:
+        case "wrong_area":
+            first["area"] = {"numerator": 1, "denominator": 5}
+        case "duplicate":
+            spikes[0] = first
+        case "missing":
+            spikes.pop()
+        case "boolean_index":
+            first["n"] = True
+        case "boolean_area":
+            first["area"]["numerator"] = True
+        case "floating_sample":
+            first["integer_sample"]["numerator"] = 1.0
+        case "string_alpha":
+            result["alpha"] = "1/4"
+    assert _reward(tmp_path, result) == 0.0

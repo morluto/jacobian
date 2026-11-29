@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from fractions import Fraction
 
 import pytest
 from pydantic import ValidationError
@@ -19,7 +20,6 @@ from jacobian.math.polynomials.rational_functions._models import (
 )
 from jacobian.math.polynomials.rational_functions._tools import (
     TOOLS,
-    compute_partial_fractions,
 )
 from jacobian.math.polynomials.rational_functions.operations import (
     partial_fractions,
@@ -122,12 +122,19 @@ def test_serialized_claim_is_source_bound_and_verifiable() -> None:
     assert not verify_partial_fractions(forged)
 
 
-def test_native_and_catalog_paths_agree() -> None:
-    expression = 1 / ((x - 1) ** 2 * (x + 1))
-    function = rational_function_from_sympy(expression, ("x",))
-    request = PartialFractionsRequest(function=function)
-
-    assert compute_partial_fractions(request) == partial_fractions(function)
+def test_partial_fraction_claim_uses_typed_exponents_and_agreement() -> None:
+    profile = _decompose(1 / x)
+    (factor,) = profile.factors
+    (term,) = profile.terms
+    for alias in (True, 1.0, Fraction(1)):
+        for update in (
+            {"terms": (term.model_copy(update={"exponent": alias}),)},
+            {"factors": (factor.model_copy(update={"exponent": alias}),)},
+        ):
+            assert not verify_partial_fractions(profile.model_copy(update=update))
+    assert not verify_partial_fractions(
+        profile.model_copy(update={"hermite_agreement": 1})
+    )
 
 
 def test_contradictory_rational_primitive_state_is_rejected() -> None:

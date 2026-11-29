@@ -13,6 +13,7 @@ from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
+from jacobian.math._claim_comparison import matches_computed_value
 from jacobian.math.analysis.intervals import ClosedRationalInterval, RationalBox
 from jacobian.math.matrices.values import rational_matrix_from_fractions
 from jacobian.math.polynomials.intervals._kernel import natural_interval_extension
@@ -499,13 +500,23 @@ def certify_real_root_box(
 def verify_real_root_box(claim: PolynomialSystemRootBoxResult) -> bool:
     """Recompute and verify the retained root-box conclusion."""
 
+    if (
+        type(claim) is not PolynomialSystemRootBoxResult
+        or not {"polynomial_map", "box", "conclusion"} <= vars(claim).keys()
+    ):
+        return False
+    if (
+        type(claim.polynomial_map) is not RationalPolynomialMap
+        or type(claim.box) is not RationalBox
+    ):
+        return False
     try:
         expected = certify_real_root_box(claim.polynomial_map, claim.box)
     except OperationResourceAdmissionError:
         raise
     except OperationDomainValidationError:
         return False
-    return claim.conclusion == expected.conclusion
+    return matches_computed_value(expected.conclusion, claim.conclusion)
 
 
 __all__ = ["certify_real_root_box", "verify_real_root_box"]

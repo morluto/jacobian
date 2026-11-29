@@ -347,6 +347,7 @@ class RationalFunctionFactorPower(StrictModel):
 
     factor: RationalPolynomial
     exponent: int = Field(
+        strict=True,
         ge=1,
         le=MAX_PARTIAL_FRACTION_DENOMINATOR_DEGREE,
     )
@@ -357,6 +358,7 @@ class PartialFractionTerm(StrictModel):
 
     factor: RationalPolynomial
     exponent: int = Field(
+        strict=True,
         ge=1,
         le=MAX_PARTIAL_FRACTION_DENOMINATOR_DEGREE,
     )
@@ -396,7 +398,7 @@ class PartialFractionsResult(PartialFractionsRequest):
     )
     reconstructed: RationalFunction
     hermite_remainder: RationalFunction
-    hermite_agreement: bool
+    hermite_agreement: bool = Field(strict=True)
 
     @model_validator(mode="after")
     def require_structural_contract(self) -> Self:

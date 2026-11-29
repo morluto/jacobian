@@ -22,7 +22,9 @@ from jacobian.math.polynomials.rational_functions._tools import (
     compute_hermite_reduction,
 )
 from jacobian.math.polynomials.rational_functions.operations import (
+    partial_fractions,
     verify_hermite_reduction,
+    verify_partial_fractions,
 )
 from jacobian.math.polynomials.values import (
     RationalFunction,
@@ -70,13 +72,56 @@ def test_native_hermite_reduction_uses_canonical_polynomial_owner() -> None:
     assert not remainder.numerator.terms
 
 
-def test_serialized_hermite_claim_is_source_bound_and_verifiable() -> None:
-    result = compute_hermite_reduction(_request(1 / (x - 1) ** 2))
+@pytest.mark.parametrize("alias", [True, 1.0])
+def test_hermite_claim_verifies_only_native_exact_components(alias: object) -> None:
+    result = compute_hermite_reduction(_request(1))
     decoded = HermiteReductionResult.model_validate_json(result.model_dump_json())
     assert verify_hermite_reduction(decoded)
+    term = decoded.rational_part.numerator.terms[0]
+    for row in (
+        term.model_copy(update={"exponents": (alias,)}),
+        term.model_copy(
+            update={"coefficient": term.coefficient.model_copy(update={"num": alias})}
+        ),
+    ):
+        part = decoded.rational_part.model_copy(
+            update={
+                "numerator": decoded.rational_part.numerator.model_copy(
+                    update={"terms": (row,)}
+                )
+            }
+        )
+        assert not verify_hermite_reduction(
+            decoded.model_copy(
+                update={"rational_part": part, "rational_primitive": part}
+            )
+        )
+    assert not verify_hermite_reduction(
+        decoded.model_copy(update={"remainder": decoded.rational_part})
+    )
 
-    forged = decoded.model_copy(update={"remainder": result.rational_part})
-    assert not verify_hermite_reduction(forged)
+
+def test_reduction_verifiers_reject_missing_and_malformed_retained_source() -> None:
+    source = _request(1).function
+    term = source.numerator.terms[0]
+    wrong_exponent = source.model_copy(
+        update={
+            "numerator": source.numerator.model_copy(
+                update={"terms": (term.model_copy(update={"exponents": (False,)}),)}
+            )
+        }
+    )
+    hermite = compute_hermite_reduction(HermiteReductionRequest(function=source))
+    partial = partial_fractions(source)
+    assert not verify_hermite_reduction(type(hermite).model_construct())
+    assert not verify_partial_fractions(type(partial).model_construct())
+    for bad in (None, wrong_exponent):
+        assert not verify_hermite_reduction(
+            hermite.model_copy(update={"function": bad})
+        )
+        assert not verify_partial_fractions(
+            partial.model_copy(update={"function": bad})
+        )
 
 
 def test_hermite_reduction_uses_zero_integration_constant() -> None:

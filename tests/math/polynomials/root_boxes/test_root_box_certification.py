@@ -16,7 +16,10 @@ from jacobian.math._root_isolation import strict_root_count
 from jacobian.math.analysis.intervals import ClosedRationalInterval, RationalBox
 from jacobian.math.matrices.operations import determinant_result
 from jacobian.math.polynomials.maps.values import RationalPolynomialMap
-from jacobian.math.polynomials.root_boxes import certify_real_root_box
+from jacobian.math.polynomials.root_boxes import (
+    certify_real_root_box,
+    verify_real_root_box,
+)
 from jacobian.math.polynomials.root_boxes._models import (
     MAX_ROOT_BOX_COMPONENT_TERMS,
     MAX_ROOT_BOX_DIMENSION,
@@ -122,6 +125,35 @@ def _matrix_product(
         )
         for row in range(len(left))
     )
+
+
+def test_verified_component_exclusions_require_native_integer_witnesses() -> None:
+    result = certify_real_root_box(_map(("x",), ({(0,): 1},)), _box(("x",), ((-1, 1),)))
+    assert isinstance(result.conclusion, RootBoxNoRoot)
+    evidence = result.conclusion.evidence
+    assert isinstance(evidence, RootBoxComponentExclusion)
+    for malformed in (
+        evidence.model_copy(update={"component_index": False}),
+        evidence.model_copy(
+            update={
+                "enclosure": evidence.enclosure.model_copy(
+                    update={
+                        "lower": evidence.enclosure.lower.model_copy(
+                            update={"num": 1.0}
+                        )
+                    }
+                )
+            }
+        ),
+    ):
+        forged = result.model_copy(
+            update={
+                "conclusion": result.conclusion.model_copy(
+                    update={"evidence": malformed}
+                )
+            }
+        )
+        assert not verify_real_root_box(forged)
 
 
 def test_square_root_two_has_exact_replayable_krawczyk_certificate() -> None:

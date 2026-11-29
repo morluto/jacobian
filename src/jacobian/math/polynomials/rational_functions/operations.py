@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
 from pydantic_core import PydanticCustomError
 
 from jacobian._exact import CanonicalRational
@@ -11,6 +12,7 @@ from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
+from jacobian.math._claim_comparison import matches_computed_value
 from jacobian.math.polynomials._conversions import (
     rational_function_from_sympy,
     rational_function_to_sympy,
@@ -26,6 +28,9 @@ from jacobian.math.polynomials.rational_functions._models import (
     require_partial_fraction_budget,
 )
 from jacobian.math.polynomials.values import (
+    MAX_RATIONAL_FUNCTION_COEFFICIENT_DIGITS,
+    MAX_RATIONAL_FUNCTION_REPRESENTATION_EXPONENT,
+    MAX_RATIONAL_FUNCTION_TERMS,
     RationalFunction,
     RationalPolynomial,
     RationalPolynomialTerm,
@@ -39,6 +44,88 @@ from .structured_operations import (
     rational_primitive,
     residue_at_infinity,
 )
+
+_SOURCE_COMPONENT_LIMIT = 10**MAX_RATIONAL_FUNCTION_COEFFICIENT_DIGITS
+
+
+def _verification_source(value: object) -> RationalFunction | None:
+    """Decode retained native fields before replay, bounding any materialization."""
+    if type(value) is not RationalFunction:
+        return None
+    try:
+        if type(value.variables) is not tuple or len(value.variables) != 1:
+            return None
+        if type(value.variables[0]) is not str or len(value.variables[0]) > 32:
+            return None
+        if type(value.domain) is not str or value.domain != "QQ":
+            return None
+        parts = {}
+        for key, polynomial in (
+            ("numerator", value.numerator),
+            ("denominator", value.denominator),
+        ):
+            if (
+                type(polynomial) is not SparseRationalPolynomial
+                or type(polynomial.terms) is not tuple
+            ):
+                return None
+            if len(polynomial.terms) > MAX_RATIONAL_FUNCTION_TERMS:
+                raise OperationResourceAdmissionError(
+                    location=("function", key),
+                    code="polynomial.rational_function_budget",
+                    message="retained source exceeds the rational-function term bound",
+                )
+            rows = []
+            for term in polynomial.terms:
+                if (
+                    type(term) is not RationalPolynomialTerm
+                    or type(term.exponents) is not tuple
+                    or len(term.exponents) != 1
+                    or type(term.coefficient) is not CanonicalRational
+                ):
+                    return None
+                if (
+                    type(term.coefficient.num) is not int
+                    or type(term.coefficient.den) is not int
+                ):
+                    return None
+                if (
+                    not -_SOURCE_COMPONENT_LIMIT
+                    < term.coefficient.num
+                    < _SOURCE_COMPONENT_LIMIT
+                    or not -_SOURCE_COMPONENT_LIMIT
+                    < term.coefficient.den
+                    < _SOURCE_COMPONENT_LIMIT
+                ):
+                    raise OperationResourceAdmissionError(
+                        location=("function", key),
+                        code="polynomial.rational_function_budget",
+                        message="retained source exceeds the rational-function coefficient bound",
+                    )
+                exponent = term.exponents[0]
+                if type(exponent) is not int or exponent < 0:
+                    return None
+                if exponent > MAX_RATIONAL_FUNCTION_REPRESENTATION_EXPONENT:
+                    raise OperationResourceAdmissionError(
+                        location=("function", key),
+                        code="polynomial.rational_function_budget",
+                        message="retained source exceeds the rational-function exponent bound",
+                    )
+                rows.append(
+                    {
+                        "coefficient": {
+                            "num": term.coefficient.num,
+                            "den": term.coefficient.den,
+                        },
+                        "exponents": term.exponents,
+                    }
+                )
+            parts[key] = {"terms": tuple(rows)}
+        return RationalFunction.model_validate(
+            {"variables": value.variables, "domain": value.domain, **parts}, strict=True
+        )
+    except (AttributeError, ValidationError):
+        return None
 
 
 def _hermite_parts(function: RationalFunction) -> tuple[Any, Any]:
@@ -154,20 +241,21 @@ def _hermite_remainder_admitted(function: RationalFunction) -> RationalFunction:
 
 def verify_hermite_reduction(claim: HermiteReductionResult) -> bool:
     """Verify the canonical Hermite decomposition against its source function."""
+    if type(claim) is not HermiteReductionResult:
+        return False
+    source = _verification_source(getattr(claim, "function", None))
+    if source is None:
+        return False
     try:
-        rational_part, remainder = hermite_reduction(claim.function)
-        has_primitive = not remainder.numerator.terms
-        return (
-            rational_part == claim.rational_part
-            and remainder == claim.remainder
-            and claim.rational_primitive_status
-            == ("RATIONAL_PRIMITIVE" if has_primitive else "NO_RATIONAL_PRIMITIVE")
-            and claim.rational_primitive == (rational_part if has_primitive else None)
-        )
+        rational_part, remainder = hermite_reduction(source)
     except OperationResourceAdmissionError:
         raise
     except OperationDomainValidationError:
         return False
+    expected = HermiteReductionResult._from_kernel(
+        function=source, rational_part=rational_part, remainder=remainder
+    )
+    return matches_computed_value(expected, claim)
 
 
 def _run_partial_fraction_admission(function: RationalFunction) -> None:
@@ -273,8 +361,13 @@ def partial_fractions(function: RationalFunction) -> PartialFractionsResult:
 def verify_partial_fractions(claim: PartialFractionsResult) -> bool:
     """Verify a partial-fraction profile against its source function."""
 
+    if type(claim) is not PartialFractionsResult:
+        return False
+    source = _verification_source(getattr(claim, "function", None))
+    if source is None:
+        return False
     try:
-        return partial_fractions(claim.function) == claim
+        return matches_computed_value(partial_fractions(source), claim)
     except OperationResourceAdmissionError:
         raise
     except OperationDomainValidationError:

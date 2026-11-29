@@ -35,6 +35,8 @@ from jacobian.math.probability._distribution import (
     FiniteRationalDistribution,
     FiniteRawMomentContribution,
     FiniteRawMomentResult,
+    _bounded_raw_moment_power,
+    _power_at_most,
     require_input_distribution,
 )
 from jacobian.math.probability._gaussian import (
@@ -151,7 +153,7 @@ def _admit_event(
     event_values: tuple[CanonicalRational, ...],
     *,
     require_positive: bool,
-) -> None:
+) -> tuple[tuple[FiniteDistributionAtom, ...], Fraction]:
     _admit_distribution(distribution.atoms, require_canonical=True)
     _require_atom_envelope(
         len(event_values),
@@ -175,13 +177,11 @@ def _admit_event(
         if not set(event).issubset(support):
             raise ValueError("finite event values must belong to the distribution")
         selected = set(event)
+        selected_atoms = tuple(
+            atom for atom in distribution.atoms if atom.value.as_fraction() in selected
+        )
         event_mass = sum(
-            (
-                atom.probability.as_fraction()
-                for atom in distribution.atoms
-                if atom.value.as_fraction() in selected
-            ),
-            start=Fraction(),
+            (atom.probability.as_fraction() for atom in selected_atoms), Fraction()
         )
         _require_bounded_fraction(
             event_mass,
@@ -190,6 +190,7 @@ def _admit_event(
         )
         if require_positive and event_mass <= 0:
             raise ValueError("conditioning requires a positive-mass finite event")
+        return selected_atoms, event_mass
     except ValueError as exc:
         raise OperationDomainValidationError(
             location=("event_values",),
@@ -255,25 +256,6 @@ def _admit_pushforward(
         ) from exc
 
 
-def _power_at_most(base: int, exponent: int, limit: int) -> int | None:
-    """Return an exact nonnegative power, stopping once it exceeds ``limit``."""
-
-    result = 1
-    factor = base
-    remaining = exponent
-    while remaining:
-        if remaining & 1:
-            result *= factor
-            if result > limit:
-                return None
-        remaining >>= 1
-        if remaining:
-            factor *= factor
-            if factor > limit:
-                factor = limit + 1
-    return result
-
-
 _MAX_RESULT_RATIONAL_VALUE = 10**MAX_RESULT_RATIONAL_DIGITS - 1
 
 
@@ -305,16 +287,14 @@ def _plan_raw_moment(
 ) -> _RawMomentPlan:
     """Admit exact growth once and retain the bounded arithmetic ledger."""
 
-    limit = _MAX_RESULT_RATIONAL_VALUE
     powered_values: list[Fraction] = []
     contributions: list[Fraction] = []
     aggregate_denominator = 1
     for index, atom in enumerate(atoms):
         value = atom.value.as_fraction()
         probability = atom.probability.as_fraction()
-        powered_numerator = _power_at_most(abs(value.numerator), order, limit)
-        powered_denominator = _power_at_most(value.denominator, order, limit)
-        if powered_numerator is None or powered_denominator is None:
+        powered = _bounded_raw_moment_power(value, order)
+        if powered is None:
             raise OperationResourceAdmissionError(
                 location=("atoms", index, "value"),
                 code="probability.raw_moment.power_height_bound",
@@ -323,12 +303,6 @@ def _plan_raw_moment(
                     f"{MAX_RESULT_RATIONAL_DIGITS}-digit result bound"
                 ),
             )
-        powered = Fraction(
-            -powered_numerator
-            if value.numerator < 0 and order % 2
-            else powered_numerator,
-            powered_denominator,
-        )
         contribution = probability * powered
         try:
             _require_bounded_fraction(
@@ -623,20 +597,9 @@ def event_probability(
     distribution: FiniteRationalDistribution,
     event_values: tuple[CanonicalRational, ...],
 ) -> FiniteEventProbabilityResult:
-    from flint import fmpq
-
-    _admit_event(distribution, event_values, require_positive=False)
-    selected_values = {value.as_fraction() for value in event_values}
-    selected = tuple(
-        atom
-        for atom in distribution.atoms
-        if atom.value.as_fraction() in selected_values
-    )
-    total = fmpq(0)
-    for atom in selected:
-        total += _fmpq(atom.probability)
+    selected, total = _admit_event(distribution, event_values, require_positive=False)
     return FiniteEventProbabilityResult._from_kernel(
-        event_probability=_wire(total),
+        event_probability=_fraction_wire(total),
         selected_atoms=selected,
     )
 
@@ -645,28 +608,21 @@ def condition(
     distribution: FiniteRationalDistribution,
     event_values: tuple[CanonicalRational, ...],
 ) -> FiniteConditionResult:
-    from flint import fmpq
-
-    _admit_event(distribution, event_values, require_positive=True)
-    selected_values = {value.as_fraction() for value in event_values}
-    selected = tuple(
-        atom
-        for atom in distribution.atoms
-        if atom.value.as_fraction() in selected_values
+    selected, event_probability = _admit_event(
+        distribution, event_values, require_positive=True
     )
-    event_probability = fmpq(0)
-    for atom in selected:
-        event_probability += _fmpq(atom.probability)
     contributions = tuple(
         FiniteConditionalContribution(
             value=atom.value,
             source_probability=atom.probability,
-            conditioned_probability=_wire(_fmpq(atom.probability) / event_probability),
+            conditioned_probability=_fraction_wire(
+                atom.probability.as_fraction() / event_probability
+            ),
         )
         for atom in selected
     )
     return FiniteConditionResult._from_kernel(
-        event_probability=_wire(event_probability),
+        event_probability=_fraction_wire(event_probability),
         distribution=FiniteRationalDistribution(
             atoms=tuple(
                 FiniteDistributionAtom(

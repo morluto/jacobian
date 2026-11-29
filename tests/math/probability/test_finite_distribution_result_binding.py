@@ -9,9 +9,14 @@ import pytest
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.probability._distribution import (
+    FiniteConditionResult,
+    FiniteConvolutionResult,
     FiniteDistributionAtom,
+    FiniteEventProbabilityResult,
     FinitePushforwardMapEntry,
+    FinitePushforwardResult,
     FiniteRationalDistribution,
+    FiniteRawMomentResult,
 )
 from jacobian.math.probability.operations import (
     condition,
@@ -198,3 +203,75 @@ def test_exact_lcm_is_measured_before_rejecting_the_boundary() -> None:
         1 - Fraction(1, limit) - Fraction(1, 5 * g),
     )
     assert _bounded_fraction_sum(values, label="boundary law") == 1
+
+
+@pytest.mark.parametrize("p", [Fraction(1, 3), Fraction(1, 2), Fraction(3, 4)])
+@pytest.mark.parametrize(
+    "operation", ["moment", "event", "condition", "pushforward", "convolution"]
+)
+def test_finite_distribution_result_decoding_binds_retained_rows(
+    p: Fraction, operation: str
+) -> None:
+    import json
+
+    from pydantic import ValidationError
+
+    source = FiniteRationalDistribution(
+        atoms=tuple(
+            FiniteDistributionAtom(
+                value=_q(value), probability=_q(mass.numerator, mass.denominator)
+            )
+            for value, mass in ((-1, p), (2, 1 - p))
+        )
+    )
+    result: (
+        FiniteRawMomentResult
+        | FiniteEventProbabilityResult
+        | FiniteConditionResult
+        | FinitePushforwardResult
+        | FiniteConvolutionResult
+    )
+    if operation == "moment":
+        result = raw_moment(source.atoms, 3)
+        assert result.moment.as_fraction() == 8 - 9 * p
+        payload = result.model_dump(mode="json")
+        payload["contributions"][0]["contribution"] = {"num": "0", "den": "1"}
+    elif operation == "event":
+        result = event_probability(source, (_q(-1),))
+        assert result.event_probability.as_fraction() == p
+        payload = result.model_dump(mode="json")
+        payload["event_probability"] = {"num": "1", "den": "1"}
+    elif operation == "condition":
+        result = condition(source, (_q(-1), _q(2)))
+        assert result.distribution == source
+        payload = result.model_dump(mode="json")
+        payload["contributions"][0]["conditioned_probability"] = {
+            "num": "1",
+            "den": "1",
+        }
+    elif operation == "pushforward":
+        result = pushforward(
+            source,
+            tuple(
+                FinitePushforwardMapEntry(source=value, target=_q(0))
+                for value in (_q(-1), _q(2))
+            ),
+        )
+        assert result.distribution.atoms[0].probability.as_fraction() == 1
+        payload = result.model_dump(mode="json")
+        payload["contributions"][0]["target"] = {"num": "1", "den": "1"}
+    else:
+        result = convolution(source, source)
+        assert result.distribution.atoms[0].probability.as_fraction() == p * p
+        payload = result.model_dump(mode="json")
+        # Swap the off-diagonal joint mass while preserving every sum and output atom.
+        rows = payload["contributions"]
+        rows[1]["probability"] = {"num": "0", "den": "1"}
+        mass = 2 * p * (1 - p)
+        rows[2]["probability"] = {
+            "num": str(mass.numerator),
+            "den": str(mass.denominator),
+        }
+    assert type(result).model_validate_json(result.model_dump_json()) == result
+    with pytest.raises(ValidationError):
+        type(result).model_validate_json(json.dumps(payload))

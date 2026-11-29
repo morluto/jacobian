@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 from itertools import pairwise
-from math import gcd
+from math import gcd, lcm
 from typing import Final, Literal, Self
 
 from pydantic import Field, StrictInt, model_validator
@@ -273,6 +273,76 @@ def require_input_distribution(
     return values
 
 
+def _power_at_most(base: int, exponent: int, limit: int) -> int | None:
+    """Return an exact nonnegative power, stopping once it exceeds ``limit``."""
+
+    result = 1
+    factor = base
+    remaining = exponent
+    while remaining:
+        if remaining & 1:
+            result *= factor
+            if result > limit:
+                return None
+        remaining >>= 1
+        if remaining:
+            factor *= factor
+            if factor > limit:
+                factor = limit + 1
+    return result
+
+
+def _bounded_raw_moment_power(value: Fraction, order: int) -> Fraction | None:
+    limit = _SUM_VALUE_LIMIT - 1
+    numerator = _power_at_most(abs(value.numerator), order, limit)
+    denominator = _power_at_most(value.denominator, order, limit)
+    if numerator is None or denominator is None:
+        return None
+    if value < 0 and order % 2:
+        numerator = -numerator
+    return Fraction(numerator, denominator)
+
+
+def _sum_claim_masses(masses: list[Fraction]) -> Fraction:
+    """Sum one bounded ledger bucket without assuming any cancellation.
+
+    Every caller supplies at most 256 terms of at most 512 digits. Pairwise
+    addition keeps intermediate denominators within the product of those terms.
+    """
+    while len(masses) > 1:
+        request_checkpoint("during finite-distribution result summation")
+        pairs = [
+            left + right for left, right in zip(masses[::2], masses[1::2], strict=False)
+        ]
+        if len(masses) % 2:
+            pairs.append(masses[-1])
+        masses = pairs
+    return masses[0] if masses else Fraction()
+
+
+def _require_aggregated_claim(
+    distribution: FiniteRationalDistribution,
+    grouped: dict[Fraction, list[Fraction]],
+    *,
+    label: str,
+) -> None:
+    if len(grouped) != len(distribution.atoms):
+        raise _validation_error(
+            f"{label} distribution must match the contribution ledger"
+        )
+    output_masses: list[Fraction] = []
+    for atom in distribution.atoms:
+        mass = atom.probability.as_fraction()
+        bucket = grouped.get(atom.value.as_fraction())
+        if bucket is None or _sum_claim_masses(bucket) != mass:
+            raise _validation_error(
+                f"{label} distribution must match the contribution ledger"
+            )
+        output_masses.append(mass)
+    if _sum_claim_masses(output_masses) != 1:
+        raise _validation_error(f"{label} probabilities must sum exactly to 1")
+
+
 class FiniteRawMomentRequest(StrictModel):
     atoms: tuple[FiniteDistributionAtom, ...] = Field(
         min_length=1,
@@ -295,6 +365,60 @@ class FiniteRawMomentResult(StrictModel):
         min_length=1,
         max_length=MAX_FINITE_INPUT_ATOMS,
     )
+
+    @model_validator(mode="after")
+    def bind_moment_to_contributions(self) -> Self:
+        require_bounded_rational(
+            self.moment,
+            max_digits=MAX_RESULT_RATIONAL_DIGITS,
+            label="raw-moment result",
+        )
+        values: set[Fraction] = set()
+        masses: list[Fraction] = []
+        terms: list[Fraction] = []
+        denominator = 1
+        for row in self.contributions:
+            request_checkpoint("during raw-moment result validation")
+            for label, scalar in (
+                ("raw-moment source value", row.value),
+                ("raw-moment source probability", row.probability),
+                ("raw-moment powered value", row.powered_value),
+                ("raw-moment contribution", row.contribution),
+            ):
+                require_bounded_rational(
+                    scalar, max_digits=MAX_RESULT_RATIONAL_DIGITS, label=label
+                )
+            value = row.value.as_fraction()
+            mass = row.probability.as_fraction()
+            powered = row.powered_value.as_fraction()
+            term = row.contribution.as_fraction()
+            if value in values or mass < 0:
+                raise _validation_error(
+                    "raw-moment source must retain distinct values and nonnegative masses"
+                )
+            if (
+                _bounded_raw_moment_power(value, self.order) != powered
+                or mass * powered != term
+            ):
+                raise _validation_error(
+                    "raw-moment contributions must match the retained source and order"
+                )
+            denominator = lcm(denominator, term.denominator)
+            if denominator >= _SUM_VALUE_LIMIT:
+                raise _validation_error(
+                    "raw-moment aggregate denominator exceeds its digit bound"
+                )
+            values.add(value)
+            masses.append(mass)
+            terms.append(term)
+        if (
+            _sum_claim_masses(masses) != 1
+            or sum(terms, Fraction()) != self.moment.as_fraction()
+        ):
+            raise _validation_error(
+                "raw-moment result must match its normalized contribution ledger"
+            )
+        return self
 
     @classmethod
     def _from_kernel(
@@ -325,6 +449,30 @@ class FiniteEventProbabilityResult(StrictModel):
     selected_atoms: tuple[FiniteDistributionAtom, ...] = Field(
         max_length=MAX_FINITE_INPUT_ATOMS
     )
+
+    @model_validator(mode="after")
+    def bind_event_to_selected_mass(self) -> Self:
+        require_bounded_rational(
+            self.event_probability,
+            max_digits=MAX_RESULT_RATIONAL_DIGITS,
+            label="finite event probability",
+        )
+        _require_strictly_increasing(
+            tuple(atom.value for atom in self.selected_atoms),
+            label="selected event values",
+        )
+        mass = self.event_probability.as_fraction()
+        if (
+            not 0 <= mass <= 1
+            or _sum_claim_masses(
+                [atom.probability.as_fraction() for atom in self.selected_atoms]
+            )
+            != mass
+        ):
+            raise _validation_error(
+                "event probability must match the selected atom masses"
+            )
+        return self
 
     @classmethod
     def _from_kernel(
@@ -373,6 +521,34 @@ class FiniteConditionResult(StrictModel):
         min_length=1,
         max_length=MAX_FINITE_INPUT_ATOMS,
     )
+
+    @model_validator(mode="after")
+    def bind_condition_to_event(self) -> Self:
+        require_bounded_rational(
+            self.event_probability,
+            max_digits=MAX_RESULT_RATIONAL_DIGITS,
+            label="finite conditioning event",
+        )
+        mass = self.event_probability.as_fraction()
+        if not 0 < mass <= 1 or len(self.contributions) != len(self.distribution.atoms):
+            raise _validation_error(
+                "conditioning requires a positive event and aligned contributions"
+            )
+        probabilities: list[Fraction] = []
+        for row, atom in zip(self.contributions, self.distribution.atoms, strict=True):
+            conditioned = row.conditioned_probability.as_fraction()
+            if (
+                row.value != atom.value
+                or row.conditioned_probability != atom.probability
+                or conditioned * mass != row.source_probability.as_fraction()
+            ):
+                raise _validation_error(
+                    "conditional contributions must match the law and event probability"
+                )
+            probabilities.append(conditioned)
+        if _sum_claim_masses(probabilities) != 1:
+            raise _validation_error("conditioned probabilities must sum exactly to 1")
+        return self
 
     @classmethod
     def _from_kernel(
@@ -430,6 +606,20 @@ class FinitePushforwardResult(StrictModel):
         min_length=1,
         max_length=MAX_FINITE_INPUT_ATOMS,
     )
+
+    @model_validator(mode="after")
+    def bind_pushforward_to_contributions(self) -> Self:
+        _require_strictly_increasing(
+            tuple(row.source for row in self.contributions),
+            label="pushforward contribution source values",
+        )
+        grouped: dict[Fraction, list[Fraction]] = {}
+        for row in self.contributions:
+            grouped.setdefault(row.target.as_fraction(), []).append(
+                row.probability.as_fraction()
+            )
+        _require_aggregated_claim(self.distribution, grouped, label="pushforward")
+        return self
 
     @classmethod
     def _from_kernel(
@@ -560,6 +750,51 @@ class FiniteConvolutionResult(StrictModel):
         max_length=MAX_FINITE_CONVOLUTION_PAIRS,
     )
     independence: Literal["PRODUCT_MEASURE"] = "PRODUCT_MEASURE"
+
+    @model_validator(mode="after")
+    def bind_convolution_to_product_ledger(self) -> Self:
+        if len(self.distribution.atoms) > MAX_FINITE_CONVOLUTION_OUTPUT_ATOMS:
+            raise _validation_error("convolution distribution exceeds its atom bound")
+        joints: dict[tuple[Fraction, Fraction], Fraction] = {}
+        left_values: set[Fraction] = set()
+        right_values: set[Fraction] = set()
+        grouped: dict[Fraction, list[Fraction]] = {}
+        for row in self.contributions:
+            request_checkpoint("during convolution contribution validation")
+            left, right = row.left_value.as_fraction(), row.right_value.as_fraction()
+            pair = (left, right)
+            target = row.sum_value.as_fraction()
+            if pair in joints or target != left + right:
+                raise _validation_error(
+                    "convolution contributions must bind unique pairs to their exact sums"
+                )
+            probability = row.probability.as_fraction()
+            joints[pair] = probability
+            left_values.add(left)
+            right_values.add(right)
+            grouped.setdefault(target, []).append(probability)
+        if len(joints) != len(left_values) * len(right_values):
+            raise _validation_error(
+                "convolution contributions must cover the full support product"
+            )
+        # Each term in a fixed-sum bucket uses a different left and right value.
+        # The full product has at most 4096 rows, so each bucket has at most 64.
+        _require_aggregated_claim(self.distribution, grouped, label="convolution")
+        pivot = next(pair for pair, mass in joints.items() if mass > 0)
+        pivot_left, pivot_right = pivot
+        pivot_mass = joints[pivot]
+        for (left, right), probability in joints.items():
+            request_checkpoint("during convolution product-measure validation")
+            # All minors anchored at a nonzero pivot vanish exactly when this
+            # normalized joint law is the product of its own marginals.
+            if (
+                probability * pivot_mass
+                != joints[left, pivot_right] * joints[pivot_left, right]
+            ):
+                raise _validation_error(
+                    "convolution joint masses must form a product measure"
+                )
+        return self
 
     @classmethod
     def _from_kernel(

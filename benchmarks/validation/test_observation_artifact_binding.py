@@ -382,47 +382,6 @@ def test_trial_status_missing_status_fails_closed() -> None:
     assert _trial_status({"status": "COMPLETED"}, RuntimeError("boom")) == "ERROR"
     assert _trial_status({"verifier_result": {"status": 1}}, None) == "ERROR"
     assert _trial_status({"verifier_result": {"status": "COMPLETED"}}, None) == "ERROR"
-    assert (
-        _trial_status(
-            {"verifier_result": {"rewards": {"correctness": 1.0}}},
-            None,
-            job_stats={
-                "n_total_trials": 1,
-                "n_completed_trials": 1,
-                "n_errored_trials": 0,
-                "n_running_trials": 0,
-                "n_pending_trials": 0,
-                "n_cancelled_trials": 0,
-            },
-            observed_trial_count=1,
-        )
-        == "COMPLETED"
-    )
-    assert (
-        _trial_status(
-            {"verifier_result": {"status": "COMPLETED"}},
-            None,
-            job_stats={
-                "n_total_trials": 1,
-                "n_completed_trials": 1,
-                "n_errored_trials": 0,
-                "n_running_trials": 0,
-                "n_pending_trials": 0,
-                "n_cancelled_trials": 0,
-            },
-            observed_trial_count=1,
-        )
-        == "COMPLETED"
-    )
-    assert (
-        _trial_status(
-            {"verifier_result": {"rewards": {"correctness": 1.0}}},
-            None,
-            job_stats={"n_total_trials": 1},
-            observed_trial_count=1,
-        )
-        == "ERROR"
-    )
 
 
 def test_trial_status_non_string_status_fails_closed() -> None:
@@ -434,33 +393,70 @@ def test_trial_status_non_string_status_fails_closed() -> None:
         )
 
 
-def test_observation_failures_require_authoritative_completion_counts() -> None:
-    from collections import Counter
+@pytest.mark.parametrize("declared_status", [None, "COMPLETED"])
+def test_observed_trials_require_consistent_completion_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared_status: str | None
+) -> None:
+    from itertools import product
 
-    from benchmarks.tooling.observation_results import _observation_failures
-
-    failures = _observation_failures(
-        counters=Counter({"case": 1}),
-        expected_tasks={"case"},
-        attempts=1,
-        expected_digests={},
-        trials=[
-            {
-                "task": "case",
-                "repetition": 0,
-                "task_digest": None,
-                "status": "COMPLETED",
-            }
-        ],
-        payload={
-            "n_total_trials": 1,
-            "stats": {
-                "n_errored_trials": 0,
-                "n_running_trials": 0,
-                "n_pending_trials": 0,
-                "n_cancelled_trials": 0,
-            },
+    monkeypatch.setattr(observation_results, "task_digest", lambda _: "a" * 64)
+    job = _write_observation_job(
+        tmp_path,
+        {
+            "n_attempts": 1,
+            "agents": [{"name": "codex"}],
+            "datasets": [
+                {
+                    "path": "benchmarks/datasets/mathematical-benchmarks-v1",
+                    "task_names": ["graph-counterexample"],
+                }
+            ],
         },
     )
+    result = _write_result(tmp_path)
+    payload = json.loads(result.read_text())
+    verifier = payload["trial_results"][0]["verifier_result"]
+    if declared_status is None:
+        verifier.pop("status")
+    missing = object()
 
-    assert any("completion counts" in failure for failure in failures)
+    def check(valid: bool) -> None:
+        result.write_text(json.dumps(payload))
+        evidence, failures = build_observation_evidence(
+            dataset="mathematical-benchmarks-v1",
+            condition="control",
+            job_path=job,
+            jobs_dir=tmp_path,
+            result_path=result,
+            runtime_snapshot={
+                "snapshot_id": _SNAPSHOT_ID,
+                "harbor_version": _HARBOR_VERSION,
+                "model": "model",
+                "condition": {
+                    "id": "control",
+                    "role": "PRIMARY_CONTROL",
+                    "jacobian_enabled": False,
+                },
+            },
+        )
+        assert (evidence["status"], evidence["trials"][0]["status"]) == (
+            ("VALID", "COMPLETED") if valid else ("INCOMPLETE", "ERROR")
+        )
+        assert bool(failures) != valid
+
+    for outer, nested in product((missing, 1, 2, True), repeat=2):
+        for container, value in ((payload, outer), (payload["stats"], nested)):
+            if value is missing:
+                container.pop("n_total_trials", None)
+            else:
+                container["n_total_trials"] = value
+        present = [value for value in (outer, nested) if value is not missing]
+        check(bool(present) and all(type(n) is int and n == 1 for n in present))
+
+    payload["n_total_trials"] = 1
+    payload["stats"].pop("n_total_trials")
+    for key, correct in list(payload["stats"].items()):
+        for invalid in (None, not correct, str(correct), correct + 1):
+            payload["stats"][key] = invalid
+            check(False)
+        payload["stats"][key] = correct

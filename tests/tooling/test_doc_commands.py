@@ -237,6 +237,8 @@ def test_flags_required_variables_in_make_prerequisites(tmp_path: Path) -> None:
         "entry: left # right\n",
         "entry: left\nleft: right\nright: left\n",
         "entry other: left | right\n",
+        'entry: ; @test -n "$(L)"\n',
+        "entry: left \\\n right\n",
         'include make/first.mk\nleft:\n\t@test -n "$(R)"\n',
     ],
 )

@@ -51,7 +51,8 @@ def _make_requirements(root: Path) -> dict[str, set[str]]:
     recipes: dict[str, list[str]] = {}
     targets: tuple[str, ...] = ()
     recipe: list[str] = []
-    for line in read_makefile(root).splitlines():
+    physical_lines = iter(read_makefile(root).splitlines())
+    for line in physical_lines:
         if line.startswith("\t"):
             if targets:
                 if not recipe:
@@ -59,6 +60,8 @@ def _make_requirements(root: Path) -> dict[str, set[str]]:
                         recipes[target] = recipe
                 recipe.append(line)
             continue
+        while line.endswith("\\"):
+            line = line[:-1] + " " + next(physical_lines, "").lstrip()
         declaration = line.partition("#")[0].strip()
         if not declaration:
             continue
@@ -75,13 +78,26 @@ def _make_requirements(root: Path) -> dict[str, set[str]]:
             continue
         targets = tuple(names_in_rule)
         recipe = []
+        prerequisites, separator, inline_recipe = rest.partition(";")
+        if separator:
+            recipe.append(inline_recipe)
         for name in targets:
-            recipes.setdefault(name, [])
-        for prerequisite in rest.partition(";")[0].split():
+            if separator:
+                recipes[name] = recipe
+            else:
+                recipes.setdefault(name, [])
+        for prerequisite in prerequisites.split():
             if MAKE_TARGET.fullmatch(prerequisite):
                 dependents[prerequisite].update(targets)
 
     required = {name: _leading_required_vars(lines) for name, lines in recipes.items()}
+    _propagate_guards(required, dependents)
+    return required
+
+
+def _propagate_guards(
+    required: dict[str, set[str]], dependents: dict[str, set[str]]
+) -> None:
     # Each guard travels to every dependent that can reach it, including cycles.
     pending = deque(name for name, guards in required.items() if guards)
     while pending:
@@ -90,7 +106,6 @@ def _make_requirements(root: Path) -> dict[str, set[str]]:
             if not required[name] <= required[target]:
                 required[target].update(required[name])
                 pending.append(target)
-    return required
 
 
 def _leading_required_vars(recipe_lines: list[str]) -> set[str]:

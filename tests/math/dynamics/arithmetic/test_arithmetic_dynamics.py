@@ -176,17 +176,48 @@ class TestOrbitPrefix:
         assert result.eventual_behavior_complete is False
         assert result.truncated is True
 
-    def test_result_model_rejects_completion_without_repeat_evidence(self) -> None:
+    @pytest.mark.parametrize(("offset", "start"), [(-4, -3), (0, 0), (6, 1)])
+    def test_reflection_decoding_keeps_the_first_repeat(
+        self, offset: int, start: int
+    ) -> None:
+        result = compute_orbit_prefix(
+            OrbitPrefixRequest(
+                polynomial=_p(_r(offset), _r(-1)), start=_r(start), max_steps=4
+            )
+        )
+        other = offset - start
+        expected = (start, start) if other == start else (start, other, start)
+        assert result.orbit == tuple(_r(value) for value in expected)
+        assert result.repeat is not None and result.repeat.period == len(expected) - 1
+        assert OrbitPrefixResult.model_validate_json(result.model_dump_json()) == result
+
+        forged_period = result.model_dump(mode="json")
+        forged_period["repeat"]["period"] += 1
+        with pytest.raises(ValidationError, match="period must equal"):
+            OrbitPrefixResult.model_validate_json(json.dumps(forged_period))
+
+        forged_bound = result.model_dump(mode="json")
+        forged_bound.update(
+            repeat=None,
+            termination="STEP_BOUND_REACHED",
+            requested_steps=result.computed_steps,
+            eventual_behavior_complete=False,
+            truncated=True,
+        )
+        with pytest.raises(ValidationError, match="distinct"):
+            OrbitPrefixResult.model_validate_json(json.dumps(forged_bound))
+
+    def test_verifier_checks_that_each_orbit_step_follows_the_map(self) -> None:
         claim = OrbitPrefixResult(
             source_polynomial=_p(_r(1), _r(1)),
             start=_r(0),
-            orbit=(_r(0), _r(1)),
+            orbit=(_r(0), _r(2)),
             requested_steps=1,
             computed_steps=1,
             termination="STEP_BOUND_REACHED",
             repeat=None,
-            eventual_behavior_complete=True,
-            truncated=False,
+            eventual_behavior_complete=False,
+            truncated=True,
         )
         assert not verify_orbit_prefix(claim)
 

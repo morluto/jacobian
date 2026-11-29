@@ -107,20 +107,21 @@ def compute_orbit_prefix(request: OrbitPrefixRequest) -> OrbitPrefixResult:
     except _ArithmeticInputError as exc:
         location = ("start",) if "orbit start" in str(exc) else ("polynomial",)
         _translate_value_error(exc, location)
+    evidence = result.repeat
     repeat = (
         None
-        if result.repeat is None
+        if evidence is None
         else OrbitRepeatEvidence(
-            first_seen_index=result.repeat.first_seen_index,
-            repeated_at_index=result.repeat.repeated_at_index,
-            preperiod=result.repeat.preperiod,
-            period=result.repeat.period,
+            first_seen_index=evidence.first_seen_index,
+            repeated_at_index=evidence.repeated_at_index,
+            preperiod=evidence.preperiod,
+            period=evidence.period,
         )
     )
     return OrbitPrefixResult._from_kernel(
         source_polynomial=request.polynomial,
         start=request.start,
-        requested_steps=request.max_steps,
+        requested_steps=result.requested_steps,
         orbit=tuple(CanonicalRational.from_fraction(value) for value in result.orbit),
         termination=result.termination,
         repeat=repeat,

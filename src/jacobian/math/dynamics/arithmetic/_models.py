@@ -6,6 +6,7 @@ from fractions import Fraction
 from typing import Any, Literal, Self
 
 from pydantic import Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from jacobian._exact import CanonicalRational, require_bounded_rational
 from jacobian._models import StrictModel
@@ -46,15 +47,6 @@ _VALIDATION_CODES = {
     "prime must be a prime number": "prime_not_prime",
     "coefficients must omit trailing zeros modulo the prime": "trailing_zero_coefficients",
     "degree must match the canonical coefficient tuple": "degree_mismatch",
-    "preperiod must equal first-seen index": "preperiod_mismatch",
-    "period must equal the repeat-index difference": "period_mismatch",
-    "orbit length must equal computed steps plus one": "orbit_length_mismatch",
-    "computed steps cannot exceed the request bound": "computed_steps_exceed_bound",
-    "repeat termination requires complete repeat evidence": "repeat_evidence_incomplete",
-    "repeat evidence must bind the final orbit value": "repeat_final_value_mismatch",
-    "repeat evidence must bind equal orbit values": "repeat_value_mismatch",
-    "bounded termination cannot imply eventual behavior": "bounded_termination_claims_eventual_behavior",
-    "step-bound termination must exhaust the requested prefix": "step_bound_incomplete",
     "cycle must be a distinct ordered cycle of the bound map": "cycle_map_mismatch",
     "period must match cycle length": "period_mismatch",
     "functional graph must cover every field element": "functional_graph_incomplete",
@@ -68,7 +60,6 @@ _VALIDATION_CODES = {
     "cycle must follow functional graph edges": "cycle_edge_mismatch",
     "zero tail lengths must identify exactly the cycle nodes": "cycle_tail_mismatch",
     "tail lengths must decrease by one along every tail edge": "tail_length_mismatch",
-    "orbit must begin at the bound start point": "orbit_start_mismatch",
     "orbit values must follow the bound polynomial map": "orbit_map_mismatch",
     "polynomial coefficients must omit trailing zeros": "trailing_zero_coefficients",
     "cycle must contain distinct points": "cycle_points_not_distinct",
@@ -324,6 +315,20 @@ class OrbitRepeatEvidence(StrictModel):
     preperiod: int = Field(ge=0)
     period: int = Field(ge=1)
 
+    @model_validator(mode="after")
+    def bind_indices(self) -> Self:
+        if self.preperiod != self.first_seen_index:
+            raise PydanticCustomError(
+                "arithmetic_dynamics.preperiod_mismatch",
+                "preperiod must equal first-seen index",
+            )
+        if self.period != self.repeated_at_index - self.first_seen_index:
+            raise PydanticCustomError(
+                "arithmetic_dynamics.period_mismatch",
+                "period must equal the repeat-index difference",
+            )
+        return self
+
 
 class OrbitPrefixResult(StrictModel):
     source_polynomial: RationalPolynomial
@@ -337,6 +342,75 @@ class OrbitPrefixResult(StrictModel):
     repeat: OrbitRepeatEvidence | None = None
     eventual_behavior_complete: bool
     truncated: bool
+
+    @model_validator(mode="after")
+    def bind_termination_evidence(self) -> Self:
+        if self.start != self.orbit[0]:
+            raise PydanticCustomError(
+                "arithmetic_dynamics.orbit_start_mismatch",
+                "orbit must begin at the bound start point",
+            )
+        if len(self.orbit) != self.computed_steps + 1:
+            raise PydanticCustomError(
+                "arithmetic_dynamics.orbit_length_mismatch",
+                "orbit length must equal computed steps plus one",
+            )
+        if self.computed_steps > self.requested_steps:
+            raise PydanticCustomError(
+                "arithmetic_dynamics.computed_steps_exceed_bound",
+                "computed steps cannot exceed the request bound",
+            )
+
+        prefix = self.orbit
+        if self.termination == "REPEAT_FOUND":
+            if (
+                self.repeat is None
+                or not self.eventual_behavior_complete
+                or self.truncated
+            ):
+                raise PydanticCustomError(
+                    "arithmetic_dynamics.repeat_evidence_incomplete",
+                    "repeat termination requires complete repeat evidence",
+                )
+            if self.repeat.repeated_at_index != self.computed_steps:
+                raise PydanticCustomError(
+                    "arithmetic_dynamics.repeat_final_value_mismatch",
+                    "repeat evidence must bind the final orbit value",
+                )
+            if self.orbit[self.repeat.first_seen_index] != self.orbit[-1]:
+                raise PydanticCustomError(
+                    "arithmetic_dynamics.repeat_value_mismatch",
+                    "repeat evidence must bind equal orbit values",
+                )
+            prefix = self.orbit[:-1]
+        else:
+            if (
+                self.repeat is not None
+                or self.eventual_behavior_complete
+                or not self.truncated
+            ):
+                raise PydanticCustomError(
+                    "arithmetic_dynamics.bounded_termination_claims_eventual_behavior",
+                    "bounded termination cannot imply eventual behavior",
+                )
+            exhausted = self.computed_steps == self.requested_steps
+            if self.termination == "STEP_BOUND_REACHED" and not exhausted:
+                raise PydanticCustomError(
+                    "arithmetic_dynamics.step_bound_incomplete",
+                    "step-bound termination must exhaust the requested prefix",
+                )
+            if self.termination == "OUTPUT_BOUND_REACHED" and exhausted:
+                raise PydanticCustomError(
+                    "arithmetic_dynamics.output_bound_after_final_step",
+                    "output-bound termination must leave an uncomputed step",
+                )
+
+        if len(set(prefix)) != len(prefix):
+            raise PydanticCustomError(
+                "arithmetic_dynamics.orbit_repeats_before_termination",
+                "orbit values before termination must be distinct",
+            )
+        return self
 
     @classmethod
     def _from_kernel(

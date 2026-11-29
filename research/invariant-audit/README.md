@@ -2,8 +2,9 @@
 
 The snapshot is `9dc2aaf6efe8803f1c501e2972f741dd94962c32`. The audit covers
 the 4,734 commits reachable from that revision, including merge ancestors, and
-all 8,472 tracked files in its tree. One subsystem has a completed review,
-the worker-to-MCP progress slot.
+all 8,472 tracked files in its tree. Its first completed review covered the
+worker-to-MCP progress slot. The [subsystem review record](subsystems.md)
+tracks subsequent controls, proofs and remaining coverage.
 
 ## Read the inventory
 

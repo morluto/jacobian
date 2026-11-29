@@ -3,7 +3,10 @@ from fractions import Fraction
 import pytest
 
 from jacobian._exact import CanonicalRational
-from jacobian.catalog.models import OperationResourceAdmissionError
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
+)
 from jacobian.math.number_theory.modular_forms import (
     ModularFormCoordinates,
     ModularFormSpace,
@@ -17,6 +20,9 @@ from jacobian.math.number_theory.modular_forms import (
 from jacobian.math.number_theory.modular_forms import basis as basis_module
 from jacobian.math.number_theory.modular_forms._models import (
     ModularFormBasisFrameRequest,
+)
+from jacobian.math.number_theory.modular_forms.pari_backend import (
+    pari_gamma0_rational_basis,
 )
 from jacobian.math.number_theory.modular_forms.values import (
     ModularFormChangeOfBasisFrame,
@@ -73,11 +79,12 @@ def test_framed_hecke_matrix_is_exact_conjugate_and_matches_coordinate_action() 
         ) == tuple(entries[row][column] for row in range(2))
 
 
-def test_pari_frame_admits_both_basis_jobs_before_launching_either(
+def test_pari_frame_reuses_the_hecke_basis_and_charges_it_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     space = ModularFormSpace(level=11, weight=4, kind="M")
-    canonical = modular_form_basis_q_expansions(space, sturm_bound(space).bound + 1)
+    bound = sturm_bound(space).bound
+    canonical = modular_form_basis_q_expansions(space, 3 * bound + 1)
     labels = tuple(element.label for element in canonical.elements)
     frame = modular_form_basis_frame(
         ModularFormBasisFrameRequest(
@@ -92,18 +99,58 @@ def test_pari_frame_admits_both_basis_jobs_before_launching_either(
         )
     )
 
-    def backend_must_not_run(*args: object, **kwargs: object) -> None:
-        pytest.fail("aggregate admission must precede either PARI basis worker")
+    source_orders: list[int] = []
 
-    monkeypatch.setattr(
-        basis_module, "pari_gamma0_rational_basis", backend_must_not_run
-    )
+    def record(
+        source: ModularFormSpace,
+        precision: int,
+        sturm_precision: int,
+        dimension: int,
+        *,
+        admitted_work: int,
+        admitted_rref_digits: int,
+    ) -> tuple[tuple[Fraction, ...], ...]:
+        source_orders.append(precision)
+        return pari_gamma0_rational_basis(
+            source,
+            precision,
+            sturm_precision,
+            dimension,
+            admitted_work=admitted_work,
+            admitted_rref_digits=admitted_rref_digits,
+        )
+
+    monkeypatch.setattr(basis_module, "pari_gamma0_rational_basis", record)
+    result = modular_form_hecke_matrix_in_frame(frame, 3)
+    # In the identity frame each column combines the source q-expansions
+    # into T_3(f), whose coefficients through the Sturm bound determine f.
+    expansions = [
+        [value.as_fraction() for value in element.expansion.q_expansion.coefficients]
+        for element in canonical.elements
+    ]
+    for column, vector in enumerate(expansions):
+        for n in range(bound + 1):
+            expected = vector[3 * n] + (
+                3 ** (space.weight - 1) * vector[n // 3] if n % 3 == 0 else 0
+            )
+            actual = sum(
+                result.entries[row][column].as_fraction() * source[n]
+                for row, source in enumerate(expansions)
+            )
+            assert actual == expected
+    assert result.row_labels == result.column_labels == frame.labels
+    assert source_orders == [3 * bound + 1]
+
+    source_orders.clear()
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
-        modular_form_hecke_matrix_in_frame(frame, 3)
-    assert (
-        exc_info.value.errors()[0]["type"]
-        == "modular_form.framed_hecke_aggregate_work_bound"
-    )
+        modular_form_hecke_matrix_in_frame(frame, 5)
+    assert exc_info.value.errors()[0]["type"] == "modular_form.hecke_matrix_work_bound"
+    assert source_orders == []
+
+    wrong_labels = frame.model_copy(update={"source_labels": labels[::-1]})
+    with pytest.raises(OperationDomainValidationError) as mismatch:
+        modular_form_hecke_matrix_in_frame(wrong_labels, 3)
+    assert mismatch.value.errors()[0]["type"] == "modular_form.frame_source_basis"
 
 
 def test_zero_dimensional_cusp_space_has_empty_framed_hecke_matrix() -> None:

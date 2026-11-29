@@ -75,14 +75,27 @@ def test_noncoprime_framed_hecke_rejects_before_pari(
     assert exc_info.value.errors()[0]["type"] == "modular_form.hecke_matrix_not_coprime"
 
 
-def test_zero_dimensional_pari_basis_does_not_launch_backend(
+@pytest.mark.parametrize(
+    ("level", "basis_id"),
+    [
+        (1, "level-one-e4-e6-monomials-v1"),
+        (5, "gamma0-rational-gamma0-sturm-rref-v1"),
+    ],
+)
+def test_empty_basis_uses_neither_a_worker_nor_formula_coefficients(
+    level: int,
+    basis_id: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def cannot_launch(*_args: object, **_kwargs: object) -> None:
         pytest.fail("an empty basis is already determined by the dimension formula")
 
     monkeypatch.setattr(basis, "pari_gamma0_rational_basis", cannot_launch)
-    space = ModularFormSpace(level=5, weight=2, kind="S")
+    monkeypatch.setattr(
+        "jacobian.math.number_theory.modular_forms._basis_formulas.expected_coefficients",
+        cannot_launch,
+    )
+    space = ModularFormSpace(level=level, weight=2, kind="S")
     result = basis.modular_form_basis_q_expansions(space, 3)
     assert result.elements == ()
-    assert result.basis_id == "gamma0-rational-gamma0-sturm-rref-v1"
+    assert result.basis_id == basis_id

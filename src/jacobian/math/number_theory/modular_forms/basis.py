@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from math import comb, factorial, gcd, isqrt, lcm
+from math import factorial, gcd, isqrt, lcm
 from typing import Literal
 
 from pydantic import ValidationError
@@ -22,10 +22,19 @@ from jacobian.math.matrices.cyclic_linear._models import (
     RationalCyclotomicField,
 )
 from jacobian.math.number_theory.characters.values import DirichletCharacter
+from jacobian.math.number_theory.modular_forms._basis_formulas import (
+    BASIS_ID,
+    GAMMA0_FOUR_BASIS_ID,
+    GAMMA0_FOUR_CHI4_WEIGHT_ONE_BASIS_ID,
+    GAMMA0_FOUR_CHI4_WEIGHT_THREE_BASIS_ID,
+    GAMMA0_THREE_BASIS_ID,
+    GAMMA0_TWO_BASIS_ID,
+    FormulaBasis,
+    FormulaBasisId,
+)
 from jacobian.math.number_theory.modular_forms._models import (
     ModularFormBasisFrameRequest,
 )
-from jacobian.math.number_theory.modular_forms.kernel import expected_coefficients
 from jacobian.math.number_theory.modular_forms.operations import space_dimension
 from jacobian.math.number_theory.modular_forms.pari_backend import (
     MAX_PARI_BASIS_ALLOCATION_BYTES,
@@ -69,21 +78,6 @@ from jacobian.math.number_theory.modular_forms.values import (
 )
 from jacobian.math.polynomials.series._models import TruncatedSeries
 
-BASIS_ID: _BasisId = "level-one-e4-e6-monomials-v1"
-GAMMA0_TWO_BASIS_ID: _BasisId = "gamma0-two-weight-2-4-monomials-v1"
-GAMMA0_THREE_BASIS_ID: _BasisId = "gamma0-three-weight-2-4-6-hypersurface-v1"
-GAMMA0_FOUR_BASIS_ID: _BasisId = "gamma0-four-weight-2-generators-v1"
-GAMMA0_FOUR_CHI4_WEIGHT_ONE_BASIS_ID: _BasisId = "gamma0-four-chi4-weight-one-v1"
-GAMMA0_FOUR_CHI4_WEIGHT_THREE_BASIS_ID: _BasisId = "gamma0-four-chi4-weight-three-v1"
-_BasisId = Literal[
-    "level-one-e4-e6-monomials-v1",
-    "gamma0-two-weight-2-4-monomials-v1",
-    "gamma0-three-weight-2-4-6-hypersurface-v1",
-    "gamma0-four-weight-2-generators-v1",
-    "gamma0-four-chi4-weight-one-v1",
-    "gamma0-four-chi4-weight-three-v1",
-    "gamma0-rational-gamma0-sturm-rref-v1",
-]
 MAX_LEVEL_ONE_BASIS_WORK = 4_000_000
 MAX_LEVEL_ONE_BASIS_ALLOCATION_BYTES = 8 * 1024 * 1024
 MAX_COORDINATE_RESULT_DIGITS = 4_096
@@ -215,18 +209,39 @@ def _solve_gamma0_four_coordinates(
 
 
 @dataclass(frozen=True)
+class _PendingPariBasis:
+    rref_digit_bound: int
+
+
+@dataclass(frozen=True)
+class _MaterializedPariBasis:
+    rref_digit_bound: int
+    vectors: tuple[tuple[Fraction, ...], ...]
+    labels: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class _BasisPlan:
     space: ModularFormSpace
-    basis_id: _BasisId
     precision: int
-    terms: tuple[tuple[int, int], ...]
-    is_cuspidal: bool
     dimension: int
     coefficient_digits: int
     work: int
-    basis_vectors: tuple[tuple[Fraction, ...], ...] | None = None
-    basis_labels: tuple[str, ...] | None = None
-    rref_digit_bound: int = 0
+    source: FormulaBasis | _PendingPariBasis | _MaterializedPariBasis
+
+    @property
+    def basis_id(
+        self,
+    ) -> FormulaBasisId | Literal["gamma0-rational-gamma0-sturm-rref-v1"]:
+        if isinstance(self.source, FormulaBasis):
+            return self.source.basis_id
+        return PARI_STURM_RREF_BASIS_ID
+
+    @property
+    def rref_digit_bound(self) -> int:
+        return (
+            0 if isinstance(self.source, FormulaBasis) else self.source.rref_digit_bound
+        )
 
 
 def _is_gamma0_four_chi4(space: ModularFormSpace) -> bool:
@@ -244,7 +259,7 @@ def _is_gamma0_four_chi4(space: ModularFormSpace) -> bool:
 
 def _gamma0_four_chi4_basis(
     space: ModularFormSpace,
-) -> tuple[_BasisId, tuple[tuple[int, int], ...]] | None:
+) -> tuple[FormulaBasisId, tuple[tuple[int, int], ...]] | None:
     if not _is_gamma0_four_chi4(space):
         return None
     if space.weight == 1:
@@ -350,7 +365,7 @@ def _digit_bound(weight: int, precision: int) -> int:
 
 def _basis_terms_for_space(
     space: ModularFormSpace, is_cuspidal: bool
-) -> tuple[_BasisId, tuple[tuple[int, int], ...]]:
+) -> tuple[FormulaBasisId, tuple[tuple[int, int], ...]]:
     """Select one exact basis convention and its ordered monomial indices."""
 
     character_basis = _gamma0_four_chi4_basis(space)
@@ -494,10 +509,8 @@ def _admit_basis(
         )
     return _BasisPlan(
         space=space,
-        basis_id=basis_id,
+        source=FormulaBasis(basis_id, terms, is_cuspidal),
         precision=precision,
-        terms=terms,
-        is_cuspidal=is_cuspidal,
         dimension=dimension,
         coefficient_digits=coefficient_digits,
         work=work,
@@ -591,25 +604,28 @@ def _admit_pari_basis(
         )
     plan = _BasisPlan(
         space=space,
-        basis_id=PARI_STURM_RREF_BASIS_ID,
+        source=_PendingPariBasis(rref_digits),
         precision=precision,
-        terms=(),
-        is_cuspidal=space.kind == "S",
         dimension=dimension,
         coefficient_digits=(
             1 if dimension == sturm_precision == precision else rref_digits
         ),
         work=work,
-        rref_digit_bound=rref_digits,
     )
     return _materialize_pari_basis(plan) if materialize else plan
 
 
 def _materialize_pari_basis(plan: _BasisPlan) -> _BasisPlan:
+    if isinstance(plan.source, _MaterializedPariBasis):
+        return plan
+    if not isinstance(plan.source, _PendingPariBasis):
+        raise RuntimeError("PARI materialization requires a PARI basis plan")
     if plan.dimension == 0:
         # The exact dimension formula already determines the unique empty
         # basis; no backend computation is needed to establish its labels.
-        return replace(plan, basis_vectors=(), basis_labels=())
+        return replace(
+            plan, source=_MaterializedPariBasis(plan.rref_digit_bound, (), ())
+        )
     sturm_precision = sturm_bound(plan.space).bound + 1
     vectors = pari_gamma0_rational_basis(
         plan.space,
@@ -625,18 +641,8 @@ def _materialize_pari_basis(plan: _BasisPlan) -> _BasisPlan:
     )
     if len(set(labels)) != len(labels):
         raise RuntimeError("canonical q-Sturm frame has duplicate pivot labels")
-    return _BasisPlan(
-        space=plan.space,
-        basis_id=plan.basis_id,
-        precision=plan.precision,
-        terms=plan.terms,
-        is_cuspidal=plan.is_cuspidal,
-        dimension=plan.dimension,
-        coefficient_digits=plan.coefficient_digits,
-        work=plan.work,
-        basis_vectors=vectors,
-        basis_labels=labels,
-        rref_digit_bound=plan.rref_digit_bound,
+    return replace(
+        plan, source=_MaterializedPariBasis(plan.rref_digit_bound, vectors, labels)
     )
 
 
@@ -684,27 +690,6 @@ def _gamma0_three_digit_bound(weight: int, precision: int) -> int:
     )
 
 
-def _gamma0_three_eta_product(precision: int) -> tuple[int, ...]:
-    """Return q*prod(1-q^n)^6(1-q^(3n))^6 through q^(P-1)."""
-
-    if precision == 1:
-        return (0,)
-    product = [1] + [0] * (precision - 2)
-    for step in (1, 3):
-        n = 1
-        while step * n <= precision - 2:
-            shift = step * n
-            next_product = product.copy()
-            for degree, value in enumerate(product):
-                for exponent in range(1, min(6, (precision - 2 - degree) // shift) + 1):
-                    next_product[degree + exponent * shift] += (
-                        value * (-1 if exponent % 2 else 1) * comb(6, exponent)
-                    )
-            product = next_product
-            n += 1
-    return (0, *product[: precision - 1])
-
-
 def _gamma0_four_chi_digit_bound(weight: int, precision: int) -> int:
     """Bound coefficients of the reviewed chi_-4 Eisenstein bases."""
 
@@ -717,170 +702,20 @@ def _gamma0_four_chi_digit_bound(weight: int, precision: int) -> int:
     return 3 * bit_bound + 3
 
 
-def _multiply_series(left: tuple[int, ...], right: tuple[int, ...]) -> tuple[int, ...]:
-    order = len(left)
-    result = []
-    for degree in range(order):
-        if degree % 32 == 0:
-            request_checkpoint(
-                "during exact modular-form basis q-series multiplication"
-            )
-        result.append(
-            sum(left[index] * right[degree - index] for index in range(degree + 1))
-        )
-    return tuple(result)
-
-
-def _powers(base: tuple[int, ...], maximum: int) -> tuple[tuple[int, ...], ...]:
-    one = (1, *([0] * (len(base) - 1)))
-    values = [one]
-    for _ in range(maximum):
-        values.append(_multiply_series(values[-1], base))
-    return tuple(values)
-
-
-def _gamma0_three_basis_coefficients(plan: _BasisPlan) -> tuple[tuple[int, ...], ...]:
-    """Build the exact reduced monomial basis from its three generators."""
-
-    order = plan.precision
-    sigma_one = _sigma_coefficients(1, order)
-    sigma_three = _sigma_coefficients(3, order)
-    a2 = (
-        1,
-        *(
-            12 * sigma_one[n] - (36 * sigma_one[n // 3] if n % 3 == 0 else 0)
-            for n in range(1, order)
-        ),
-    )
-    e4star = (
-        1,
-        *(
-            (270 * sigma_three[n // 3] if n % 3 == 0 else 0) - 30 * sigma_three[n]
-            for n in range(1, order)
-        ),
-    )
-    s6 = _gamma0_three_eta_product(order)
-    maximum_a = max(
-        ((plan.space.weight - 4 * b - 6 * c) // 2 for b, c in plan.terms),
-        default=0,
-    )
-    first = _powers(a2, maximum_a)
-    second = _powers(e4star, 1)
-    third = _powers(s6, max((c for _, c in plan.terms), default=0))
-    vectors = []
-    for b, c in plan.terms:
-        exponent_a = (plan.space.weight - 4 * b - 6 * c) // 2
-        vectors.append(
-            _multiply_series(_multiply_series(first[exponent_a], second[b]), third[c])
-        )
-    return tuple(vectors)
-
-
 def _basis_coefficients(plan: _BasisPlan) -> tuple[tuple[Fraction, ...], ...]:
-    return plan.basis_vectors or _formula_basis_coefficients(plan)
+    if isinstance(plan.source, FormulaBasis):
+        return plan.source.coefficients(plan.space, plan.precision)
+    if isinstance(plan.source, _MaterializedPariBasis):
+        return plan.source.vectors
+    raise RuntimeError("PARI basis coefficients requested before materialization")
 
 
-def _formula_basis_coefficients(plan: _BasisPlan) -> tuple[tuple[Fraction, ...], ...]:
-    order = plan.precision
-    terms = plan.terms
-    if plan.basis_id == GAMMA0_THREE_BASIS_ID:
-        return tuple(
-            tuple(Fraction(value) for value in vector)
-            for vector in _gamma0_three_basis_coefficients(plan)
-        )
-    if plan.basis_id == GAMMA0_FOUR_CHI4_WEIGHT_ONE_BASIS_ID:
-        divisor_sums = [0] * order
-        for divisor in range(1, order, 2):
-            chi = 1 if divisor % 4 == 1 else -1
-            for multiple in range(divisor, order, divisor):
-                divisor_sums[multiple] += chi
-        coefficients = [Fraction(1, 4), *(Fraction(c) for c in divisor_sums[1:])]
-        return (tuple(coefficients),)
-    if plan.basis_id == GAMMA0_FOUR_CHI4_WEIGHT_THREE_BASIS_ID:
-        chi_first: list[int] = [0] * order
-        chi_second: list[int] = [0] * order
-        for divisor in range(1, order):
-            divisor_square = divisor * divisor
-            for multiple in range(divisor, order, divisor):
-                quotient = multiple // divisor
-                if quotient % 2:
-                    chi_quotient = 1 if quotient % 4 == 1 else -1
-                    chi_second[multiple] += chi_quotient * divisor_square
-            if divisor % 2:
-                chi_divisor = 1 if divisor % 4 == 1 else -1
-                for multiple in range(divisor, order, divisor):
-                    chi_first[multiple] -= 4 * chi_divisor * divisor_square
-        chi_first[0] = 1
-        return (
-            tuple(Fraction(value) for value in chi_first),
-            tuple(Fraction(value) for value in chi_second),
-        )
-    monomial_first: tuple[tuple[int, ...], ...]
-    monomial_second: tuple[tuple[int, ...], ...]
-    if plan.space.level == 1:
-        e4 = tuple(int(value) for value in expected_coefficients("E4", order))
-        e6 = tuple(int(value) for value in expected_coefficients("E6", order))
-        monomial_first = _powers(e4, max((a for a, _ in terms), default=0))
-        monomial_second = _powers(e6, max((b for _, b in terms), default=0))
-    elif plan.space.level == 2:
-        sigma_one = _sigma_coefficients(1, order)
-        a2 = (
-            1,
-            *(
-                24 * sigma_one[n] - (48 * sigma_one[n // 2] if n % 2 == 0 else 0)
-                for n in range(1, order)
-            ),
-        )
-        # The level-one normalized E4 is also a modular form on Gamma0(2).
-        # Zagier's free-ring description gives generators A2 (weight 2) and
-        # E4 (weight 4), so these coefficients are the exact level-two basis.
-        e4 = tuple(int(value) for value in expected_coefficients("E4", order))
-        monomial_first = _powers(a2, max((a for a, _ in terms), default=0))
-        monomial_second = _powers(e4, max((b for _, b in terms), default=0))
-    else:
-        sigma_one = _sigma_coefficients(1, order)
-        a2 = (
-            1,
-            *(
-                24 * sigma_one[n] - (48 * sigma_one[n // 2] if n % 2 == 0 else 0)
-                for n in range(1, order)
-            ),
-        )
-        b4 = tuple(
-            1 if n == 0 else a2[n // 2] if n % 2 == 0 else 0 for n in range(order)
-        )
-        d4 = tuple((a2[n] - b4[n]) // 24 for n in range(order))
-        monomial_first = _powers(b4, max((a for a, _ in terms), default=0))
-        monomial_second = _powers(d4, max((d for _, d in terms), default=0))
-    delta = (
-        tuple(int(value) for value in expected_coefficients("DELTA", order))
-        if plan.is_cuspidal
-        else ()
-    )
-    output: list[tuple[Fraction, ...]] = []
-    for a, b in terms:
-        int_vector = (
-            _multiply_series(monomial_first[a], monomial_second[b])
-            if a and b
-            else monomial_first[a]
-            if a
-            else monomial_second[b]
-        )
-        if plan.is_cuspidal:
-            int_vector = _multiply_series(delta, int_vector)
-        output.append(tuple(Fraction(value) for value in int_vector))
-    return tuple(output)
-
-
-def _sigma_coefficients(power: int, precision: int) -> tuple[int, ...]:
-    """Compute divisor sums below the admitted precision in O(P log P) work."""
-
-    values = [0] * precision
-    for divisor in range(1, precision):
-        divisor_power = divisor**power
-        for multiple in range(divisor, precision, divisor):
-            values[multiple] += divisor_power
-    return tuple(values)
+def _basis_labels(plan: _BasisPlan) -> tuple[str, ...]:
+    if isinstance(plan.source, FormulaBasis):
+        return plan.source.labels(plan.space.weight)
+    if isinstance(plan.source, _MaterializedPariBasis):
+        return plan.source.labels
+    raise RuntimeError("PARI basis labels requested before materialization")
 
 
 def modular_form_basis_q_expansions(
@@ -919,40 +754,19 @@ def modular_form_basis_q_expansions(
     )
 
 
-def _basis_labels(plan: _BasisPlan) -> tuple[str, ...]:
-    if plan.basis_labels is not None:
-        return plan.basis_labels
-    labels: list[str] = []
-    for a, b in plan.terms:
-        if plan.basis_id == GAMMA0_FOUR_CHI4_WEIGHT_ONE_BASIS_ID:
-            label = "G1_chi_minus4"
-        elif plan.basis_id == GAMMA0_FOUR_CHI4_WEIGHT_THREE_BASIS_ID:
-            label = ("A3_chi_minus4", "B3_chi_minus4")[len(labels)]
-        elif plan.basis_id == BASIS_ID:
-            label = ("Delta*" if plan.is_cuspidal else "") + _monomial_label(a, b)
-        elif plan.basis_id == GAMMA0_TWO_BASIS_ID:
-            label = _gamma0_two_monomial_label(a, b)
-        elif plan.basis_id == GAMMA0_THREE_BASIS_ID:
-            exponent_a = (plan.space.weight - 4 * a - 6 * b) // 2
-            label = _gamma0_three_monomial_label(exponent_a, a, b)
-        else:
-            label = _gamma0_four_monomial_label(a, b)
-        labels.append(label)
-    return tuple(labels)
-
-
-def _frame_admission(
-    frame: object,
-) -> tuple[_BasisPlan, tuple[tuple[Fraction, ...], ...]]:
-    """Validate an exact frame and admit matrix arithmetic before elimination."""
+def _require_basis_frame(frame: object) -> ModularFormChangeOfBasisFrame:
     if not isinstance(frame, ModularFormChangeOfBasisFrame):
         raise OperationDomainValidationError(
             location=("frame",),
             code="modular_form.frame_type",
             message="frame must be a typed modular-form change-of-basis value",
         )
-    frame_precision = sturm_bound(frame.space).bound + 1
-    plan = _admit_basis(frame.space, frame_precision, materialize_pari=False)
+    return frame
+
+
+def _frame_matrix(
+    frame: ModularFormChangeOfBasisFrame, plan: _BasisPlan
+) -> tuple[tuple[Fraction, ...], ...]:
     if (
         type(frame.source_labels) is not tuple
         or type(frame.labels) is not tuple
@@ -990,7 +804,6 @@ def _frame_admission(
             message="frame matrix and its unique labels must match the source dimension",
         )
     matrix: list[tuple[Fraction, ...]] = []
-    max_digits = 1
     for row in frame.entries:
         values = []
         for value in row:
@@ -1023,7 +836,6 @@ def _frame_admission(
                     code="modular_form.frame_entry_digit_bound",
                     message=f"frame entries are limited to {MAX_CHANGE_OF_BASIS_DIGITS} decimal digits",
                 )
-            digits = max(len(str(abs(numerator))), len(str(denominator)))
             rational = Fraction(numerator, denominator)
             if (rational.numerator, rational.denominator) != (numerator, denominator):
                 raise OperationDomainValidationError(
@@ -1031,24 +843,37 @@ def _frame_admission(
                     code="modular_form.frame_rational_value",
                     message="frame rationals must use canonical reduced form",
                 )
-            max_digits = max(max_digits, digits)
             values.append(rational)
         matrix.append(tuple(values))
-    if plan.basis_id == PARI_STURM_RREF_BASIS_ID:
-        # Complete every request admission that does not depend on backend
-        # output before launching the PARI worker for the canonical basis.
-        frame_matrix = tuple(matrix)
-        zero = tuple(Fraction(0) for _ in range(n))
-        _admit_change_of_basis_arithmetic(n, frame_matrix, zero)
-        _solve_frame_matrix(frame_matrix, zero)
+    return tuple(matrix)
+
+
+def _require_frame_source_labels(
+    frame: ModularFormChangeOfBasisFrame, plan: _BasisPlan
+) -> None:
+    if frame.source_labels != _basis_labels(plan):
+        raise OperationDomainValidationError(
+            location=("frame", "source_labels"),
+            code="modular_form.frame_source_basis",
+            message="frame source labels and basis identifier must match the exact canonical basis",
+        )
+
+
+def _frame_admission(
+    frame: object,
+) -> tuple[_BasisPlan, tuple[tuple[Fraction, ...], ...]]:
+    frame = _require_basis_frame(frame)
+    plan = _admit_basis(
+        frame.space, sturm_bound(frame.space).bound + 1, materialize_pari=False
+    )
+    matrix = _frame_matrix(frame, plan)
+    if isinstance(plan.source, _PendingPariBasis):
+        zero = (Fraction(0),) * plan.dimension
+        _admit_change_of_basis_arithmetic(plan.dimension, matrix, zero)
+        _solve_frame_matrix(matrix, zero)
         plan = _materialize_pari_basis(plan)
-        if frame.source_labels != _basis_labels(plan):
-            raise OperationDomainValidationError(
-                location=("frame", "source_labels"),
-                code="modular_form.frame_source_basis",
-                message="frame source labels and basis identifier must match the exact canonical basis",
-            )
-    return plan, tuple(matrix)
+        _require_frame_source_labels(frame, plan)
+    return plan, matrix
 
 
 def _admit_change_of_basis_arithmetic(
@@ -1228,44 +1053,6 @@ def modular_form_coordinates_from_frame(
             CanonicalRational(num=v.numerator, den=v.denominator) for v in canonical
         ),
     )
-
-
-def _gamma0_two_monomial_label(exponent_a2: int, exponent_e4: int) -> str:
-    factors = []
-    for symbol, exponent in (("A2", exponent_a2), ("E4", exponent_e4)):
-        if exponent:
-            factors.append(symbol if exponent == 1 else f"{symbol}^{exponent}")
-    return "*".join(factors) if factors else "1"
-
-
-def _gamma0_four_monomial_label(exponent_b4: int, exponent_d4: int) -> str:
-    factors = []
-    for symbol, exponent in (("B4", exponent_b4), ("D4", exponent_d4)):
-        if exponent:
-            factors.append(symbol if exponent == 1 else f"{symbol}^{exponent}")
-    return "*".join(factors) if factors else "1"
-
-
-def _gamma0_three_monomial_label(
-    exponent_a2: int, exponent_e4: int, exponent_s6: int
-) -> str:
-    factors = []
-    for symbol, exponent in (
-        ("A2", exponent_a2),
-        ("B4star", exponent_e4),
-        ("S6", exponent_s6),
-    ):
-        if exponent:
-            factors.append(symbol if exponent == 1 else f"{symbol}^{exponent}")
-    return "*".join(factors) if factors else "1"
-
-
-def _monomial_label(exponent_e4: int, exponent_e6: int) -> str:
-    factors = []
-    for symbol, exponent in (("E4", exponent_e4), ("E6", exponent_e6)):
-        if exponent:
-            factors.append(symbol if exponent == 1 else f"{symbol}^{exponent}")
-    return "*".join(factors) if factors else "1"
 
 
 def _admit_coordinates(
@@ -2621,6 +2408,13 @@ def modular_form_hecke_matrix(
     Sturm bound.
     """
 
+    plan, precision, _ = _admit_hecke_matrix(space, index)
+    return _compute_hecke_matrix(_materialize_hecke_basis(plan), index, precision)
+
+
+def _admit_hecke_matrix(
+    space: ModularFormSpace, index: int
+) -> tuple[_BasisPlan, int, int]:
     _admit_hecke_matrix_parent(space, index)
     chi_minus4 = _is_gamma0_four_chi4(space)
     bound = sturm_bound(space).bound
@@ -2688,9 +2482,23 @@ def modular_form_hecke_matrix(
             message="Hecke matrix exact entries exceed the bounded output envelope",
         )
 
+    return plan, precision, work
+
+
+def _materialize_hecke_basis(plan: _BasisPlan) -> _BasisPlan:
     request_checkpoint("before Hecke matrix basis materialization")
-    if plan.basis_id == PARI_STURM_RREF_BASIS_ID:
-        plan = _materialize_pari_basis(plan)
+    return (
+        _materialize_pari_basis(plan)
+        if isinstance(plan.source, _PendingPariBasis)
+        else plan
+    )
+
+
+def _compute_hecke_matrix(
+    plan: _BasisPlan, index: int, precision: int
+) -> ModularFormHeckeMatrix:
+    space = plan.space
+    chi_minus4 = _is_gamma0_four_chi4(space)
     basis_vectors = _basis_coefficients(plan)
     columns = []
     for vector in basis_vectors:
@@ -2767,51 +2575,30 @@ def modular_form_hecke_matrix_in_frame(
     frame: ModularFormChangeOfBasisFrame, index: int
 ) -> ModularFormFramedHeckeMatrix:
     """Conjugate an admitted canonical Hecke matrix into one exact frame."""
-    if type(index) is not int or not 1 <= index <= MAX_Q_TRANSFORM_SOURCE_ORDER:
-        raise OperationResourceAdmissionError(
-            location=("index",),
-            code="modular_form.hecke_matrix_index_bound",
-            message="Hecke matrix index is outside the exact admitted envelope",
-        )
-    if isinstance(frame, ModularFormChangeOfBasisFrame):
-        _admit_hecke_matrix_parent(frame.space, index)
-    if (
-        isinstance(frame, ModularFormChangeOfBasisFrame)
-        and frame.source_basis_id == PARI_STURM_RREF_BASIS_ID
-    ):
-        # A PARI frame checks its canonical labels with a Sturm basis, then
-        # the canonical Hecke matrix needs a second, longer basis. Reserve both
-        # backend jobs before the first worker is launched.
-        bound = sturm_bound(frame.space).bound
-        frame_plan = _admit_basis(frame.space, bound + 1, materialize_pari=False)
-        source_order = index * bound + 1
-        matrix_plan = _admit_basis(frame.space, source_order, materialize_pari=False)
-        matrix_work = (
-            matrix_plan.dimension * (bound + 1) * index
-            + 2 * (bound + 1) * matrix_plan.dimension**2
-            + matrix_plan.work
-        )
-        if frame_plan.work + matrix_work > MAX_COORDINATE_HECKE_WORK:
-            raise OperationResourceAdmissionError(
-                location=("frame",),
-                code="modular_form.framed_hecke_aggregate_work_bound",
-                message="frame validation and canonical Hecke matrix exceed the shared work envelope",
-            )
-    plan, change = _frame_admission(frame)
+    frame = _require_basis_frame(frame)
+    plan, precision, hecke_work = _admit_hecke_matrix(frame.space, index)
     dimension = plan.dimension
+    transform_work = 3 * dimension**3
+    if (
+        isinstance(plan.source, _PendingPariBasis)
+        and hecke_work + transform_work > MAX_COORDINATE_HECKE_WORK
+    ):
+        raise OperationResourceAdmissionError(
+            location=("frame",),
+            code="modular_form.framed_hecke_aggregate_work_bound",
+            message="canonical Hecke computation and change of basis exceed the shared work envelope",
+        )
+    change = _frame_matrix(frame, plan)
     zero = (Fraction(0),) * dimension
     _admit_change_of_basis_arithmetic(dimension, change, zero)
     inverse = _invert_frame_matrix(change)
-    # The framed path must admit the canonical matrix before frame basis
-    # materialization. Its own operation performs aggregate Hecke admission.
-    canonical = modular_form_hecke_matrix(frame.space, index)
-    if (
-        canonical.space != frame.space
-        or canonical.basis_id != frame.source_basis_id
-        or canonical.row_labels != frame.source_labels
-        or canonical.column_labels != frame.source_labels
-    ):
-        raise RuntimeError("canonical Hecke matrix does not match its admitted basis")
+
+    # The longer Hecke basis uses the same Sturm-prefix pivots as the frame.
+    # It supplies both the source labels and every column of the operator.
+    plan = _materialize_hecke_basis(plan)
+    if isinstance(plan.source, _MaterializedPariBasis):
+        _require_frame_source_labels(frame, plan)
+    canonical = _compute_hecke_matrix(plan, index, precision)
     operator = tuple(
         tuple(entry.as_fraction() for entry in row) for row in canonical.entries
     )
@@ -2841,7 +2628,6 @@ def modular_form_hecke_matrix_in_frame(
     result_digits = (
         dimension * (max_change_digits + intermediate_digits + 2) + sum_digits
     )
-    transform_work = 3 * dimension**3
     frame_bytes = len(encode_strict_json(frame.model_dump(mode="json")))
     allocation_bytes = (
         frame_bytes

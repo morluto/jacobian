@@ -215,10 +215,10 @@ def _execute_child(app: Path, tests: Path, logs: Path) -> None:
 
 
 def run_verifier_in_child(
-    *,
     task: Path,
     app: Path,
     logs: Path,
+    *,
     timeout_seconds: float = 30.0,
     output_limit_bytes: int = 64 * 1024,
 ) -> VerifierOutput:

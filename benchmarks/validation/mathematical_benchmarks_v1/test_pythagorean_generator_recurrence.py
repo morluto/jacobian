@@ -1,124 +1,82 @@
-import importlib.util
-import sys
+import json
+from math import gcd
 from pathlib import Path
+from typing import Any
 
-from benchmarks.validation.mathematical_benchmarks_v1 import (
-    _fixtures,
-    _verifier,
-)
-
-ROOT = Path(__file__).resolve().parents[3]
-TASK = (
-    ROOT
-    / "benchmarks/datasets/mathematical-benchmarks-v1/pythagorean-generator-recurrence"
-)
-TASK_NAME = "pythagorean-generator-recurrence"
+import pytest
+from benchmarks.validation._verifier_child import run_verifier_in_child
+from benchmarks.validation.mathematical_benchmarks_v1 import _fixtures
 
 
-def load_verifier():
-    saved_path = sys.path[:]
-    saved_modules = dict(sys.modules)
-    try:
-        sys.path.insert(0, str(TASK / "tests"))
-        spec = importlib.util.spec_from_file_location(
-            "pythagorean_recurrence_verifier", TASK / "tests/verifier.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        assert spec and spec.loader
-        spec.loader.exec_module(module)
-        return module
-    finally:
-        sys.path[:] = saved_path
-        sys.modules.clear()
-        sys.modules.update(saved_modules)
+def _case(tmp_path: Path) -> tuple[Path, Path, Path]:
+    return _fixtures._prepare_case(
+        tmp_path, "pythagorean-generator-recurrence", "computed"
+    )
 
 
-def candidate(seed=(2, 1)):
-    verifier = load_verifier()
-    m, n = seed
+@pytest.mark.parametrize(("m", "n"), [(2, 1), (5, 2), (12, 5), (6, 3), (3, 1), (4, 1)])
+def test_euclidean_seed_and_its_eight_triples(tmp_path: Path, m: int, n: int) -> None:
+    task, app, logs = _case(tmp_path)
+    submission = json.loads((app / "submission.json").read_text())
     stages = []
+    acceptable = True
     for index in range(8):
-        stages.append(verifier.expected_stage(index, m, n))
-        m, n = 2 * m + n, m
-    return {
-        "transform_matrix": [[2, 1], [1, 0]],
-        "transform_determinant": -1,
-        "invariant_multiplier": -1,
-        "stages": stages,
-    }
-
-
-def _case(tmp_path: Path):
-    return _fixtures._prepare_case(tmp_path, TASK_NAME, "computed")
-
-
-def _rewrite(app: Path, submission: dict) -> None:
+        # Euclid's two legs and hypotenuse determine the signed leg gap q.
+        a, b = 2 * m * n, (m - n) * (m + n)
+        c = m**2 + n**2
+        parity = (m % 2) != (n % 2)
+        common = gcd(m, n)
+        stages.append(
+            {
+                "stage": index,
+                "m": m,
+                "n": n,
+                "a": a,
+                "b": b,
+                "c": c,
+                "q": b - a,
+                "gcd": common,
+                "parity_opposite": parity,
+            }
+        )
+        acceptable &= common == 1 and parity and abs(a - b) == 1
+        m, n = m + m + n, m
+    submission["result"]["stages"] = stages
     _fixtures._write_json(app / "submission.json", submission)
+    assert run_verifier_in_child(task, app, logs).reward == float(acceptable)
 
 
-def test_accepts_two_distinct_valid_seeds():
-    verifier = load_verifier()
-    assert verifier.valid_result(candidate((2, 1)))
-    assert verifier.valid_result(candidate((5, 2)))
-
-
-def test_corrupt_stage_and_transform_are_rejected():
-    verifier = load_verifier()
-    bad = candidate()
-    bad["stages"][4]["c"] += 1
-    assert not verifier.valid_result(bad)
-    bad = candidate()
-    bad["transform_matrix"] = [[1, 2], [0, 1]]
-    assert not verifier.valid_result(bad)
-
-
-def test_nonprimitive_or_same_parity_seed_is_rejected():
-    verifier = load_verifier()
-    assert not verifier.valid_result(candidate((6, 3)))
-    assert not verifier.valid_result(candidate((3, 1)))
-
-
-def test_booleans_rejected_in_integer_fields():
-    verifier = load_verifier()
-    bad = candidate()
-    bad["transform_determinant"] = True
-    assert not verifier.valid_result(bad)
-    bad = candidate()
-    bad["invariant_multiplier"] = True
-    assert not verifier.valid_result(bad)
-    bad = candidate()
-    bad["transform_matrix"] = [[2, True], [1, 0]]
-    assert not verifier.valid_result(bad)
-    bad = candidate()
-    bad["stages"][0]["gcd"] = True
-    assert not verifier.valid_result(bad)
-    bad = candidate()
-    bad["stages"][0]["q"] = True
-    assert not verifier.valid_result(bad)
-    bad = candidate()
-    bad["stages"][0]["stage"] = False
-    assert not verifier.valid_result(bad)
-
-
-def test_integer_rejected_in_boolean_field():
-    verifier = load_verifier()
-    bad = candidate()
-    bad["stages"][0]["parity_opposite"] = 1
-    assert not verifier.valid_result(bad)
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("stages", 4, "c"), 0),
+        (("transform_matrix",), [[1, 2], [0, 1]]),
+        (("transform_matrix", 0, 1), True),
+        (("invariant_multiplier",), True),
+        (("transform_determinant",), True),
+        (("stages", 0, "gcd"), True),
+        (("stages", 0, "q"), True),
+        (("stages", 0, "stage"), False),
+        (("stages", 0, "parity_opposite"), 1),
+    ],
+)
+def test_invalid_recurrence_claim_scores_zero(
+    tmp_path: Path, path: tuple[str | int, ...], value: object
+) -> None:
+    task, app, logs = _case(tmp_path)
+    submission = json.loads((app / "submission.json").read_text())
+    target: Any = submission["result"]
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    _fixtures._write_json(app / "submission.json", submission)
+    assert run_verifier_in_child(task, app, logs).reward == 0.0
 
 
 def test_reference_passes(tmp_path: Path) -> None:
     task, app, logs = _case(tmp_path)
-    result = _verifier._run_verifier(task, app, logs)
+    result = run_verifier_in_child(task, app, logs)
     assert result.reward == 1.0
-
-
-def test_symlinked_workspace_input_is_rejected(tmp_path: Path) -> None:
-    task, app, logs = _case(tmp_path)
-    original = app / "input-original.json"
-    (app / "input.json").rename(original)
-    (app / "input.json").symlink_to(original)
-    assert _verifier._run_verifier(task, app, logs).reward == 0.0
 
 
 def test_input_tamper_preserves_math_correctness(tmp_path: Path) -> None:
@@ -127,6 +85,6 @@ def test_input_tamper_preserves_math_correctness(tmp_path: Path) -> None:
     zero via input binding."""
     task, app, logs = _case(tmp_path)
     (app / "input.json").write_text("{}")
-    result = _verifier._run_verifier(task, app, logs)
+    result = run_verifier_in_child(task, app, logs)
     assert result.details["correctness"] == 1.0
     assert result.reward == 0.0

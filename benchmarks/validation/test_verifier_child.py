@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -74,8 +75,12 @@ def test_virtual_path_mapper_rejects_traversal_and_unsupported_roots(
         mapper("/etc/passwd")
 
 
-def test_symlinked_evidence_is_rejected_before_verifier_execution(
+@pytest.mark.parametrize(
+    "relative_path", ["evidence/answer.txt", "input.json", "submission.json"]
+)
+def test_symlinked_workspace_entry_is_rejected_before_verifier_execution(
     tmp_path: Path,
+    relative_path: str,
 ) -> None:
     task, app, logs = _workspace(tmp_path)
     marker = app / "verifier-ran"
@@ -85,7 +90,8 @@ def test_symlinked_evidence_is_rejected_before_verifier_execution(
     )
     outside = tmp_path / "outside.txt"
     outside.write_text("secret", encoding="utf-8")
-    (app / "evidence" / "answer.txt").symlink_to(outside)
+    (app / relative_path).unlink(missing_ok=True)
+    (app / relative_path).symlink_to(outside)
 
     with pytest.raises(ValueError, match="symlinked workspace entry"):
         run_verifier_in_child(task=task, app=app, logs=logs)
@@ -97,6 +103,13 @@ def _write_output_records(logs: Path, reward: str, details: str | None) -> None:
     (logs / "reward.json").write_text(reward, encoding="utf-8")
     if details is not None:
         (logs / "reward-details.json").write_text(details, encoding="utf-8")
+
+
+def test_nonregular_input_is_rejected_at_the_host_boundary(tmp_path: Path) -> None:
+    task, app, logs = _workspace(tmp_path)
+    os.mkfifo(app / "input.json")
+    with pytest.raises(ValueError, match="workspace entry must be regular"):
+        run_verifier_in_child(task, app, logs)
 
 
 def test_verifier_output_schema_normalizes_a_valid_reward_record(

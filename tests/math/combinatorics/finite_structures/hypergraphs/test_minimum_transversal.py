@@ -246,13 +246,14 @@ class TestMinimumTransversal:
         result = _transversal(HYPERGRAPH)
         assert result.cardinality == 2
 
-    def test_serialized_transversal_claim_is_structural_and_verifiable(self) -> None:
+    def test_serialized_transversal_claim_checks_witness_feasibility(self) -> None:
         result = _transversal(HYPERGRAPH)
         decoded = type(result).model_validate_json(result.model_dump_json())
         assert verify_minimum_transversal(decoded)
 
-        forged = result.model_dump(mode="json")
-        forged["transversal"] = ["a"]
-        forged["cardinality"] = 1
-        forged_decoded = type(result).model_validate_json(json.dumps(forged))
-        assert not verify_minimum_transversal(forged_decoded)
+        patch = {"transversal": ("a",), "cardinality": 1}
+        with pytest.raises(ValidationError, match="intersect every"):
+            type(result).model_validate_json(
+                json.dumps({**result.model_dump(mode="json"), **patch})
+            )
+        assert not verify_minimum_transversal(result.model_copy(update=patch))

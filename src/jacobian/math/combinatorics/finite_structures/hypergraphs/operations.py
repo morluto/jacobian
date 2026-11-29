@@ -3,7 +3,6 @@
 import unicodedata
 from fractions import Fraction
 from itertools import combinations
-from math import lcm
 
 from jacobian._exact import CanonicalRational
 from jacobian._execution import lease_operation_phases, require_execution_deadline
@@ -48,6 +47,10 @@ from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
     _InducedTypeProfileAdmissionPlan,
     _minimum_transversal_search_plan,
     _TransversalSearchPlan,
+)
+from jacobian.math.combinatorics.finite_structures.hypergraphs._packing_weights import (
+    _packing_sum_denominator,
+    _PackingWeightGrowthError,
 )
 from jacobian.math.graphs.values import (
     MAX_ENCODED_SIMPLE_GRAPH_EDGES,
@@ -787,23 +790,8 @@ def verify_minimum_transversal(claim: MinimumTransversalResult) -> bool:
     """Verify transversal feasibility and the claimed minimum cardinality."""
 
     try:
-        vertices = set(claim.hypergraph.vertices)
-        witness = claim.transversal
-        witness_set = set(witness)
-        if (
-            len(witness_set) != len(witness)
-            or not witness_set <= vertices
-            or witness
-            != tuple(
-                vertex for vertex in claim.hypergraph.vertices if vertex in witness_set
-            )
-            or claim.cardinality != len(witness)
-            or not all(
-                witness_set & set(members) for _, members in claim.hypergraph.edges
-            )
-        ):
-            return False
-    except (AttributeError, TypeError):
+        claim._require_feasible_witness()
+    except (AttributeError, TypeError, ValueError):
         return False
     try:
         expected = minimum_transversal(claim.hypergraph)
@@ -889,29 +877,8 @@ def verify_maximum_edge_matching(claim: MaximumEdgeMatchingResult) -> bool:
     """Verify matching disjointness and the claimed maximum cardinality."""
 
     try:
-        edge_map = dict(claim.hypergraph.edges)
-        witness = claim.matching
-        witness_set = set(witness)
-        if (
-            len(witness_set) != len(witness)
-            or any(edge_id not in edge_map for edge_id in witness)
-            or witness
-            != tuple(
-                edge_id
-                for edge_id, _ in claim.hypergraph.edges
-                if edge_id in witness_set
-            )
-            or claim.count != len(witness)
-        ):
-            return False
-        member_sets = [set(edge_map[edge_id]) for edge_id in witness]
-        if any(
-            member_sets[left] & member_sets[right]
-            for left in range(len(member_sets))
-            for right in range(left + 1, len(member_sets))
-        ):
-            return False
-    except (AttributeError, TypeError):
+        claim._require_feasible_witness()
+    except (AttributeError, TypeError, ValueError):
         return False
     try:
         expected = maximum_edge_matching(claim.hypergraph)
@@ -1031,6 +998,16 @@ def _resource_component_packing(
     return best[0]
 
 
+def _packing_growth_admission(
+    error: _PackingWeightGrowthError,
+) -> OperationResourceAdmissionError:
+    return OperationResourceAdmissionError(
+        location=("weights",),
+        code="hypergraph.weighted_packing.growth",
+        message=str(error),
+    )
+
+
 def maximum_weight_packing(
     hypergraph: FiniteHypergraph,
     weights: tuple[EdgeWeight, ...],
@@ -1051,30 +1028,10 @@ def maximum_weight_packing(
             code="hypergraph.weighted_packing.weight_coverage",
             message="packing weights must cover exactly the source hyperedge IDs",
         )
-    # Any partial sum is bounded after lifting to this shared denominator.
-    denominator = 1
-    for entry in weights:
-        denominator = lcm(denominator, entry.weight.den)
-        if denominator.bit_length() > 96_000:
-            raise OperationResourceAdmissionError(
-                location=("weights",),
-                code="hypergraph.weighted_packing.growth",
-                message="packing weight common denominator exceeds the exact height envelope",
-            )
-    numerator_bits = max(
-        (
-            abs(entry.weight.num).bit_length()
-            + (denominator // entry.weight.den).bit_length()
-            for entry in weights
-        ),
-        default=1,
-    )
-    if numerator_bits + max(1, len(weights)).bit_length() > 96_000:
-        raise OperationResourceAdmissionError(
-            location=("weights",),
-            code="hypergraph.weighted_packing.growth",
-            message="packing weight sums exceed the exact height envelope",
-        )
+    try:
+        _packing_sum_denominator(tuple(entry.weight for entry in weights))
+    except _PackingWeightGrowthError as error:
+        raise _packing_growth_admission(error) from error
     search_ids, edge_sets, values, components, resources, search_work = (
         _weighted_packing_plan(hypergraph, weights)
     )
@@ -1125,37 +1082,10 @@ def verify_weighted_packing(claim: WeightedPackingResult) -> bool:
     """Verify packing feasibility, weight arithmetic, and optimum weight."""
 
     try:
-        edge_map = dict(claim.hypergraph.edges)
-        weight_map = {
-            entry.edge_id: entry.weight.as_fraction() for entry in claim.weights
-        }
-        witness = claim.packing
-        witness_set = set(witness)
-        if (
-            len(witness_set) != len(witness)
-            or any(edge_id not in edge_map for edge_id in witness)
-            or witness
-            != tuple(
-                edge_id
-                for edge_id, _ in claim.hypergraph.edges
-                if edge_id in witness_set
-            )
-            or set(weight_map) != set(edge_map)
-        ):
-            return False
-        member_sets = [set(edge_map[edge_id]) for edge_id in witness]
-        if any(
-            member_sets[left] & member_sets[right]
-            for left in range(len(member_sets))
-            for right in range(left + 1, len(member_sets))
-        ):
-            return False
-        selected_weight = sum(
-            (weight_map[edge_id] for edge_id in witness), start=Fraction(0)
-        )
-        if claim.total_weight.as_fraction() != selected_weight:
-            return False
-    except (AttributeError, TypeError):
+        claim._require_feasible_witness()
+    except _PackingWeightGrowthError as error:
+        raise _packing_growth_admission(error) from error
+    except (AttributeError, TypeError, ValueError, ZeroDivisionError):
         return False
     try:
         expected = maximum_weight_packing(claim.hypergraph, claim.weights)

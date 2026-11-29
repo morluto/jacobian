@@ -7,6 +7,7 @@ if TYPE_CHECKING:
     from jacobian.math.graphs.independence import (
         IndependenceNumberResult,
         independence_number,
+        verify_independence_number,
     )
     from jacobian.math.graphs.operations import (
         biconnected_components,
@@ -40,6 +41,7 @@ __all__ = [
     "radius",
     "strongly_connected_components",
     "triangle_count",
+    "verify_independence_number",
 ]
 
 _OWNER_MODULES = {
@@ -49,6 +51,7 @@ _OWNER_MODULES = {
     "SimpleUndirectedGraph": "values",
     "IndependenceNumberResult": "independence",
     "independence_number": "independence",
+    "verify_independence_number": "independence",
 }
 
 

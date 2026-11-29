@@ -16,6 +16,7 @@ from jacobian._worker_errors import bind_worker_deadline, worker_execution_error
 from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian.math.graphs._independence_z3 import (
     _solve_independence_number_values_kernel,
+    _verify_upper_bound_kernel,
 )
 from jacobian.math.graphs.independence import IndependenceNumberBudget
 from jacobian.math.graphs.values import SimpleUndirectedGraph
@@ -28,6 +29,14 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise ValueError("worker payload must be an object")
         graph = SimpleUndirectedGraph.model_validate(payload["graph"])
+        if "claimed_optimum" in payload:
+            claimed = payload["claimed_optimum"]
+            if type(claimed) is not int or not 0 <= claimed <= len(graph.vertices):
+                raise ValueError("claimed optimum must be a cardinality in the graph")
+            sys.stdout.buffer.write(
+                encode_worker_result_frame(_verify_upper_bound_kernel(graph, claimed))
+            )
+            return 0
         resource_budget = IndependenceNumberBudget.model_validate(
             payload["resource_budget"]
         )

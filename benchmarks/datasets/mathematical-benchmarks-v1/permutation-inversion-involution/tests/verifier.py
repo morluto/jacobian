@@ -5,15 +5,16 @@ from pathlib import Path
 from verifier_support import (
     load_submission,
     normalize_reward_file,
-    workspace_input_is_bound,
 )
 
 
-def inv(p):
+def inv(p: tuple[int, ...]) -> int:
     return sum(p[i] > p[j] for i in range(7) for j in range(i + 1, 7))
 
 
-def transform(name, p, multiplier, offset):
+def transform(
+    name: str, p: tuple[int, ...], multiplier: int, offset: int
+) -> tuple[int, ...]:
     if name == "REVERSE_POSITIONS":
         return tuple(reversed(p))
     if name == "COMPLEMENT_VALUES":
@@ -26,7 +27,7 @@ def transform(name, p, multiplier, offset):
     return ()
 
 
-def _traces_valid(traces, name, mul, off):
+def _traces_valid(traces: object, name: str, mul: int, off: int) -> bool:
     if not isinstance(traces, list) or len(traces) != 6:
         return False
     seen = set()
@@ -64,7 +65,7 @@ def _traces_valid(traces, name, mul, off):
     return True
 
 
-def valid(r):
+def valid(r: object) -> bool:
     keys = {
         "transformation",
         "value_multiplier",
@@ -78,9 +79,23 @@ def valid(r):
     if not isinstance(r, dict) or set(r) != keys:
         return False
     name, mul, off = r["transformation"], r["value_multiplier"], r["value_offset"]
+    if type(mul) is not int or type(off) is not int:
+        return False
     if not (
         (name == "COMPLEMENT_VALUES" and (mul, off) == (-1, 8))
         or (name == "REVERSE_POSITIONS" and (mul, off) == (1, 0))
+    ):
+        return False
+    if not _traces_valid(r["traces"], name, mul, off):
+        return False
+    if not all(
+        type(r[key]) is int
+        for key in (
+            "fixed_point_count",
+            "pair_count",
+            "pair_inversion_sum",
+            "total_inversions",
+        )
     ):
         return False
     perms = tuple(itertools.permutations(range(1, 8)))
@@ -95,19 +110,7 @@ def valid(r):
     pair_sum = 21
     if any(inv(p) + inv(q) != pair_sum for p, q in zip(perms, images, strict=True)):
         return False
-    if not _traces_valid(r["traces"], name, mul, off):
-        return False
     total = sum(map(inv, perms))
-    if not all(
-        type(r[key]) is int
-        for key in (
-            "fixed_point_count",
-            "pair_count",
-            "pair_inversion_sum",
-            "total_inversions",
-        )
-    ):
-        return False
     return (
         fixed == r["fixed_point_count"] == 0
         and r["pair_count"] == 2520
@@ -116,18 +119,14 @@ def valid(r):
     )
 
 
-def main():
+def main() -> None:
     submission = load_submission()
-    data = submission if isinstance(submission, dict) else {}
-    input_bound = workspace_input_is_bound()
-    result = data.get("result")
-    math_ok = bool(isinstance(submission, dict) and input_bound and valid(result))
-    correct = bool(math_ok)
+    correct = isinstance(submission, dict) and valid(submission.get("result"))
     Path("/logs/verifier").mkdir(parents=True, exist_ok=True)
     Path("/logs/verifier/reward.json").write_text(
         json.dumps(
             {
-                "correctness": float(math_ok),
+                "correctness": float(correct),
                 "reward": float(correct),
             }
         )

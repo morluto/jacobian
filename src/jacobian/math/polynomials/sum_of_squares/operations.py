@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
 
 import sympy
 from pydantic_core import PydanticCustomError
@@ -12,6 +11,7 @@ from jacobian._exact import CanonicalRational
 from jacobian._execution import request_checkpoint
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.matrices.values import RationalMatrix
+from jacobian.math.polynomials._conversions import rational_polynomial_to_flint
 from jacobian.math.polynomials.sum_of_squares._models import (
     GramCertificateResult,
     SOSDecompositionCheckResult,
@@ -23,21 +23,6 @@ from jacobian.math.polynomials.values import (
     RationalPolynomialTerm,
     SparseRationalPolynomial,
 )
-
-if TYPE_CHECKING:
-    from flint import fmpq_mpoly
-
-
-def _sparse_polynomial(polynomial: RationalPolynomial) -> fmpq_mpoly:
-    from flint import fmpq, fmpq_mpoly_ctx
-
-    context = fmpq_mpoly_ctx.get(polynomial.variables, "lex")
-    return context.from_dict(
-        {
-            term.exponents: fmpq(term.coefficient.num, term.coefficient.den)
-            for term in polynomial.polynomial.terms
-        }
-    )
 
 
 def _admit(operation: Callable[[], None]) -> None:
@@ -60,9 +45,9 @@ def _compute_sos_sum(
     total = context.constant(0)
     for summand in summands:
         request_checkpoint("during sparse sum-of-squares reconstruction")
-        value = _sparse_polynomial(summand)
+        value = rational_polynomial_to_flint(summand)
         total += value * value
-    is_valid = _sparse_polynomial(polynomial) == total
+    is_valid = rational_polynomial_to_flint(polynomial) == total
     if is_valid:
         computed_sum = polynomial
     else:
@@ -111,7 +96,7 @@ def _compute_gram_checks(
     from flint import fmpq, fmpq_mpoly_ctx
 
     context = fmpq_mpoly_ctx.get(polynomial.variables, "lex")
-    basis = tuple(_sparse_polynomial(m) for m in monomial_basis)
+    basis = tuple(rational_polynomial_to_flint(m) for m in monomial_basis)
     reconstructed = context.constant(0)
     for i, row in enumerate(gram_matrix):
         request_checkpoint("during sparse Gram reconstruction")
@@ -120,7 +105,7 @@ def _compute_gram_checks(
                 reconstructed += (
                     fmpq(coefficient.num, coefficient.den) * basis[i] * basis[j]
                 )
-    reconstructs = reconstructed == _sparse_polynomial(polynomial)
+    reconstructs = reconstructed == rational_polynomial_to_flint(polynomial)
     eigen_matrix = matrix if is_symmetric else (matrix + matrix.T) / 2
     is_psd = _exact_psd(eigen_matrix)
     return is_symmetric, reconstructs, is_psd

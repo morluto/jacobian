@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jacobian._exact import CanonicalRational
 from jacobian.math.polynomials.values import (
@@ -41,6 +41,22 @@ def rational_from_sympy(value: Any) -> CanonicalRational:
     if not isinstance(value, Rational):
         raise ValueError("SymPy value is not an exact rational")
     return CanonicalRational.from_integer_ratio(int(value.p), int(value.q))
+
+
+if TYPE_CHECKING:
+    from flint import fmpq_mpoly
+
+
+def rational_polynomial_to_flint(polynomial: RationalPolynomial) -> fmpq_mpoly:
+    from flint import fmpq, fmpq_mpoly_ctx
+
+    context = fmpq_mpoly_ctx.get(polynomial.variables, "lex")
+    return context.from_dict(
+        {
+            term.exponents: fmpq(term.coefficient.num, term.coefficient.den)
+            for term in polynomial.polynomial.terms
+        }
+    )
 
 
 def rational_polynomial_to_sympy(polynomial: RationalPolynomial) -> Any:

@@ -428,7 +428,10 @@ def test_arb_domain_uncertainty_is_a_typed_leaf_nonconclusion() -> None:
     assert leaf.domain_failure.reason == "LOG_ARGUMENT_NOT_STRICTLY_POSITIVE"
 
 
-def test_arb_domain_uncertainty_can_resolve_under_midpoint_refinement() -> None:
+@pytest.mark.parametrize("budget", [1, 2, 4, 8, 9, 16])
+def test_arb_domain_uncertainty_can_resolve_under_midpoint_refinement(
+    budget: int,
+) -> None:
     expression = {
         "op": "log",
         "children": [
@@ -444,9 +447,17 @@ def test_arb_domain_uncertainty_can_resolve_under_midpoint_refinement() -> None:
         precision_bits=32,
         target_mantissa=1,
         target_exponent=8,
-        max_leaves=16,
+        max_leaves=budget,
     )
 
+    if budget < 9:
+        assert isinstance(result.outcome, DefiniteIntegralDomainUnproven)
+        assert len(result.outcome.leaves) == budget
+        assert any(
+            isinstance(leaf, DefiniteIntegralDomainUnprovenLeaf)
+            for leaf in result.outcome.leaves
+        )
+        return
     assert isinstance(result.outcome, DefiniteIntegralTargetMet)
     assert len(result.outcome.leaves) == 9
     assert all(

@@ -645,34 +645,31 @@ class _DefiniteIntegralAdmission:
 
 
 @dataclass(frozen=True, slots=True)
-class _EvaluatedIntegralLeaf:
+class _EnclosedIntegralLeaf:
     path: tuple[int, ...]
     interval: ClosedRationalInterval
-    domain_proven: bool
-    range_enclosure: DyadicClosedInterval | None = None
-    contribution: DyadicClosedInterval | None = None
-    domain_failure: IntervalExpressionDomainFailure | None = None
+    range_enclosure: DyadicClosedInterval
+    contribution: DyadicClosedInterval
     selection_width: Fraction = field(init=False)
 
     def __post_init__(self) -> None:
-        enclosed = self.range_enclosure is not None and self.contribution is not None
-        unproven = self.domain_failure is not None
-        if enclosed == unproven or (self.range_enclosure is None) != (
-            self.contribution is None
-        ):
-            raise RuntimeError("one evaluated leaf must carry exactly one outcome")
-        if enclosed and not self.domain_proven:
-            raise RuntimeError("an enclosed leaf requires inherited exact domain proof")
-        source_width = _interval_width(self.interval)
-        if source_width <= 0:
-            raise RuntimeError("an evaluated integral leaf must have positive measure")
-        selection_width = source_width
-        if enclosed:
-            range_enclosure = self.range_enclosure
-            if range_enclosure is None:
-                raise RuntimeError("enclosed integral leaf has no range enclosure")
-            selection_width *= _enclosure_width(range_enclosure)
-        object.__setattr__(self, "selection_width", selection_width)
+        width = _interval_width(self.interval) * _enclosure_width(self.range_enclosure)
+        object.__setattr__(self, "selection_width", width)
+
+
+@dataclass(frozen=True, slots=True)
+class _UnprovenIntegralLeaf:
+    path: tuple[int, ...]
+    interval: ClosedRationalInterval
+    domain_failure: IntervalExpressionDomainFailure
+    stage: Literal["preflight", "arb"]
+    selection_width: Fraction = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "selection_width", _interval_width(self.interval))
+
+
+type _EvaluatedIntegralLeaf = _EnclosedIntegralLeaf | _UnprovenIntegralLeaf
 
 
 def _midpoint_component_digits(box: RationalIntervalBox, depth: int) -> int:
@@ -782,21 +779,7 @@ def _evaluate_integral_leaf(
     interval: ClosedRationalInterval,
     *,
     deadline: float,
-    domain_proven: bool,
-    domain_failure: IntervalExpressionDomainFailure | None = None,
 ) -> _EvaluatedIntegralLeaf:
-    if not domain_proven:
-        if domain_failure is None:
-            raise RuntimeError("an unproved leaf requires domain-failure evidence")
-        return _EvaluatedIntegralLeaf(
-            path=path,
-            interval=interval,
-            domain_proven=False,
-            domain_failure=domain_failure,
-        )
-    if domain_failure is not None:
-        raise RuntimeError("proved-domain input cannot carry failure evidence")
-
     _require_deadline(deadline, "before an Arb leaf evaluation")
     try:
         with flint_workprec(request.precision_bits, deadline=deadline):
@@ -805,10 +788,10 @@ def _evaluate_integral_leaf(
             }
             result = _evaluate_box_expression(request.expression, variables)
             if isinstance(result, IntervalExpressionDomainFailure):
-                return _EvaluatedIntegralLeaf(
+                return _UnprovenIntegralLeaf(
                     path=path,
                     interval=interval,
-                    domain_proven=True,
+                    stage="arb",
                     domain_failure=result,
                 )
             if isinstance(result, _BoxEvaluationFailure) or not result.is_finite():
@@ -837,10 +820,9 @@ def _evaluate_integral_leaf(
             "source envelope"
         )
     range_enclosure = DyadicClosedInterval(lower=endpoints[0], upper=endpoints[1])
-    leaf = _EvaluatedIntegralLeaf(
+    leaf = _EnclosedIntegralLeaf(
         path=path,
         interval=interval,
-        domain_proven=True,
         range_enclosure=range_enclosure,
         contribution=_leaf_contribution(
             interval, range_enclosure, request.precision_bits
@@ -873,14 +855,7 @@ def _refine_unproven_integral_leaf(
         preflight = inherited_failure
     _require_deadline(deadline, "after a leaf domain refinement")
     if isinstance(preflight, IntervalExpressionDomainFailure):
-        return _evaluate_integral_leaf(
-            request,
-            path,
-            interval,
-            deadline=deadline,
-            domain_proven=False,
-            domain_failure=preflight,
-        )
+        return _UnprovenIntegralLeaf(path, interval, preflight, "preflight")
     if not isinstance(preflight, _RationalBounds):
         raise RuntimeError("integral leaf preflight returned no recognized outcome")
     return _evaluate_integral_leaf(
@@ -888,7 +863,6 @@ def _refine_unproven_integral_leaf(
         path,
         interval,
         deadline=deadline,
-        domain_proven=True,
     )
 
 
@@ -899,22 +873,18 @@ def _public_leaves(
         raise RuntimeError("the kernel must retain lexicographic leaf order")
     public: list[DefiniteIntegralLeaf] = []
     for leaf in leaves:
-        if leaf.domain_failure is not None:
+        if isinstance(leaf, _UnprovenIntegralLeaf):
             public.append(
                 DefiniteIntegralDomainUnprovenLeaf(
                     path=leaf.path, domain_failure=leaf.domain_failure
                 )
             )
             continue
-        range_enclosure = leaf.range_enclosure
-        contribution = leaf.contribution
-        if range_enclosure is None or contribution is None:
-            raise RuntimeError("integral leaf has neither enclosure nor domain failure")
         public.append(
             DefiniteIntegralEnclosedLeaf(
                 path=leaf.path,
-                range_enclosure=range_enclosure,
-                contribution=contribution,
+                range_enclosure=leaf.range_enclosure,
+                contribution=leaf.contribution,
             )
         )
     return tuple(public)
@@ -993,8 +963,8 @@ def _select_leaf(leaves: tuple[_EvaluatedIntegralLeaf, ...]) -> int:
     for candidate_index in range(1, len(leaves)):
         candidate = leaves[candidate_index]
         selected = leaves[selected_index]
-        candidate_unproven = candidate.domain_failure is not None
-        selected_unproven = selected.domain_failure is not None
+        candidate_unproven = isinstance(candidate, _UnprovenIntegralLeaf)
+        selected_unproven = isinstance(selected, _UnprovenIntegralLeaf)
         if candidate_unproven != selected_unproven:
             if candidate_unproven:
                 selected_index = candidate_index
@@ -1020,30 +990,21 @@ def _compute_definite_integral_enclosure(
     root_preflight = admission.root_preflight
     if root_preflight is None:
         raise RuntimeError("positive-measure integral has no root preflight outcome")
-    leaves: tuple[_EvaluatedIntegralLeaf, ...] = (
-        _evaluate_integral_leaf(
-            request,
-            (),
-            source,
-            deadline=admission.deadline,
-            domain_proven=isinstance(root_preflight, _RationalBounds),
-            domain_failure=(
-                root_preflight
-                if isinstance(root_preflight, IntervalExpressionDomainFailure)
-                else None
-            ),
-        ),
-    )
+    root: _EvaluatedIntegralLeaf
+    if isinstance(root_preflight, IntervalExpressionDomainFailure):
+        root = _UnprovenIntegralLeaf((), source, root_preflight, "preflight")
+    else:
+        root = _evaluate_integral_leaf(request, (), source, deadline=admission.deadline)
+    leaves: tuple[_EvaluatedIntegralLeaf, ...] = (root,)
     while True:
         _require_deadline(admission.deadline, "before partition refinement")
-        has_unproven = any(leaf.domain_failure is not None for leaf in leaves)
+        contributions = tuple(
+            leaf.contribution
+            for leaf in leaves
+            if isinstance(leaf, _EnclosedIntegralLeaf)
+        )
         enclosure: DyadicClosedInterval | None = None
-        if not has_unproven:
-            contributions = tuple(
-                leaf.contribution for leaf in leaves if leaf.contribution is not None
-            )
-            if len(contributions) != len(leaves):
-                raise RuntimeError("proved integral leaf has no contribution")
+        if len(contributions) == len(leaves):
             enclosure = _summed_enclosure(contributions, request.precision_bits)
             _require_deadline(admission.deadline, "after exact leaf summation")
             if _target_met(enclosure, request.target_width):
@@ -1067,52 +1028,28 @@ def _compute_definite_integral_enclosure(
 
         selected_index = _select_leaf(leaves)
         selected = leaves[selected_index]
-        child_intervals = _split_interval(selected.interval)
-        if selected.domain_proven:
-            lower = _evaluate_integral_leaf(
-                request,
-                (*selected.path, 0),
-                child_intervals[0],
-                deadline=admission.deadline,
-                domain_proven=True,
-            )
-        else:
-            inherited_failure = selected.domain_failure
-            if inherited_failure is None:
-                raise RuntimeError("unproved integral leaf has no failure evidence")
-            lower = _refine_unproven_integral_leaf(
-                request,
-                (*selected.path, 0),
-                child_intervals[0],
-                inherited_failure=inherited_failure,
-                deadline=admission.deadline,
-            )
-        _require_deadline(admission.deadline, "between child evaluations")
-        if selected.domain_proven:
-            upper = _evaluate_integral_leaf(
-                request,
-                (*selected.path, 1),
-                child_intervals[1],
-                deadline=admission.deadline,
-                domain_proven=True,
-            )
-        else:
-            inherited_failure = selected.domain_failure
-            if inherited_failure is None:
-                raise RuntimeError("unproved integral leaf has no failure evidence")
-            upper = _refine_unproven_integral_leaf(
-                request,
-                (*selected.path, 1),
-                child_intervals[1],
-                inherited_failure=inherited_failure,
-                deadline=admission.deadline,
-            )
-        leaves = (
-            *leaves[:selected_index],
-            lower,
-            upper,
-            *leaves[selected_index + 1 :],
-        )
+        children: list[_EvaluatedIntegralLeaf] = []
+        for branch, interval in enumerate(_split_interval(selected.interval)):
+            if branch:
+                _require_deadline(admission.deadline, "between child evaluations")
+            path = (*selected.path, branch)
+            if (
+                isinstance(selected, _UnprovenIntegralLeaf)
+                and selected.stage == "preflight"
+            ):
+                child = _refine_unproven_integral_leaf(
+                    request,
+                    path,
+                    interval,
+                    inherited_failure=selected.domain_failure,
+                    deadline=admission.deadline,
+                )
+            else:
+                child = _evaluate_integral_leaf(
+                    request, path, interval, deadline=admission.deadline
+                )
+            children.append(child)
+        leaves = (*leaves[:selected_index], *children, *leaves[selected_index + 1 :])
 
 
 DEFINITE_INTEGRAL_ENCLOSURE_OPERATIONS = (

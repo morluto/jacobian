@@ -548,6 +548,8 @@ def _finish_tool_process(
         reader.join(timeout=max(0.0, reader_deadline - time.monotonic()))
     if any(reader.is_alive() for reader in readers):
         if os.name != "posix":
+            # Popen still holds the process handle, so Windows cannot reuse the
+            # leader PID; taskkill /T can still reach descendants holding pipes.
             _kill_tool_process_tree(process)
         status = ToolCommandStatus.TIMED_OUT
         for reader in readers:

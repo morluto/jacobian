@@ -905,6 +905,8 @@ def _worker_exited(process: subprocess.Popen[bytes], timeout: float) -> bool:
         return bool(notices)
     if os.name == "posix":
         raise RuntimeError("POSIX worker needs non-reaping child exit observation")
+    # Windows has no reaping: Popen keeps its process handle open until the
+    # Popen object is collected, so the PID stays reserved for the tree kill.
     try:
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:

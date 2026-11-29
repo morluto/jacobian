@@ -688,3 +688,35 @@ def test_native_presentation_enforces_carrier_limit_before_closure() -> None:
             elements[:-1], (), request.interpretation, request.reflexive_pairs
         )
     )
+
+
+def test_malformed_native_containers_raise_domain_errors() -> None:
+    from typing import Any
+
+    from jacobian.math.combinatorics.posets.core import operations as native
+    from jacobian.math.combinatorics.posets.core._models import (
+        MobiusScope,
+        MobiusValue,
+        PosetInterval,
+        PosetSubset,
+    )
+
+    poset = _materialize(["a"], [])
+    malformed: tuple[Any, ...] = (None, "a", 1, {})
+    for value in malformed:
+        with pytest.raises(OperationDomainValidationError):
+            native.lower_closure(poset, value)
+        with pytest.raises(OperationDomainValidationError):
+            native.closure(poset, value, "LOWER")
+        with pytest.raises(OperationDomainValidationError):
+            native.zeta_transform(poset, value)
+        with pytest.raises(OperationDomainValidationError):
+            native.mobius_function(poset, MobiusScope.SELECTED_INTERVALS, value)
+    with pytest.raises(OperationDomainValidationError):
+        native.zeta_transform(poset, (MobiusValue.model_construct(),))
+    with pytest.raises(OperationDomainValidationError):
+        native.mobius_function(
+            poset, MobiusScope.SELECTED_INTERVALS, (PosetInterval.model_construct(),)
+        )
+    with pytest.raises(OperationDomainValidationError):
+        native.closure(poset, PosetSubset.model_construct(elements=None), "LOWER")

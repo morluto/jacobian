@@ -563,13 +563,17 @@ class PosetInterval(StrictModel):
 def _require_mobius_intervals(
     poset: FinitePoset, scope: MobiusScope, intervals: tuple[PosetInterval, ...]
 ) -> None:
-    if scope not in (MobiusScope.COMPLETE_MATRIX, MobiusScope.SELECTED_INTERVALS):
+    if type(scope) is not MobiusScope:
         raise _validation_error("invalid_mobius_scope", "unknown Möbius scope")
-    if len(intervals) > MAX_POSET_RELATIONS or any(
-        type(r) is not PosetInterval
-        or type(r.lower) is not str
-        or type(r.upper) is not str
-        for r in intervals
+    if (
+        type(intervals) is not tuple
+        or len(intervals) > MAX_POSET_RELATIONS
+        or any(
+            type(r) is not PosetInterval
+            or type(getattr(r, "lower", None)) is not str
+            or type(getattr(r, "upper", None)) is not str
+            for r in intervals
+        )
     ):
         raise _validation_error("invalid_intervals", "expected bounded poset intervals")
     pairs = tuple((item.lower, item.upper) for item in intervals)
@@ -685,10 +689,12 @@ class PosetSubset(StrictModel):
     )
 
 
-def _require_subset(
-    poset: FinitePoset, subset: tuple[str, ...], *, allow_empty: bool
-) -> None:
-    if (not allow_empty and not subset) or len(subset) > MAX_POSET_ELEMENTS:
+def _require_subset(poset: FinitePoset, subset: object, *, allow_empty: bool) -> None:
+    if (
+        type(subset) is not tuple
+        or (not allow_empty and not subset)
+        or len(subset) > MAX_POSET_ELEMENTS
+    ):
         raise _validation_error("subset_size", "subset exceeds its permitted size")
     carrier = set(poset.elements)
     for element in subset:
@@ -724,12 +730,16 @@ class PosetClosureResult(StrictModel):
 def _require_incidence_values(
     poset: FinitePoset, rows: tuple[MobiusValue, ...]
 ) -> None:
-    if len(rows) > MAX_POSET_RELATIONS or any(
-        type(r) is not MobiusValue
-        or type(r.lower) is not str
-        or type(r.upper) is not str
-        or type(r.value) is not int
-        for r in rows
+    if (
+        type(rows) is not tuple
+        or len(rows) > MAX_POSET_RELATIONS
+        or any(
+            type(r) is not MobiusValue
+            or type(getattr(r, "lower", None)) is not str
+            or type(getattr(r, "upper", None)) is not str
+            or type(getattr(r, "value", None)) is not int
+            for r in rows
+        )
     ):
         raise _validation_error(
             "invalid_function_values",

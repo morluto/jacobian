@@ -628,7 +628,17 @@ def closure(
     closure_type: Literal["LOWER", "UPPER"],
 ) -> PosetClosureResult:
     _admit_canonical_poset(poset)
-    _run_admission(lambda: _require_subset(poset, subset.elements, allow_empty=True))
+    if type(subset) is not PosetSubset:
+        raise OperationDomainValidationError(
+            location=("subset",),
+            code="poset.invalid_subset",
+            message="a closure requires a poset subset",
+        )
+    _run_admission(
+        lambda: _require_subset(
+            poset, getattr(subset, "elements", None), allow_empty=True
+        )
+    )
     if closure_type not in ("LOWER", "UPPER"):
         raise OperationDomainValidationError(
             location=("closure_type",),

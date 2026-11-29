@@ -50,11 +50,15 @@ def test_chain_mobius_values_match_the_interval_formula() -> None:
 
 
 @pytest.mark.parametrize(
-    ("rank", "scope"),
-    ((3, MobiusScope.COMPLETE_MATRIX), (6, MobiusScope.SELECTED_INTERVALS)),
+    ("rank", "scope", "selected"),
+    (
+        (3, MobiusScope.COMPLETE_MATRIX, ()),
+        (6, MobiusScope.SELECTED_INTERVALS, ((0, 63), (1, 63), (63, 63), (62, 63))),
+        (6, MobiusScope.SELECTED_INTERVALS, ((0, 3), (0, 7), (1, 7))),
+    ),
 )
 def test_boolean_lattice_mobius_is_signed_difference(
-    rank: int, scope: MobiusScope
+    rank: int, scope: MobiusScope, selected: tuple[tuple[int, int], ...]
 ) -> None:
     subsets = range(1 << rank)
     labels = tuple(f"s{len(subsets) - mask:02d}" for mask in subsets)
@@ -78,8 +82,7 @@ def test_boolean_lattice_mobius_is_signed_difference(
         pairs = [(x, y) for x in subsets for y in subsets if x & y == x]
         intervals: tuple[PosetInterval, ...] = ()
     else:
-        top = len(subsets) - 1
-        pairs = [(0, top), (0, 3), (1, 7), (1, top), (top, top), (top - 1, top)]
+        pairs = list(selected)
         intervals = tuple(
             PosetInterval(lower=labels[x], upper=labels[y]) for x, y in pairs
         )

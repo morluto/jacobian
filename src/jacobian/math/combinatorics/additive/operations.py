@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
+from typing import TypeGuard
 
-from pydantic import ValidationError
-from pydantic_core import PydanticCustomError
-
+from jacobian._models import StrictModel
 from jacobian.canonical import (
     CanonicalLimits,
+    decimal_digit_width,
 )
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -37,7 +37,6 @@ from jacobian.math.combinatorics.additive._models import (
     RepresentationProfileResult,
     SumsetCardinalityResult,
     _multiset_sum_source_values,
-    _require_bounded_cartesian_product,
     _vector_from_ints,
 )
 from jacobian.math.combinatorics.additive._multiset_sum import (
@@ -53,7 +52,13 @@ from jacobian.math.combinatorics.additive.values import (
     IndexedIntegerSequence,
     SubsetSumProfile,
 )
+from jacobian.math.combinatorics.finite_structures.sets._models import (
+    MAX_FINITE_INTEGER_SET_ELEMENTS,
+)
 
+_MAX_CARTESIAN_PAIR_COUNT = 256 * 256
+MAX_CARTESIAN_SOURCE_DIGITS = 10_000_000
+_MAX_COMPONENT_MAGNITUDE = 10 ** CanonicalLimits().max_integer_digits
 MAX_DIRECT_SUM_DIAGNOSTIC_ENTRIES = 1_048_576
 
 # The profile kernel performs one exact subtraction per source-pair coordinate.
@@ -79,24 +84,71 @@ def subset_sum_profile(source: IndexedIntegerSequence) -> SubsetSumProfile:
     return SubsetSumProfile._from_kernel(source, counts)
 
 
-def _parse_set(spec: FiniteIntegerSet) -> frozenset[int]:
-    if any(
-        abs(element) >= 10 ** CanonicalLimits().max_integer_digits
-        for element in spec.elements
-    ):
+def _admit_cartesian_sources(left: FiniteIntegerSet, right: FiniteIntegerSet) -> None:
+    for operand in (left, right):
+        if (
+            type(operand) is not FiniteIntegerSet
+            or type(getattr(operand, "elements", None)) is not tuple
+            or len(operand.elements) > MAX_FINITE_INTEGER_SET_ELEMENTS
+        ):
+            raise OperationDomainValidationError(
+                location=("left", "right"),
+                code="additive_combinatorics.set_domain",
+                message="expected bounded finite integer sets",
+            )
+    pair_count = len(left.elements) * len(right.elements)
+    if pair_count > _MAX_CARTESIAN_PAIR_COUNT:
         raise OperationResourceAdmissionError(
             location=("left", "right"),
-            code="additive_combinatorics.integer_digit_bound",
-            message="finite-set operands exceed the canonical integer digit bound",
+            code="additive_combinatorics._require_bounded_cartesian_product",
+            message=f"Cartesian product has {pair_count} pairs, exceeding the {_MAX_CARTESIAN_PAIR_COUNT:,}-pair bound",
         )
-    return frozenset(spec.elements)
+    digits = 0
+    for operand in (left, right):
+        for element in operand.elements:
+            if type(element) is not int:
+                raise OperationDomainValidationError(
+                    location=("left", "right"),
+                    code="additive_combinatorics.set_domain",
+                    message="set elements must be native integers",
+                )
+            if abs(element) >= _MAX_COMPONENT_MAGNITUDE:
+                raise OperationResourceAdmissionError(
+                    location=("left", "right"),
+                    code="additive_combinatorics.integer_digit_bound",
+                    message="finite-set operands exceed the canonical integer digit bound",
+                )
+            digits += decimal_digit_width(element)
+            if digits > MAX_CARTESIAN_SOURCE_DIGITS:
+                raise OperationResourceAdmissionError(
+                    location=("left", "right"),
+                    code="additive_combinatorics._require_bounded_cartesian_product",
+                    message="finite-set operands exceed the admitted aggregate integer parsing budget",
+                )
+        if len(set(operand.elements)) != len(operand.elements):
+            raise OperationDomainValidationError(
+                location=("left", "right"),
+                code="additive_combinatorics.set_domain",
+                message="finite-set elements must be distinct",
+            )
 
 
 def _representation_function(
-    left: frozenset[int], right: frozenset[int]
+    left: FiniteIntegerSet, right: FiniteIntegerSet
 ) -> Counter[int]:
-    """Return ``r_{A+B}`` as a multiset from integers to positive counts."""
-    return Counter(a + b for a in left for b in right)
+    """Count all sums after admitting the pair space and both attained extrema."""
+    _admit_cartesian_sources(left, right)
+    if not left.elements or not right.elements:
+        return Counter()
+    smallest = min(left.elements) + min(right.elements)
+    largest = max(left.elements) + max(right.elements)
+    if smallest <= -_MAX_COMPONENT_MAGNITUDE or largest >= _MAX_COMPONENT_MAGNITUDE:
+        raise OperationResourceAdmissionError(
+            location=("left", "right"),
+            code="additive_combinatorics.sumset_support_not_composable",
+            message="the produced support exceeds the canonical finite-set envelope",
+        )
+    return Counter(a + b for a in left.elements for b in right.elements)
 
 
 def _sorted_sums(counts: Mapping[int, int]) -> list[int]:
@@ -124,12 +176,7 @@ def _admit_direct_sum(
                 f"{MAX_DIRECT_SUM_DIAGNOSTIC_ENTRIES:,}-entry result bound"
             ),
         )
-    try:
-        _require_bounded_cartesian_product(left, right)
-    except PydanticCustomError as exc:
-        raise OperationResourceAdmissionError(
-            location=("left", "right"), code=exc.type, message=exc.message()
-        ) from None
+    _admit_cartesian_sources(left, right)
 
 
 def representation_profile(
@@ -137,13 +184,7 @@ def representation_profile(
     right: FiniteIntegerSet,
 ) -> RepresentationProfileResult:
     """Compute ``r_{A+B}(x)`` for every sum ``x``."""
-    try:
-        _require_bounded_cartesian_product(left, right)
-    except PydanticCustomError as exc:
-        raise OperationResourceAdmissionError(
-            location=("left", "right"), code=exc.type, message=exc.message()
-        ) from None
-    counts = _representation_function(_parse_set(left), _parse_set(right))
+    counts = _representation_function(left, right)
     entries = tuple(
         RepresentationProfileEntry(sum=value, multiplicity=counts[value])
         for value in _sorted_sums(counts)
@@ -210,13 +251,7 @@ def additive_energy(
     left: FiniteIntegerSet, right: FiniteIntegerSet
 ) -> AdditiveEnergyResult:
     """Compute ``E(A, B) = sum_x r_{A+B}(x)^2``."""
-    try:
-        _require_bounded_cartesian_product(left, right)
-    except PydanticCustomError as exc:
-        raise OperationResourceAdmissionError(
-            location=("left", "right"), code=exc.type, message=exc.message()
-        ) from exc
-    counts = _representation_function(_parse_set(left), _parse_set(right))
+    counts = _representation_function(left, right)
     decomposition = tuple(
         RepresentationProfileEntry(sum=value, multiplicity=counts[value])
         for value in _sorted_sums(counts)
@@ -233,22 +268,9 @@ def sumset_cardinality(
     left: FiniteIntegerSet, right: FiniteIntegerSet
 ) -> SumsetCardinalityResult:
     """Compute ``|A + B|`` (the support cardinality of ``r_{A+B}``)."""
-    try:
-        _require_bounded_cartesian_product(left, right)
-    except PydanticCustomError as exc:
-        raise OperationResourceAdmissionError(
-            location=("left", "right"), code=exc.type, message=exc.message()
-        ) from exc
-    counts = _representation_function(_parse_set(left), _parse_set(right))
+    counts = _representation_function(left, right)
     support_values = _sorted_sums(counts)
-    try:
-        support = FiniteIntegerSet(elements=tuple(support_values))
-    except ValidationError as exc:
-        raise OperationResourceAdmissionError(
-            location=("left", "right"),
-            code="additive_combinatorics.sumset_support_not_composable",
-            message="the produced support exceeds the canonical finite-set envelope",
-        ) from exc
+    support = FiniteIntegerSet(elements=tuple(support_values))
     return SumsetCardinalityResult._from_kernel(left, right, support)
 
 
@@ -257,8 +279,8 @@ def direct_sum_predicate(
 ) -> DirectSumPredicateResult:
     """Decide whether ``A (\\oplus) B = Z_n`` inside the cyclic group."""
     _admit_direct_sum(modulus, left, right)
-    left_values = {a % modulus for a in _parse_set(left)}
-    right_values = {b % modulus for b in _parse_set(right)}
+    left_values = {a % modulus for a in left.elements}
+    right_values = {b % modulus for b in right.elements}
     representatives: dict[int, int] = {}
     collisions: set[int] = set()
     for left_value in left_values:
@@ -281,13 +303,46 @@ def direct_sum_predicate(
     )
 
 
+def _complete_claim[T: StrictModel](value: object, model: type[T]) -> TypeGuard[T]:
+    return type(value) is model and model.model_fields.keys() <= vars(value).keys()
+
+
+def _matches_integer_tuple(values: tuple[int, ...], expected: tuple[int, ...]) -> bool:
+    return (
+        type(values) is tuple
+        and len(values) == len(expected)
+        and all(
+            type(value) is int and value == reference
+            for value, reference in zip(values, expected, strict=True)
+        )
+    )
+
+
+def _matches_entries(
+    entries: tuple[RepresentationProfileEntry, ...],
+    expected: tuple[RepresentationProfileEntry, ...],
+) -> bool:
+    return (
+        type(entries) is tuple
+        and len(entries) == len(expected)
+        and all(
+            type(row) is RepresentationProfileEntry
+            and type(getattr(row, "sum", None)) is int
+            and row.sum == reference.sum
+            and type(getattr(row, "multiplicity", None)) is int
+            and row.multiplicity == reference.multiplicity
+            for row, reference in zip(entries, expected, strict=True)
+        )
+    )
+
+
 def verify_representation_profile(result: RepresentationProfileResult) -> bool:
     """Verify a serialized representation profile against its source sets."""
-    if not isinstance(result, RepresentationProfileResult):
+    if not _complete_claim(result, RepresentationProfileResult):
         return False
     try:
         expected = representation_profile(result.left, result.right)
-        return expected.entries == result.entries
+        return _matches_entries(result.entries, expected.entries)
     except OperationResourceAdmissionError:
         raise
     except OperationDomainValidationError:
@@ -296,13 +351,14 @@ def verify_representation_profile(result: RepresentationProfileResult) -> bool:
 
 def verify_additive_energy(result: AdditiveEnergyResult) -> bool:
     """Verify additive energy and its decomposition against source sets."""
-    if not isinstance(result, AdditiveEnergyResult):
+    if not _complete_claim(result, AdditiveEnergyResult):
         return False
     try:
         expected = additive_energy(result.left, result.right)
         return (
-            expected.energy == result.energy
-            and expected.decomposition == result.decomposition
+            type(result.energy) is int
+            and expected.energy == result.energy
+            and _matches_entries(result.decomposition, expected.decomposition)
         )
     except OperationResourceAdmissionError:
         raise
@@ -312,13 +368,17 @@ def verify_additive_energy(result: AdditiveEnergyResult) -> bool:
 
 def verify_sumset_cardinality(result: SumsetCardinalityResult) -> bool:
     """Verify sumset support and cardinality against source sets."""
-    if not isinstance(result, SumsetCardinalityResult):
+    if not _complete_claim(result, SumsetCardinalityResult):
         return False
     try:
         expected = sumset_cardinality(result.left, result.right)
         return (
-            expected.cardinality == result.cardinality
-            and expected.support == result.support
+            type(result.cardinality) is int
+            and expected.cardinality == result.cardinality
+            and _complete_claim(result.support, FiniteIntegerSet)
+            and _matches_integer_tuple(
+                result.support.elements, expected.support.elements
+            )
         )
     except OperationResourceAdmissionError:
         raise
@@ -328,11 +388,16 @@ def verify_sumset_cardinality(result: SumsetCardinalityResult) -> bool:
 
 def verify_direct_sum_predicate(result: DirectSumPredicateResult) -> bool:
     """Verify direct-sum diagnostics and conclusion against source sets."""
-    if not isinstance(result, DirectSumPredicateResult):
+    if not _complete_claim(result, DirectSumPredicateResult):
         return False
     try:
         expected = direct_sum_predicate(result.modulus, result.left, result.right)
-        return expected == result
+        return (
+            result.holds is expected.holds
+            and _matches_integer_tuple(result.representatives, expected.representatives)
+            and _matches_integer_tuple(result.collisions, expected.collisions)
+            and _matches_integer_tuple(result.missing, expected.missing)
+        )
     except OperationResourceAdmissionError:
         raise
     except OperationDomainValidationError:
@@ -343,42 +408,14 @@ def ordered_difference_profile(
     vectors: IntegerVectorSet,
 ) -> OrderedDifferenceProfileResult:
     """Compute the complete ordered-difference profile of a finite vector set."""
-    set_size = len(vectors.vectors)
-    dimension = len(vectors.vectors[0].coordinates)
-    ordered_pairs = set_size * (set_size - 1)
-    coordinate_work = ordered_pairs * dimension
-    if coordinate_work > MAX_ORDERED_DIFFERENCE_COORDINATE_WORK:
-        raise OperationResourceAdmissionError(
-            location=("vectors",),
-            code="additive_combinatorics.ordered_difference_work_exceeded",
-            message=(
-                "ordered-difference subtraction exceeds the "
-                f"{MAX_ORDERED_DIFFERENCE_COORDINATE_WORK:,}-coordinate work budget"
-            ),
-        )
-    output_cells = (
-        set_size * dimension
-        + ordered_pairs * (dimension + 2)
-        + (dimension + 4 if set_size >= 3 else 0)
-    )
-    if output_cells > MAX_ORDERED_DIFFERENCE_OUTPUT_CELLS:
-        raise OperationResourceAdmissionError(
-            location=("vectors",),
-            code="additive_combinatorics.ordered_difference_output_exceeded",
-            message=(
-                "ordered-difference profile exceeds the "
-                f"{MAX_ORDERED_DIFFERENCE_OUTPUT_CELLS:,}-cell result bound"
-            ),
-        )
-    vector_values = [vector.as_int_tuple() for vector in vectors.vectors]
+    source = _admit_ordered_difference_source(vectors, location=("vectors",))
+    dimension = len(source[0])
     difference_map: dict[tuple[int, ...], list[tuple[int, int]]] = {}
-    for left_index, left in enumerate(vector_values):
-        for right_index, right in enumerate(vector_values):
+    for left_index, left in enumerate(source):
+        for right_index, right in enumerate(source):
             if left_index == right_index:
                 continue
             difference = tuple(left[index] - right[index] for index in range(dimension))
-            if difference == (0,) * dimension:
-                continue
             difference_map.setdefault(difference, []).append((left_index, right_index))
     entries: list[OrderedDifferenceEntry] = []
     total_pairs = 0
@@ -463,18 +500,18 @@ def _admit_ordered_difference_entry(
             code="additive_combinatorics.ordered_difference_multiplicity_bound",
             message="ordered-difference multiplicities exceed their admitted bound",
         )
-    pairs = tuple(
-        _admit_ordered_difference_pair(
+    previous = None
+    for pair in entry.pairs:
+        key = _admit_ordered_difference_pair(
             pair, set_size=set_size, location=(*location, "pairs")
         )
-        for pair in entry.pairs
-    )
-    if pairs != tuple(sorted(set(pairs))):
-        raise OperationDomainValidationError(
-            location=(*location, "pairs"),
-            code="additive_combinatorics.ordered_difference_pair_order",
-            message="ordered-difference pairs must be unique and ordered",
-        )
+        if previous is not None and key <= previous:
+            raise OperationDomainValidationError(
+                location=(*location, "pairs"),
+                code="additive_combinatorics.ordered_difference_pair_order",
+                message="ordered-difference pairs must be unique and ordered",
+            )
+        previous = key
     return entry.difference.as_int_tuple()
 
 
@@ -513,23 +550,23 @@ def _admit_ordered_difference_pair(
 
 
 def _admit_ordered_difference_source(
-    vectors: object,
-) -> tuple[int, int]:
+    vectors: object, *, location: tuple[str, ...]
+) -> tuple[tuple[int, ...], ...]:
     if (
         type(vectors) is not IntegerVectorSet
         or type(getattr(vectors, "vectors", None)) is not tuple
     ):
         raise OperationDomainValidationError(
-            location=("claim", "vectors"),
+            location=location,
             code="additive_combinatorics.ordered_difference_source_shape",
-            message="ordered-difference claim source must retain its typed tuple shape",
+            message="ordered-difference source must retain its typed tuple shape",
         )
     set_size = len(vectors.vectors)
     if not 1 <= set_size <= _MAX_VECTOR_SET_SIZE:
         raise OperationDomainValidationError(
-            location=("claim", "vectors"),
+            location=location,
             code="additive_combinatorics.ordered_difference_source_bound",
-            message="ordered-difference claim source exceeds its admitted size",
+            message="ordered-difference source exceeds its admitted size",
         )
     first = vectors.vectors[0]
     if (
@@ -537,16 +574,16 @@ def _admit_ordered_difference_source(
         or type(getattr(first, "coordinates", None)) is not tuple
     ):
         raise OperationDomainValidationError(
-            location=("claim", "vectors"),
+            location=location,
             code="additive_combinatorics.ordered_difference_source_shape",
             message="ordered-difference source vectors must retain typed coordinates",
         )
     dimension = len(first.coordinates)
     if not 1 <= dimension <= _MAX_DIMENSION:
         raise OperationDomainValidationError(
-            location=("claim", "vectors"),
+            location=location,
             code="additive_combinatorics.ordered_difference_dimension_bound",
-            message="ordered-difference claim dimension exceeds its admitted bound",
+            message="ordered-difference dimension exceeds its admitted bound",
         )
     for vector in vectors.vectors:
         if (
@@ -554,13 +591,13 @@ def _admit_ordered_difference_source(
             or type(getattr(vector, "coordinates", None)) is not tuple
         ):
             raise OperationDomainValidationError(
-                location=("claim", "vectors"),
+                location=location,
                 code="additive_combinatorics.ordered_difference_source_shape",
                 message="ordered-difference source vectors must retain typed tuples",
             )
         if len(vector.coordinates) != dimension:
             raise OperationDomainValidationError(
-                location=("claim", "vectors"),
+                location=location,
                 code="additive_combinatorics.ordered_difference_axes",
                 message="ordered-difference source vectors have inconsistent dimensions",
             )
@@ -572,11 +609,43 @@ def _admit_ordered_difference_source(
             for coordinate in vector.coordinates
         ):
             raise OperationDomainValidationError(
-                location=("claim", "vectors"),
+                location=location,
                 code="additive_combinatorics.ordered_difference_coordinate_bound",
                 message="ordered-difference source coordinates exceed their admitted bound",
             )
-    return set_size, dimension
+    source = tuple(vector.coordinates for vector in vectors.vectors)
+    if len(set(source)) != set_size:
+        raise OperationDomainValidationError(
+            location=location,
+            code="additive_combinatorics.require_uniform_distinct_bounded",
+            message="ordered-difference source vectors must be unique",
+        )
+    ordered_pairs = set_size * (set_size - 1)
+    coordinate_work = ordered_pairs * dimension
+    if coordinate_work > MAX_ORDERED_DIFFERENCE_COORDINATE_WORK:
+        raise OperationResourceAdmissionError(
+            location=location,
+            code="additive_combinatorics.ordered_difference_work_exceeded",
+            message=(
+                "ordered-difference subtraction exceeds the "
+                f"{MAX_ORDERED_DIFFERENCE_COORDINATE_WORK:,}-coordinate work budget"
+            ),
+        )
+    output_cells = (
+        set_size * dimension
+        + ordered_pairs * (dimension + 2)
+        + (dimension + 4 if set_size >= 3 else 0)
+    )
+    if output_cells > MAX_ORDERED_DIFFERENCE_OUTPUT_CELLS:
+        raise OperationResourceAdmissionError(
+            location=location,
+            code="additive_combinatorics.ordered_difference_output_exceeded",
+            message=(
+                "ordered-difference profile exceeds the "
+                f"{MAX_ORDERED_DIFFERENCE_OUTPUT_CELLS:,}-cell result bound"
+            ),
+        )
+    return source
 
 
 def _admit_ordered_difference_payload_size(
@@ -612,16 +681,18 @@ def _admit_ordered_difference_payload_size(
 
 def _admit_ordered_difference_claim(
     claim: OrderedDifferenceProfileResult,
-) -> tuple[int, int]:
+) -> tuple[tuple[int, ...], ...]:
     """Admit a decoded claim before traversing its source or profile rows."""
-    if not isinstance(claim, OrderedDifferenceProfileResult):
+    if type(claim) is not OrderedDifferenceProfileResult:
         raise OperationDomainValidationError(
             location=("claim",),
             code="additive_combinatorics.ordered_difference_claim_type",
             message="ordered-difference verifier requires its typed result value",
         )
     vectors = getattr(claim, "vectors", None)
-    set_size, dimension = _admit_ordered_difference_source(vectors)
+    source = _admit_ordered_difference_source(vectors, location=("claim", "vectors"))
+    set_size = len(source)
+    dimension = len(source[0])
     if (
         getattr(claim, "set_size", None) != set_size
         or getattr(claim, "dimension", None) != dimension
@@ -632,30 +703,6 @@ def _admit_ordered_difference_claim(
             message="ordered-difference claim axes do not match its retained source",
         )
     ordered_pairs = set_size * (set_size - 1)
-    coordinate_work = ordered_pairs * dimension
-    if coordinate_work > MAX_ORDERED_DIFFERENCE_COORDINATE_WORK:
-        raise OperationResourceAdmissionError(
-            location=("claim", "vectors"),
-            code="additive_combinatorics.ordered_difference_work_exceeded",
-            message=(
-                "ordered-difference verification exceeds the "
-                f"{MAX_ORDERED_DIFFERENCE_COORDINATE_WORK:,}-coordinate work budget"
-            ),
-        )
-    output_cells = (
-        set_size * dimension
-        + ordered_pairs * (dimension + 2)
-        + (dimension + 4 if set_size >= 3 else 0)
-    )
-    if output_cells > MAX_ORDERED_DIFFERENCE_OUTPUT_CELLS:
-        raise OperationResourceAdmissionError(
-            location=("claim",),
-            code="additive_combinatorics.ordered_difference_output_exceeded",
-            message=(
-                "ordered-difference verification exceeds the "
-                f"{MAX_ORDERED_DIFFERENCE_OUTPUT_CELLS:,}-cell result bound"
-            ),
-        )
     if type(getattr(claim, "entries", None)) is not tuple:
         raise OperationDomainValidationError(
             location=("claim", "entries"),
@@ -671,16 +718,18 @@ def _admit_ordered_difference_claim(
     _admit_ordered_difference_payload_size(
         claim, set_size=set_size, dimension=dimension
     )
-    differences = tuple(
-        _admit_ordered_difference_entry(entry, set_size=set_size, dimension=dimension)
-        for entry in claim.entries
-    )
-    if tuple(differences) != tuple(sorted(set(differences))):
-        raise OperationDomainValidationError(
-            location=("claim", "entries"),
-            code="additive_combinatorics.ordered_difference_entry_order",
-            message="ordered-difference entries must be unique and ordered",
+    previous = None
+    for entry in claim.entries:
+        difference = _admit_ordered_difference_entry(
+            entry, set_size=set_size, dimension=dimension
         )
+        if previous is not None and difference <= previous:
+            raise OperationDomainValidationError(
+                location=("claim", "entries"),
+                code="additive_combinatorics.ordered_difference_entry_order",
+                message="ordered-difference entries must be unique and ordered",
+            )
+        previous = difference
     if type(claim.dimension) is not int or type(claim.set_size) is not int:
         raise OperationDomainValidationError(
             location=("claim",),
@@ -728,7 +777,7 @@ def _admit_ordered_difference_claim(
             dimension=dimension,
             location=("claim", "first_collision"),
         )
-    return set_size, dimension
+    return source
 
 
 def verify_ordered_difference_profile(
@@ -742,66 +791,45 @@ def verify_ordered_difference_profile(
     aggregate summary including completeness and the collision witness.
     """
     try:
-        set_size, dimension = _admit_ordered_difference_claim(claim)
-        source = tuple(vector.as_int_tuple() for vector in claim.vectors.vectors)
-        if len(set(source)) != set_size:
+        source = _admit_ordered_difference_claim(claim)
+        total = len(source) * (len(source) - 1)
+        if (
+            claim.total_ordered_pairs != total
+            or claim.support_size != len(claim.entries)
+            or sum(len(entry.pairs) for entry in claim.entries) != total
+        ):
             return False
-        expected: dict[tuple[int, ...], list[tuple[int, int]]] = {}
-        for left_index, left in enumerate(source):
-            for right_index, right in enumerate(source):
-                if left_index == right_index:
-                    continue
-                difference = tuple(
-                    left[index] - right[index] for index in range(dimension)
-                )
-                expected.setdefault(difference, []).append((left_index, right_index))
+        # Within each row the admitted pairs are unique. A pair can belong to
+        # only one difference, so disjoint rows covering n(n-1) pairs are complete.
+        maximum = 0
+        first_repeated = None
+        for entry in claim.entries:
+            if entry.multiplicity != len(entry.pairs):
+                return False
+            for pair in entry.pairs:
+                left, right = source[pair.left_index], source[pair.right_index]
+                if any(
+                    a - b != difference
+                    for a, b, difference in zip(
+                        left, right, entry.difference.coordinates, strict=True
+                    )
+                ):
+                    return False
+            maximum = max(maximum, entry.multiplicity)
+            if first_repeated is None and entry.multiplicity > 1:
+                first_repeated = entry
 
-        expected_entries = tuple(
-            (difference, len(pairs), tuple(pairs))
-            for difference, pairs in sorted(expected.items())
-        )
-        actual_entries = tuple(
-            (
-                entry.difference.as_int_tuple(),
-                entry.multiplicity,
-                tuple((pair.left_index, pair.right_index) for pair in entry.pairs),
-            )
-            for entry in claim.entries
-        )
-        if actual_entries != expected_entries:
+        if claim.max_multiplicity != maximum or claim.has_repeated_difference != (
+            maximum > 1
+        ):
             return False
-
-        total = sum(len(pairs) for pairs in expected.values())
-        maximum = max((len(pairs) for pairs in expected.values()), default=0)
-        repeated = next(
-            (
-                (difference, pairs)
-                for difference, pairs in sorted(expected.items())
-                if len(pairs) > 1
-            ),
-            None,
-        )
-        expected_collision = None
-        if repeated is not None:
-            difference, pairs = repeated
-            expected_collision = OrderedDifferenceCollision(
-                difference=_vector_from_ints(difference),
-                pairs=(
-                    OrderedDifferencePair(
-                        left_index=pairs[0][0], right_index=pairs[0][1]
-                    ),
-                    OrderedDifferencePair(
-                        left_index=pairs[1][0], right_index=pairs[1][1]
-                    ),
-                ),
-            )
+        collision = getattr(claim, "first_collision", None)
+        if first_repeated is None:
+            return collision is None
         return (
-            claim.total_ordered_pairs == total
-            and claim.support_size == len(expected)
-            and claim.max_multiplicity == maximum
-            and claim.has_repeated_difference == (maximum > 1)
-            and getattr(claim, "first_collision", None) == expected_collision
-            and total == set_size * (set_size - 1)
+            collision is not None
+            and collision.difference == first_repeated.difference
+            and collision.pairs == first_repeated.pairs[:2]
         )
     except OperationResourceAdmissionError:
         raise

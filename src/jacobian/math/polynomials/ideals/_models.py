@@ -1025,12 +1025,11 @@ class IdealMembershipCertificateResult(StrictModel):
 
     @model_validator(mode="after")
     def require_certificate_shape(self) -> Self:
-        produced = self.status == "CERTIFICATE"
-        if produced != (self.multiplier is not None and self.cofactors is not None):
-            raise _validation_error(
-                "certificate fields must agree with the result status"
-            )
-        if not produced:
+        if self.status == "NO_CERTIFICATE_WITHIN_BOUND":
+            if self.multiplier is not None or self.cofactors is not None:
+                raise _validation_error(
+                    "bounded nonexistence carries no certificate fields"
+                )
             return self
         multiplier = self.multiplier
         cofactors = self.cofactors

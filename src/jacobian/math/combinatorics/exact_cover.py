@@ -576,6 +576,8 @@ def _solve_generalized_exact_cover(
     """Run the kernel after its owner has admitted canonical inputs."""
 
     from jacobian.math.combinatorics._exact_cover_kernel import (
+        ExhaustedSearch,
+        UnresolvedFrontier,
         search_generalized_exact_cover,
     )
 
@@ -601,11 +603,19 @@ def _solve_generalized_exact_cover(
         search = search_generalized_exact_cover(instance, search_node_limit, fixed_rows)
     except ValueError as error:
         raise _exact_cover_domain_error(("instance",), str(error)) from error
-    if search.status != "FOUND":
+    if isinstance(search, ExhaustedSearch):
         return GeneralizedExactCoverResult._from_kernel(
             instance=instance,
             search_node_limit=search_node_limit,
-            status=search.status,
+            status="NO_COVER",
+            source_shard=shard,
+            searched_node_count=search.visited_nodes,
+        )
+    if isinstance(search, UnresolvedFrontier):
+        return GeneralizedExactCoverResult._from_kernel(
+            instance=instance,
+            search_node_limit=search_node_limit,
+            status="UNKNOWN",
             source_shard=shard,
             searched_node_count=search.visited_nodes,
             unresolved_frontier=tuple(

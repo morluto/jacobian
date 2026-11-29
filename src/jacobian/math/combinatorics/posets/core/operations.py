@@ -1,9 +1,9 @@
-"""Native finite-poset operations backed by maintained NetworkX primitives."""
+"""Native finite-poset operations."""
 
 from __future__ import annotations
 
-import importlib
-from typing import Any, Literal
+from collections.abc import Callable
+from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
 from pydantic_core import PydanticCustomError
@@ -48,7 +48,6 @@ from jacobian.math.combinatorics.posets.core._models import (
     IncomparablePair,
     LinearExtensionCountResult,
     MatchingEdge,
-    MobiusContribution,
     MobiusFunctionResult,
     MobiusScope,
     MobiusValue,
@@ -75,7 +74,7 @@ from jacobian.math.combinatorics.posets.core._models import (
 )
 
 
-def _run_admission(admission: Any) -> None:
+def _run_admission(admission: Callable[[], None]) -> None:
     """Expose owner admission as a typed native-domain failure."""
 
     try:
@@ -351,12 +350,6 @@ def _admit_antichain_profile(poset: FinitePoset) -> None:
         )
 
 
-def _networkx() -> Any:
-    """Load the maintained graph backend only when a poset operation runs."""
-
-    return importlib.import_module("networkx")
-
-
 def materialize_finite_poset(
     elements: tuple[str, ...],
     relation: tuple[PresentationPair, ...],
@@ -433,11 +426,12 @@ def materialize_finite_poset(
 
 def width(poset: FinitePoset) -> PosetWidthResult:
     _admit_canonical_poset(poset)
-    nx = _networkx()
+    import networkx as nx
+
     elements = poset.elements
     left_nodes = tuple(("L", element) for element in elements)
     right_nodes = tuple(("R", element) for element in elements)
-    graph = nx.Graph()
+    graph: nx.Graph[tuple[str, str]] = nx.Graph()
     graph.add_nodes_from(left_nodes, bipartite=0)
     graph.add_nodes_from(right_nodes, bipartite=1)
     graph.add_edges_from(
@@ -539,86 +533,48 @@ def mobius_function(
 ) -> MobiusFunctionResult:
     _admit_canonical_poset(poset)
     _run_admission(lambda: _require_mobius_intervals(poset, scope, intervals))
-    return _compute_mobius(poset, scope, intervals, include_recurrence=False)
+    predecessors: dict[str, set[str]] = {label: set() for label in poset.elements}
+    for pair in poset.strict_order_pairs:
+        predecessors[pair.upper].add(pair.lower)
 
-
-def _compute_mobius(
-    poset: FinitePoset,
-    scope: MobiusScope,
-    intervals: tuple[PosetInterval, ...],
-    *,
-    include_recurrence: bool,
-) -> MobiusFunctionResult:
-    nx = _networkx()
-    graph = nx.DiGraph()
-    graph.add_nodes_from(poset.elements)
-    graph.add_edges_from((pair.lower, pair.upper) for pair in poset.strict_order_pairs)
-    topological = tuple(nx.lexicographical_topological_sort(graph, key=str))
-    topological_position = {element: index for index, element in enumerate(topological)}
-    closure = {(pair.lower, pair.upper) for pair in poset.strict_order_pairs}
-    mu: dict[tuple[str, str], int] = {}
-    contributions: dict[tuple[str, str], tuple[tuple[str, int], ...]] = {}
-    for lower_index, lower in enumerate(topological):
-        mu[(lower, lower)] = 1
-        contributions[(lower, lower)] = ()
-        for upper in topological[lower_index + 1 :]:
-            if (lower, upper) not in closure:
-                continue
-            terms = tuple(
-                sorted(
-                    (middle, mu[(lower, middle)])
-                    for middle in topological[: topological_position[upper]]
-                    if middle == lower
-                    or ((lower, middle) in closure and (middle, upper) in closure)
-                )
-            )
-            mu[(lower, upper)] = -sum(value for _, value in terms)
-            contributions[(lower, upper)] = terms
-
-    if scope is MobiusScope.COMPLETE_MATRIX:
-        requested = tuple(
-            sorted(
-                (lower, upper)
-                for lower in poset.elements
-                for upper in poset.elements
-                if lower == upper or (lower, upper) in closure
-            )
-        )
-        result_intervals: tuple[PosetInterval, ...] = ()
+    complete = scope is MobiusScope.COMPLETE_MATRIX
+    requested: dict[str, set[str]] = {}
+    if complete:
+        requested = {label: {label} for label in poset.elements}
+        for pair in poset.strict_order_pairs:
+            requested[pair.lower].add(pair.upper)
     else:
-        requested = tuple(
-            sorted((interval.lower, interval.upper) for interval in intervals)
+        for interval in intervals:
+            requested.setdefault(interval.lower, set()).add(interval.upper)
+
+    values: list[MobiusValue] = []
+    for lower, uppers in sorted(requested.items()):
+        support = uppers
+        if not complete:
+            # Each requested interval needs only its own earlier recurrence terms.
+            support = uppers.union(*(predecessors[upper] for upper in uppers))
+            support = {upper for upper in support if lower in predecessors[upper]}
+        # If x < y then every predecessor of x, and x itself, precedes y.
+        row = {lower: 1}
+        for upper in sorted(
+            support - {lower}, key=lambda label: (len(predecessors[label]), label)
+        ):
+            row[upper] = -sum(
+                row[middle] for middle in predecessors[upper] & row.keys()
+            )
+        values.extend(
+            MobiusValue(lower=lower, upper=upper, value=row[upper])
+            for upper in sorted(uppers)
         )
-        result_intervals = tuple(
-            PosetInterval(lower=lower, upper=upper) for lower, upper in requested
-        )
-    values = tuple(
-        MobiusValue(
-            lower=lower,
-            upper=upper,
-            value=mu[(lower, upper)],
-            recurrence_contributions=(
-                tuple(
-                    MobiusContribution(intermediate=middle, value=value)
-                    for middle, value in contributions[(lower, upper)]
-                )
-                if include_recurrence
-                else None
-            ),
-        )
-        for lower, upper in requested
-    )
     return MobiusFunctionResult(
         poset_digest=poset.poset_digest,
         element_order=poset.elements,
         scope=scope,
-        intervals=result_intervals,
-        values=values,
-        completeness=(
-            "COMPLETE_MATRIX"
-            if scope is MobiusScope.COMPLETE_MATRIX
-            else "SELECTED_INTERVALS"
+        intervals=tuple(
+            sorted(intervals, key=lambda interval: (interval.lower, interval.upper))
         ),
+        values=tuple(values),
+        completeness="COMPLETE_MATRIX" if complete else "SELECTED_INTERVALS",
     )
 
 

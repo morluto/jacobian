@@ -56,6 +56,12 @@ def test_catalog_need_accepts_a_concise_mathematical_description() -> None:
     assert card.description == long_text
 
 
+def test_catalog_need_rejects_unpaired_surrogates() -> None:
+    with pytest.raises(ValidationError) as error:
+        OperationMatchRequest(need="matrix determinant " + chr(0xD800))
+    assert _error_type(error.value) == "catalog.surrogate_need"
+
+
 def test_discovery_page_metadata_is_bound_to_returned_matches() -> None:
     base = {
         "need": "gcd",

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 from sympy import Integer
@@ -15,6 +15,7 @@ from jacobian.canonical import (
     canonicalize_json,
     encode_strict_json,
     format_canonical_integer,
+    loads_strict_json,
     sha256_digest,
     strict_json_object_size,
 )
@@ -236,8 +237,6 @@ def test_scaled_rationals_have_the_same_canonical_bytes(
 
 
 def test_strict_decoder_enforces_its_configured_depth() -> None:
-    from jacobian.canonical import loads_strict_json
-
     limits = CanonicalLimits(max_depth=2)
     assert loads_strict_json("[[0]]", limits=limits) == [[0]]
     with pytest.raises(CanonicalizationError, match="depth"):
@@ -245,14 +244,47 @@ def test_strict_decoder_enforces_its_configured_depth() -> None:
 
 
 def test_strict_decoder_reports_oversized_numeric_literals_as_encoding_errors() -> None:
-    from jacobian.canonical import loads_strict_json
-
     with pytest.raises(CanonicalizationError):
         loads_strict_json("9" * 5000)
 
 
 def test_strict_decoder_reports_invalid_unicode_as_encoding_error() -> None:
-    from jacobian.canonical import loads_strict_json
-
     with pytest.raises(CanonicalizationError, match="UTF-8"):
         loads_strict_json('"\ud800"')
+
+
+@pytest.mark.property
+@given(
+    units=st.lists(
+        st.one_of(
+            st.integers(0xD7FD, 0xD802),
+            st.integers(0xDBFD, 0xDC02),
+            st.integers(0xDFFD, 0xE002),
+            st.integers(0, 0xFFFF),
+        ),
+        min_size=1,
+        max_size=8,
+    ),
+)
+@example(units=[0xD800])
+@example(units=[0xDC00])
+@example(units=[0xDBFF, 0xDFFF])
+def test_escaped_json_strings_follow_utf16_pairing_rules(units: list[int]) -> None:
+    encoded_units = b"".join(unit.to_bytes(2, "big") for unit in units)
+    quoted = '"' + "".join(f"\\u{unit:04x}" for unit in units) + '"'
+    document = "{" + quoted + ":[" + quoted + "]}"
+    try:
+        scalar_text = encoded_units.decode("utf-16-be")
+    except UnicodeDecodeError:
+        # Check both positions independently. An invalid key must not mask an invalid value.
+        for source in ("{" + quoted + ":0}", "[" + quoted + "]"):
+            with pytest.raises(CanonicalizationError, match="UTF-8"):
+                loads_strict_json(source)
+        native_key = {"".join(map(chr, units)): 0}
+        for encode in (encode_strict_json, canonicalize_json):
+            with pytest.raises(CanonicalizationError):
+                encode(native_key)
+    else:
+        value = loads_strict_json(document)
+        assert value == {scalar_text: [scalar_text]}
+        assert loads_strict_json(encode_strict_json(value)) == value

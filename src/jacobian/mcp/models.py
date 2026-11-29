@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, ConfigDict, Field, RootModel, StrictInt
+from pydantic import (
+    AfterValidator,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    RootModel,
+    StrictInt,
+)
 
 from jacobian._models import StrictModel
 from jacobian.backends import BackendAvailability
@@ -18,6 +25,17 @@ from jacobian.catalog.models import (
 def _require_nonblank_need(value: str) -> str:
     if not value.strip():
         raise ValueError("need must contain a non-whitespace character")
+    return value
+
+
+def _require_surrogate_free_need(value: Any) -> Any:
+    # A before-validator: pydantic's constrained str parser already rejects
+    # lone surrogates with its own diagnostic, so check first to keep the
+    # owner-authored rejection stable across pydantic releases.
+    if isinstance(value, str) and any(
+        0xD800 <= ord(character) <= 0xDFFF for character in value
+    ):
+        raise ValueError("need must not contain unpaired Unicode surrogates")
     return value
 
 
@@ -36,6 +54,7 @@ OperationNeed = Annotated[
             "not replace a supplied named property only with its expanded definition."
         ),
     ),
+    BeforeValidator(_require_surrogate_free_need),
     AfterValidator(_require_nonblank_need),
 ]
 OperationNamespace = Annotated[

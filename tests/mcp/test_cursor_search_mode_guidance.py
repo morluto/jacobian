@@ -2,6 +2,8 @@
 
 import asyncio
 
+from mcp.types import TextContent
+
 from jacobian.mcp.server import create_server
 from mcp import Client
 
@@ -54,5 +56,26 @@ def test_cursor_guidance_and_search_mode_recovery() -> None:
             assert restarted.structured_content["kind"] == "matches"
             assert restarted.structured_content["search_mode"] == "broad"
             assert restarted.structured_content["matches"]
+
+    asyncio.run(scenario())
+
+
+def test_surrogate_need_is_rejected_before_cursor_encoding() -> None:
+    async def scenario() -> None:
+        async with Client(create_server(), raise_exceptions=False) as client:
+            response = await client.call_tool(
+                "math.find",
+                {
+                    "query": "matrix determinant " + chr(0xD800),
+                    "search_mode": "broad",
+                    "limit": 1,
+                },
+            )
+            assert response.is_error is True
+            assert any(
+                "unpaired Unicode surrogates" in item.text
+                for item in response.content
+                if isinstance(item, TextContent)
+            )
 
     asyncio.run(scenario())

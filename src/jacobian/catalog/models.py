@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import BeforeValidator, Field, StringConstraints, model_validator
 from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel
@@ -64,6 +64,19 @@ def _validation_error(reason: str, message: str) -> PydanticCustomError:
     return PydanticCustomError(f"catalog.{reason}", message)
 
 
+def _require_surrogate_free_need(value: Any) -> Any:
+    # A before-validator: pydantic's constrained str parser already rejects
+    # lone surrogates with its own diagnostic, so check first to keep the
+    # owner-authored rejection stable across pydantic releases.
+    if isinstance(value, str) and any(
+        0xD800 <= ord(character) <= 0xDFFF for character in value
+    ):
+        raise _validation_error(
+            "surrogate_need", "need must not contain unpaired Unicode surrogates"
+        )
+    return value
+
+
 class OperationExample(StrictModel):
     """One operator-authored, schema-valid example."""
 
@@ -84,7 +97,9 @@ class OperationExample(StrictModel):
 class OperationMatchRequest(StrictModel):
     """Local mathematical need to match against the installed portfolio."""
 
-    need: str = Field(min_length=1, max_length=4_096)
+    need: Annotated[str, BeforeValidator(_require_surrogate_free_need)] = Field(
+        min_length=1, max_length=4_096
+    )
     namespace: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,127}$",

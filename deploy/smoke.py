@@ -16,18 +16,19 @@ class TransientSmokeError(RuntimeError):
 
 
 def _leaves(exc: BaseException) -> Iterable[BaseException]:
-    if isinstance(exc, BaseExceptionGroup):
-        for nested in exc.exceptions:
-            yield from _leaves(nested)
-        return
-    yield exc
+    pending = [exc]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(reversed(current.exceptions))
+        else:
+            yield current
 
 
 def is_transient_transport_failure(exc: BaseException) -> bool:
     """Return true only when every failure is a retryable transport problem."""
 
-    leaves = tuple(_leaves(exc))
-    return bool(leaves) and all(_is_transient_leaf(leaf) for leaf in leaves)
+    return all(map(_is_transient_leaf, _leaves(exc)))
 
 
 def _is_transient_leaf(exc: BaseException) -> bool:
@@ -53,12 +54,15 @@ async def raise_for_http_error(response: httpx2.Response) -> None:
 def exit_for_smoke_failure(label: str, exc: BaseException) -> None:
     """Print one bounded diagnostic and exit with stable retry semantics."""
 
-    leaves = tuple(_leaves(exc))
-    detail = "; ".join(
-        dict.fromkeys(str(leaf) or type(leaf).__name__ for leaf in leaves)
-    )
+    messages: dict[str, None] = {}
+    retryable = True
+    for leaf in _leaves(exc):
+        messages[str(leaf) or type(leaf).__name__] = None
+        if not _is_transient_leaf(leaf):
+            retryable = False
+    detail = "; ".join(messages)
     print(f"{label} failed: {detail}", file=sys.stderr)
-    raise SystemExit(TRANSIENT_SMOKE_EXIT if is_transient_transport_failure(exc) else 1)
+    raise SystemExit(TRANSIENT_SMOKE_EXIT if retryable else 1)
 
 
 __all__ = [

@@ -15,6 +15,7 @@ from jacobian._execution import (
     BackendFailureReason,
     OperationBackendError,
     OperationExecutionTimeoutError,
+    OperationPhaseLease,
     lease_operation_phases,
     request_checkpoint,
     require_execution_deadline,
@@ -87,8 +88,14 @@ def _admit_graph_isomorphism(request: GraphIsomorphismRequest) -> None:
 def _vertex_mapping(
     graph_a: SimpleGraph,
     graph_b: SimpleGraph,
-) -> list[VertexMappingPair] | None:
-    """Return a worker-derived witness, or ``None`` when absent.
+) -> tuple[list[VertexMappingPair] | None, OperationPhaseLease]:
+    """Return a worker-derived witness and its winning phase lease.
+
+    The witness is ``None`` when the worker reports a completed negative
+    decision. The caller keeps the lease through result construction: the
+    result constructor revalidates both graphs and the witness, and that work
+    can cross a local cutoff an enclosing request with a later bound would
+    otherwise miss.
 
     VF2 is deliberately isolated because its search cannot be interrupted in
     the host process. A stopped or malformed worker raises an operational
@@ -172,7 +179,7 @@ def _vertex_mapping(
         mapping = response["mapping"] if response["ok"] is True else None
         if mapping is None:
             if response.get("ok") is True:
-                return None
+                return None, lease
             raise ValueError("worker reported a failure")
         if not isinstance(mapping, list):
             raise ValueError("worker mapping is malformed")
@@ -200,7 +207,7 @@ def _vertex_mapping(
     if not _is_isomorphism_mapping(graph_a, graph_b, witness):
         raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
     request_checkpoint("after graph isomorphism response validation", lease=lease)
-    return list(witness)
+    return list(witness), lease
 
 
 def decide_graph_isomorphism(
@@ -208,20 +215,23 @@ def decide_graph_isomorphism(
 ) -> GraphIsomorphismResult:
     """Decide whether two simple graphs are isomorphic."""
     _admit_graph_isomorphism(request)
-    mapping = _vertex_mapping(request.graph_a, request.graph_b)
+    mapping, lease = _vertex_mapping(request.graph_a, request.graph_b)
     if mapping is None:
-        return GraphIsomorphismResult(
+        result = GraphIsomorphismResult(
             graph_a=request.graph_a,
             graph_b=request.graph_b,
             status="NOT_ISOMORPHIC",
             vertex_mapping=(),
         )
-    return GraphIsomorphismResult(
-        graph_a=request.graph_a,
-        graph_b=request.graph_b,
-        status="ISOMORPHIC",
-        vertex_mapping=tuple(mapping),
-    )
+    else:
+        result = GraphIsomorphismResult(
+            graph_a=request.graph_a,
+            graph_b=request.graph_b,
+            status="ISOMORPHIC",
+            vertex_mapping=tuple(mapping),
+        )
+    request_checkpoint("after graph isomorphism result construction", lease=lease)
+    return result
 
 
 def verify_graph_isomorphism(claim: GraphIsomorphismResult) -> bool:

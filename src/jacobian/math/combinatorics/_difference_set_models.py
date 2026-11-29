@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections import Counter
 from dataclasses import dataclass
 from functools import partial
@@ -13,10 +12,13 @@ from pydantic_core import PydanticCustomError
 
 from jacobian._exact import DecimalIntegerEncoding
 from jacobian._models import StrictModel
+from jacobian.math.combinatorics._difference_set_extension import (
+    MAX_CYCLIC_DIFFERENCE_SET_MODULUS,
+    MAX_DIFFERENCE_SET_ADDITIONAL_ELEMENTS,
+    MAX_DIFFERENCE_SET_EXTENSION_CANDIDATES,
+    _ExtensionSearch,
+)
 
-MAX_CYCLIC_DIFFERENCE_SET_MODULUS = 4_096
-MAX_DIFFERENCE_SET_EXTENSION_CANDIDATES = 50_000
-MAX_DIFFERENCE_SET_ADDITIONAL_ELEMENTS = 3
 # An ``AdditiveInteger`` canonical string is at most
 # ``MAX_ADDITIVE_INTEGER_LENGTH`` characters: a positive value may use every
 # character for digits, while a negative value spends one character on the
@@ -365,8 +367,8 @@ class CyclicDifferenceSetExtensionResult(StrictModel):
 
     @model_validator(mode="after")
     def bind_extension_claim(self) -> Self:
-        expected_modulus = self.target_order * (self.target_order - 1) + 1
-        if self.modulus != expected_modulus:
+        search = _ExtensionSearch(self.base_residues, self.target_order)
+        if self.modulus != search.modulus:
             raise _difference_set_validation_error(
                 "combinatorics.extension_invariant",
                 "extension modulus must equal k(k-1)+1",
@@ -378,16 +380,12 @@ class CyclicDifferenceSetExtensionResult(StrictModel):
                 "combinatorics.extension_invariant",
                 "extension base residues must be canonical",
             )
-        additional = self.target_order - len(self.base_residues)
-        if additional < 0:
+        if not 0 <= search.additional <= MAX_DIFFERENCE_SET_ADDITIONAL_ELEMENTS:
             raise _difference_set_validation_error(
                 "combinatorics.extension_invariant",
-                "extension target order must contain the retained base",
+                "extension target order must contain the base within the added-element bound",
             )
-        expected_candidates = math.comb(
-            self.modulus - len(self.base_residues), additional
-        )
-        if self.candidate_space_size != expected_candidates:
+        if self.candidate_space_size != search.candidate_count:
             raise _difference_set_validation_error(
                 "combinatorics.extension_invariant",
                 "extension candidate-space size must match the retained source",
@@ -420,6 +418,11 @@ class CyclicDifferenceSetExtensionResult(StrictModel):
             raise _difference_set_validation_error(
                 "combinatorics.extension_invariant",
                 "negative extension decisions cannot carry a witness",
+            )
+        elif search.find() is not None:
+            raise _difference_set_validation_error(
+                "combinatorics.extension_invariant",
+                "retained source admits a perfect extension",
             )
         return self
 

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import subprocess
+from itertools import combinations
 from pathlib import Path
 
 import pytest
 from tools.check_doc_commands import DEFAULT_DOCUMENTS, validate_documents
-from tools.makefile_catalog import MakefileCatalogError, discover_makefiles
+from tools.makefile_catalog import MakefileCatalogError, read_makefile
 
 
 def _write_fixture(
@@ -101,22 +103,22 @@ def test_validates_targets_and_required_variables_from_literal_includes(
 def test_rejects_dynamic_escaping_missing_and_cyclic_includes(tmp_path: Path) -> None:
     (tmp_path / "Makefile").write_text("include $(FRAGMENT)\n", encoding="utf-8")
     with pytest.raises(MakefileCatalogError, match="dynamic"):
-        discover_makefiles(tmp_path)
+        read_makefile(tmp_path)
 
     (tmp_path / "Makefile").write_text("include missing.mk\n", encoding="utf-8")
     with pytest.raises(MakefileCatalogError, match="missing"):
-        discover_makefiles(tmp_path)
+        read_makefile(tmp_path)
 
     (tmp_path / "Makefile").write_text("include ../outside.mk\n", encoding="utf-8")
     with pytest.raises(MakefileCatalogError, match="escapes"):
-        discover_makefiles(tmp_path)
+        read_makefile(tmp_path)
 
     (tmp_path / "Makefile").write_text("include make/child.mk\n", encoding="utf-8")
     child = tmp_path / "make" / "child.mk"
     child.parent.mkdir()
-    child.write_text("include ../Makefile\n", encoding="utf-8")
+    child.write_text("include Makefile\n", encoding="utf-8")
     with pytest.raises(MakefileCatalogError, match="cyclic"):
-        discover_makefiles(tmp_path)
+        read_makefile(tmp_path)
 
 
 def test_reports_unknown_target_and_missing_test_path(tmp_path: Path) -> None:
@@ -226,3 +228,44 @@ def test_flags_required_variables_in_make_prerequisites(tmp_path: Path) -> None:
 
     assert any("make target harbor-oracle-task requires DATASET" in f for f in failures)
     assert any("make target harbor-oracle-task requires TASKS" in f for f in failures)
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        "entry: left\nentry: right\n",
+        "entry: left # right\n",
+        "entry: left\nleft: right\nright: left\n",
+        "entry other: left | right\n",
+        'include make/first.mk\nleft:\n\t@test -n "$(R)"\n',
+    ],
+)
+def test_documented_required_variables_agree_with_make(
+    tmp_path: Path, rules: str
+) -> None:
+    fragment = tmp_path / "make"
+    fragment.mkdir()
+    (fragment / "first.mk").write_text("include make/base.mk\n", encoding="utf-8")
+    (fragment / "base.mk").write_text(
+        'entry: left\nleft:\n\t@test -n "$(L)"\n', encoding="utf-8"
+    )
+    guards = 'left:\n\t@test -n "$(L)"\nright:\n\t@test -n "$(R)"\n'
+    (tmp_path / "Makefile").write_text(guards + rules, encoding="utf-8")
+    doc = tmp_path / "guide.md"
+    for count in range(3):
+        for supplied in combinations(("L", "R"), count):
+            bindings = [name + "=1" for name in supplied]
+            for target in ("entry", "left", "right"):
+                doc.write_text(
+                    "```sh\n" + " ".join(["make", target, *bindings]) + "\n```\n"
+                )
+                observed = subprocess.run(
+                    ["make", "-s", target, *bindings],
+                    cwd=tmp_path,
+                    capture_output=True,
+                    env={"PATH": "/usr/bin:/bin"},
+                    check=False,
+                )
+                assert (validate_documents(tmp_path, (doc,)) == []) == (
+                    observed.returncode == 0
+                )

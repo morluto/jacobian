@@ -203,12 +203,15 @@ class LinearRationalSolutionResult(StrictModel):
         cls,
         *,
         system: LinearRationalSystem,
-        status: Literal["SOLUTION", "INCONSISTENT"],
-        values: tuple[CanonicalRational, ...] | None = None,
+        values: tuple[CanonicalRational, ...] | None,
     ) -> Self:
         """Construct a result from the owner-local bounded solver output."""
 
-        return cls.model_construct(system=system, status=status, values=values)
+        return cls.model_construct(
+            system=system,
+            status="INCONSISTENT" if values is None else "SOLUTION",
+            values=values,
+        )
 
 
 class LinearRationalInconsistencyResult(StrictModel):
@@ -231,7 +234,9 @@ class LinearRationalInconsistencyResult(StrictModel):
     @model_validator(mode="after")
     def bind_witness_to_source(self) -> Self:
         produced = self.status == "INCONSISTENT"
-        if produced != (self.left_witness is not None and self.rhs_pairing is not None):
+        if (self.left_witness is not None) != produced or (
+            self.rhs_pairing is not None
+        ) != produced:
             raise _validation_error(
                 "invariant_mismatch",
                 "inconsistency witness must agree with the result status",
@@ -253,15 +258,16 @@ class LinearRationalInconsistencyResult(StrictModel):
         cls,
         *,
         system: LinearRationalSystem,
-        status: Literal["INCONSISTENT", "CONSISTENT"],
-        left_witness: tuple[CanonicalRational, ...] | None = None,
-        rhs_pairing: CanonicalRational | None = None,
+        separator: tuple[tuple[CanonicalRational, ...], CanonicalRational] | None,
     ) -> Self:
         """Construct a result from the owner-local bounded solver output."""
 
+        if separator is None:
+            return cls.model_construct(system=system, status="CONSISTENT")
+        left_witness, rhs_pairing = separator
         return cls.model_construct(
             system=system,
-            status=status,
+            status="INCONSISTENT",
             left_witness=left_witness,
             rhs_pairing=rhs_pairing,
         )

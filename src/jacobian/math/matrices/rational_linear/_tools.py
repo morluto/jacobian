@@ -16,30 +16,16 @@ from jacobian.math.matrices.rational_linear.operations import (
 def compute_rational_solution(
     request: LinearRationalSolutionFindRequest,
 ) -> LinearRationalSolutionResult:
-    values = solve(request.system)
-    if values is None:
-        return LinearRationalSolutionResult._from_kernel(
-            system=request.system, status="INCONSISTENT"
-        )
     return LinearRationalSolutionResult._from_kernel(
-        system=request.system, status="SOLUTION", values=values
+        system=request.system, values=solve(request.system)
     )
 
 
 def compute_rational_inconsistency(
     request: LinearRationalInconsistencyFindRequest,
 ) -> LinearRationalInconsistencyResult:
-    witness = inconsistency_witness(request.system)
-    if witness is None:
-        return LinearRationalInconsistencyResult._from_kernel(
-            system=request.system, status="CONSISTENT"
-        )
-    left_witness, rhs_pairing = witness
     return LinearRationalInconsistencyResult._from_kernel(
-        system=request.system,
-        status="INCONSISTENT",
-        left_witness=left_witness,
-        rhs_pairing=rhs_pairing,
+        system=request.system, separator=inconsistency_witness(request.system)
     )
 
 

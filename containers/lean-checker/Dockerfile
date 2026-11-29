@@ -12,6 +12,8 @@ LABEL org.opencontainers.image.description="Pinned Lean compiler for independent
 LABEL io.jacobian.lean.version=${LEAN_VERSION}
 LABEL io.jacobian.lean.archive-sha256=${LEAN_ARCHIVE_SHA256}
 
+ENV PATH=/opt/lean/lean-${LEAN_VERSION}-linux/bin:$PATH
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl libgmp10 zstd \
     && rm -rf /var/lib/apt/lists/* \
@@ -21,7 +23,7 @@ RUN apt-get update \
     && printf '%s  %s\n' "$LEAN_ARCHIVE_SHA256" /opt/lean/lean.tar.zst | sha256sum -c - \
     && tar --use-compress-program=unzstd -xf /opt/lean/lean.tar.zst -C /opt/lean \
     && rm /opt/lean/lean.tar.zst \
-    && /opt/lean/lean-${LEAN_VERSION}-linux/bin/lean --version \
+    && lean --version \
     && python -m pip install --no-cache-dir \
       attrs==26.1.0 \
       jsonschema==4.26.0 \
@@ -30,7 +32,6 @@ RUN apt-get update \
       rpds-py==2026.6.3 \
       typing-extensions==4.16.0
 
-ENV PATH=/opt/lean/lean-4.31.0-linux/bin:$PATH
 ENV PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app

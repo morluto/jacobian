@@ -6,9 +6,15 @@ from itertools import combinations
 from math import lcm
 
 from jacobian._exact import CanonicalRational
+from jacobian._execution import lease_operation_phases, require_execution_deadline
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
+)
+from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_checks import (
+    _check_for_larger_witness,
+    _singleton_exclusions,
+    _ThresholdEvidence,
 )
 from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
     MAX_EDGES,
@@ -81,7 +87,7 @@ def _admit_independence(hypergraph: FiniteHypergraph) -> tuple[str, ...] | None:
     # 12,000 edges and 36,000 incidences. Singleton constraints force these
     # exclusions; if they hit every edge, all remaining vertices attain the
     # resulting upper bound. No greedy scan or solver encoding is needed.
-    forbidden = {members[0] for _, members in hypergraph.edges if len(members) == 1}
+    forbidden = _singleton_exclusions(hypergraph)
     if all(
         any(vertex in forbidden for vertex in members)
         for _, members in hypergraph.edges
@@ -234,16 +240,11 @@ def independence_number(
     resource_budget = resource_budget or HypergraphIndependenceBudget()
     trivial_witness = _admit_independence(hypergraph)
     if trivial_witness is not None:
-        return HypergraphIndependenceResult._from_kernel(
+        return HypergraphIndependenceResult._complete(
             hypergraph=hypergraph,
             resource_budget=resource_budget,
-            status="EXACT",
-            independence_number=len(trivial_witness),
             incumbent_vertices=trivial_witness,
-            upper_bound=len(trivial_witness),
             solver_calls=0,
-            wall_budget_exhausted=False,
-            termination_reason="SPECIAL_CASE",
             detail="singleton-forbidden vertices hit every edge; all other vertices form a maximum independent set",
         )
 
@@ -257,44 +258,37 @@ def independence_number(
 def verify_independence_number(claim: HypergraphIndependenceResult) -> bool:
     """Verify an independence witness and, for exact claims, its optimum."""
 
-    try:
-        source_vertices = set(claim.hypergraph.vertices)
-        witness = claim.incumbent_vertices
-        witness_set = set(witness)
-        if (
-            len(witness_set) != len(witness)
-            or not witness_set <= source_vertices
-            or witness
-            != tuple(
-                vertex for vertex in claim.hypergraph.vertices if vertex in witness_set
-            )
-            or any(set(members) <= witness_set for _, members in claim.hypergraph.edges)
-            or claim.lower_bound != len(witness)
-            or not claim.lower_bound <= claim.upper_bound <= len(source_vertices)
-        ):
-            return False
-        if claim.status == "UNKNOWN":
-            return False
-
-    except (AttributeError, TypeError):
+    if not isinstance(claim, HypergraphIndependenceResult) or not isinstance(
+        claim.resource_budget, HypergraphIndependenceBudget
+    ):
         return False
-    try:
-        expected = independence_number(claim.hypergraph, claim.resource_budget)
-    except OperationResourceAdmissionError:
-        raise
-    except OperationDomainValidationError:
-        return False
-    if expected.status != "EXACT":
-        raise OperationResourceAdmissionError(
-            location=("claim",),
-            code="hypergraph.independence_number.verification_incomplete",
-            message="verification could not establish the claimed independence optimum",
-        )
-    return (
-        claim.independence_number == expected.independence_number
-        and claim.lower_bound == expected.lower_bound
-        and claim.upper_bound == expected.upper_bound
+    lease = lease_operation_phases(
+        claim.resource_budget.wall_seconds,
+        admitted_response_bytes=8192,
+        validation_work=0,
     )
+    try:
+        claim._require_source_claim()
+    except (AttributeError, TypeError, ValueError):
+        require_execution_deadline(lease.operation_deadline)
+        return False
+    if claim.status != "EXACT":
+        require_execution_deadline(lease.operation_deadline)
+        return False
+    evidence = _check_for_larger_witness(claim.hypergraph, claim.upper_bound)
+    require_execution_deadline(lease.operation_deadline)
+    if evidence is not _ThresholdEvidence.REQUIRES_SOLVER:
+        return evidence is _ThresholdEvidence.NO_LARGER_WITNESS
+    _admit_independence(claim.hypergraph)
+    from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_z3 import (
+        verify_independence_upper_bound,
+    )
+
+    proven = verify_independence_upper_bound(
+        claim.hypergraph, claim.upper_bound, deadline=lease.backend_deadline
+    )
+    require_execution_deadline(lease.operation_deadline)
+    return proven
 
 
 def _canonical_edges(

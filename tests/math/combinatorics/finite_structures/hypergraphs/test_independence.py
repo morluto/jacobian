@@ -454,8 +454,99 @@ def test_result_verifier_rejects_a_forged_source() -> None:
     )
     payload = result.model_dump(mode="json")
     payload["hypergraph"]["edges"] = []
-    forged = HypergraphIndependenceResult.model_validate_json(json.dumps(payload))
+    with pytest.raises(ValidationError, match="upper bound failed"):
+        HypergraphIndependenceResult.model_validate_json(json.dumps(payload))
+    forged = result.model_copy(
+        update={"hypergraph": FiniteHypergraph.model_validate(payload["hypergraph"])}
+    )
     assert not verify_independence_number(forged)
+
+
+def test_wire_independence_bounds_match_every_three_vertex_hypergraph() -> None:
+    vertices = ("a", "b", "c")
+    subsets = tuple(
+        group
+        for size in range(len(vertices) + 1)
+        for group in combinations(vertices, size)
+    )
+    for edge_mask in range(1 << (len(subsets) - 1)):
+        edges = tuple(
+            (f"e{index}", subset)
+            for index, subset in enumerate(subsets[1:])
+            if edge_mask & (1 << index)
+        )
+        graph = FiniteHypergraph(vertices=vertices, edges=edges)
+        optimum = len(_brute_force_witness(graph))
+        required_omissions = {members[0] for _, members in edges if len(members) == 1}
+        source_upper = len(vertices) - len(required_omissions)
+        for candidate in subsets:
+            size = len(candidate)
+            special = size == source_upper
+            payload = {
+                "hypergraph": graph.model_dump(mode="json"),
+                "resource_budget": {"wall_seconds": 5, "max_solver_calls": 8},
+                "status": "EXACT",
+                "independence_number": size,
+                "incumbent_vertices": candidate,
+                "lower_bound": size,
+                "upper_bound": size,
+                "solver_calls": 0 if special else 1,
+                "wall_budget_exhausted": False,
+                "termination_reason": "SPECIAL_CASE"
+                if special
+                else "OPTIMUM_ESTABLISHED",
+                "detail": "enumerated witness",
+            }
+            feasible = all(not set(members) <= set(candidate) for _, members in edges)
+            if feasible and size == optimum:
+                result = HypergraphIndependenceResult.model_validate_json(
+                    json.dumps(payload)
+                )
+                assert result.incumbent_vertices == candidate
+                assert verify_independence_number(result)
+            else:
+                with pytest.raises(ValidationError):
+                    HypergraphIndependenceResult.model_validate_json(
+                        json.dumps(payload)
+                    )
+
+
+def test_invalid_upper_bound_and_termination_cannot_escape_with_a_feasible_witness() -> (
+    None
+):
+    source = FiniteHypergraph(
+        vertices=("a", "b", "c", "d"),
+        edges=(("ab", ("a", "b")), ("ac", ("a", "c")), ("ad", ("a", "d"))),
+    )
+    assert len(_brute_force_witness(source)) == 3
+    payload = {
+        "hypergraph": source.model_dump(mode="json"),
+        "resource_budget": {"wall_seconds": 5, "max_solver_calls": 8},
+        "status": "UNKNOWN",
+        "incumbent_vertices": ("a",),
+        "lower_bound": 1,
+        "upper_bound": 3,
+        "solver_calls": 1,
+        "wall_budget_exhausted": False,
+        "termination_reason": "SOLVER_UNKNOWN",
+        "detail": "inconclusive threshold",
+    }
+    assert (
+        HypergraphIndependenceResult.model_validate_json(
+            json.dumps(payload)
+        ).upper_bound
+        == 3
+    )
+    for patch in (
+        {"upper_bound": 2},
+        {"termination_reason": "WALL_TIME"},
+        {"termination_reason": "SOLVER_CALL_LIMIT"},
+        {"solver_calls": 0},
+    ):
+        with pytest.raises(ValidationError):
+            HypergraphIndependenceResult.model_validate_json(
+                json.dumps({**payload, **patch})
+            )
 
 
 def test_distinct_unicode_sources_round_trip_without_normalization() -> None:

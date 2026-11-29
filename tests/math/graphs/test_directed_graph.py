@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from itertools import combinations, islice
+from itertools import combinations, islice, pairwise, permutations
+from typing import Any
 
 import networkx as nx
 import pytest
@@ -548,6 +549,93 @@ class TestCarrierParseEnvelope:
 # ---------------------------------------------------------------------------
 # Consumer-side claim verification
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("source", [False, 1.0, 0.5, -1, 3])
+def test_native_reachability_requires_an_integer_vertex(source: Any) -> None:
+    graph = DirectedGraph(vertex_count=3, edges=((0, 1),))
+    with pytest.raises(OperationDomainValidationError) as raised:
+        reachability(graph, source)
+    assert raised.value.errors()[0]["loc"] == ("source",)
+    assert not verify_reachability(
+        reachability(graph, 0).model_copy(update={"source": source})
+    )
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"edges": ((0, 3),)},
+        {"edges": ((False, 1),)},
+        {"edges": ((0, 1), (0, 1))},
+        {"edges": ([0, 1],)},
+        {"vertex_count": False},
+        {"vertex_count": 0},
+    ],
+)
+def test_native_traversal_admits_the_retained_graph(update: dict[str, Any]) -> None:
+    graph = DirectedGraph(vertex_count=3, edges=((0, 1),))
+    invalid = graph.model_copy(update=update)
+    with pytest.raises(OperationDomainValidationError):
+        dag_longest_path(invalid)
+    assert not verify_dag_longest_path(
+        dag_longest_path(graph).model_copy(update={"source": invalid})
+    )
+
+
+def test_claims_require_complete_partitions_and_path_witnesses() -> None:
+    graph = DirectedGraph(vertex_count=3, edges=((0, 1),))
+    reach = reachability(graph, 0)
+    assert not verify_reachability(
+        reach.model_copy(update={"reachable": (False, True)})
+    )
+    scc = strongly_connected_components(graph)
+    assert not verify_strongly_connected_components(
+        scc.model_copy(update={"components": (*scc.components, scc.components[0])})
+    )
+    quotient = condensation(graph)
+    assert not verify_condensation(
+        quotient.model_copy(update={"edges": quotient.edges * 2})
+    )
+    assert not verify_acyclic_order(
+        acyclic_order(graph).model_copy(update={"order": (0, 1)})
+    )
+    assert not verify_acyclic_order(
+        acyclic_order(graph).model_copy(update={"acyclic": 1})
+    )
+    longest = dag_longest_path(graph)
+    for path in ((99,), (0,), (False, True)):
+        assert not verify_dag_longest_path(longest.model_copy(update={"path": path}))
+
+
+def test_longest_path_witness_against_all_three_vertex_digraphs() -> None:
+    vertices = range(3)
+    arcs = tuple(permutations(vertices, 2))
+    for mask in range(1 << len(arcs)):
+        edges = tuple(edge for i, edge in enumerate(arcs) if mask & (1 << i))
+        graph = DirectedGraph(vertex_count=3, edges=edges)
+        result = dag_longest_path(graph)
+        cyclic = any(
+            all((p[i - 1], p[i]) in edges for i in range(len(p)))
+            for size in (2, 3)
+            for p in permutations(vertices, size)
+        )
+        if cyclic:
+            assert result.status == "NOT_APPLICABLE"
+        else:
+            paths = [
+                p
+                for size in range(1, 4)
+                for p in permutations(vertices, size)
+                if all(edge in edges for edge in pairwise(p))
+            ]
+            expected = min(paths, key=lambda p: (-len(p), p))
+            assert result.status == "ACYCLIC"
+            assert (result.maximum_edge_count, result.path) == (
+                len(expected) - 1,
+                expected,
+            )
+        assert verify_dag_longest_path(result)
 
 
 class TestClaimVerification:

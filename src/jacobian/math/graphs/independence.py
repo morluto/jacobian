@@ -10,7 +10,6 @@ from jacobian._execution import lease_operation_phases, require_execution_deadli
 from jacobian._models import StrictModel
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.graphs._independence_checks import _check_optimality, _Optimality
-from jacobian.math.graphs._independence_threshold import MAX_REFUTATION_BYTES
 from jacobian.math.graphs._input import SimpleUndirectedGraphInput
 from jacobian.math.graphs.values import SimpleUndirectedGraph
 
@@ -227,14 +226,12 @@ def verify_independence_number(
 ) -> bool:
     """Check an optimum claim, escalating unresolved components to exact feasibility."""
     from jacobian.math.graphs._independence_z3 import (
-        _independence_worker_stdout_limit,
+        _verification_stdout_limit,
         _verify_upper_bound,
     )
 
     budget = resource_budget or IndependenceNumberBudget()
-    stdout_limit = (
-        _independence_worker_stdout_limit(claim.graph) + 2 * MAX_REFUTATION_BYTES
-    )
+    stdout_limit = _verification_stdout_limit(claim.graph)
     work_limit = min(16_000_000, 4_000_000 * budget.wall_seconds)
     lease = lease_operation_phases(
         budget.wall_seconds,

@@ -15,20 +15,6 @@ class _Optimality(Enum):
     UNRESOLVED = auto()
 
 
-def _validation_work(graph: SimpleUndirectedGraph) -> int:
-    order = len(graph.vertices)
-    full, tail = divmod(order, _MAX_EXACT_COMPONENT_ORDER)
-    # The sum of exponential search sizes is maximized by packing the
-    # admitted component cutoff, including components created by peeling.
-    # Peeling costs at most quadratically many degree tests. Component walks
-    # and cycle tests are linear, and bipartite matching is polynomial.
-    return (
-        full * (1 << (_MAX_EXACT_COMPONENT_ORDER + 1))
-        + (1 << (tail + 1))
-        + order * (3 * order + len(graph.edges))
-    )
-
-
 def _small_optimum(mask: int, neighbors: list[int]) -> int:
     if not mask:
         return 0

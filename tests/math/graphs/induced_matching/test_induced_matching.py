@@ -1,14 +1,21 @@
 """Maximum induced matching tests."""
 
+import json
+from dataclasses import replace
 from itertools import combinations
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
+from jacobian._execution import OperationBackendError
+from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian.catalog.models import OperationResourceAdmissionError
+from jacobian.math.graphs import _independence_z3
 from jacobian.math.graphs.induced_matching._models import MaximumInducedMatchingResult
 from jacobian.math.graphs.induced_matching.operations import maximum_induced_matching
 from jacobian.math.graphs.values import SimpleUndirectedGraph
+from jacobian.process import BoundedProcessResult, run_bounded_process
 
 
 def test_path_five_has_two_edge_induced_matching() -> None:
@@ -96,6 +103,28 @@ def test_lexicographic_tie_break_handles_double_digit_edge_ids() -> None:
     result = maximum_induced_matching(graph)
     assert result.cardinality == 2
     assert result.selected_edge_ids == ("e0", "e11")
+
+
+def test_worker_cannot_substitute_a_later_maximum_induced_matching(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = SimpleUndirectedGraph(
+        vertices=("a", "b", "c"), edges=(("a", "b"), ("b", "c"))
+    )
+    # The edges share b, so both single-edge matchings are maximum and e0 is first.
+    genuine = maximum_induced_matching(graph)
+    assert genuine.cardinality == 1 and genuine.selected_edge_ids == ("e0",)
+
+    def substitute_witness(*args: Any, **kwargs: Any) -> BoundedProcessResult:
+        completed = run_bounded_process(*args, **kwargs)
+        assert completed.returncode == 0
+        claim = json.loads(completed.stdout)["result"]
+        claim["witness"] = [1]
+        return replace(completed, stdout=encode_worker_result_frame(claim))
+
+    monkeypatch.setattr(_independence_z3, "run_bounded_process", substitute_witness)
+    with pytest.raises(OperationBackendError):
+        maximum_induced_matching(graph)
 
 
 def test_complete_bipartite_graph_has_one_edge_induced_matching() -> None:
@@ -234,6 +263,17 @@ def test_double_digit_conflict_ids_are_canonically_oriented() -> None:
         edges=tuple(("v0", f"v{i}") for i in range(1, 12)),
     )
     assert maximum_induced_matching(graph).cardinality == 1
+
+
+def test_128_edge_star_has_a_canonical_optimum_within_the_default_budget() -> None:
+    leaves = tuple(f"v{i:03}" for i in range(128))
+    graph = SimpleUndirectedGraph(
+        vertices=("hub", *leaves), edges=tuple(("hub", leaf) for leaf in leaves)
+    )
+    result = maximum_induced_matching(graph)
+    assert result.status == "EXACT"
+    assert result.selected_edge_ids == ("e0",)
+    assert result.induced_endpoint_graph.edges == (("hub", leaves[0]),)
 
 
 def test_oversized_conflict_graph_is_rejected_before_expansion() -> None:

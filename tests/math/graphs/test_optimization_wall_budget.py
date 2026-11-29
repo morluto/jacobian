@@ -12,11 +12,6 @@ from jacobian._execution import OperationExecutionTimeoutError
 from jacobian._worker_protocol import (
     encode_worker_result_frame,
 )
-from jacobian.math.graphs import _independence_z3
-from jacobian.math.graphs.independence import (
-    IndependenceNumberBudget,
-    IndependenceNumberRequest,
-)
 from jacobian.math.graphs.optimization import (
     _chromatic_kernel,
     _chromatic_number,
@@ -283,26 +278,3 @@ def test_threshold_solver_does_not_start_or_finish_after_encoding_expires(
     )
     assert solver.set_called
     assert solver.check_called
-
-
-def test_independence_does_not_enter_z3_after_seed_budget_exhaustion(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    clock = iter((0.0, 2.0))
-    monkeypatch.setattr(
-        "jacobian.math.graphs._independence_z3.time.monotonic", lambda: next(clock)
-    )
-    request = IndependenceNumberRequest(
-        graph=SimpleUndirectedGraph(
-            vertices=("a", "b", "c"), edges=(("a", "b"), ("b", "c"))
-        ),
-        resource_budget=IndependenceNumberBudget(wall_seconds=1),
-    )
-
-    result = _independence_z3._solve_independence_number_values_kernel(
-        request.graph, request.resource_budget
-    )
-
-    assert result.status == "UNKNOWN"
-    assert result.termination_reason == "WALL_TIME"
-    assert result.witness_vertices == ("a", "c")

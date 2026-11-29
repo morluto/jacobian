@@ -162,9 +162,18 @@ def test_mcp_publish_waits_for_the_npm_distribution_and_retries() -> None:
 
 
 @pytest.mark.parametrize("version,tag", [("1.2.3", "latest"), ("1.2.3-rc.2", "alpha")])
-@pytest.mark.parametrize("lookup", ["present", "E404", "E503"])
+@pytest.mark.parametrize(
+    "package,lookup",
+    [
+        ("present", "present"),
+        ("present", "E404"),
+        ("present", "E503"),
+        ("E404", "E404"),
+        ("E503", "E404"),
+    ],
+)
 def test_npm_release_writes_only_absent_versions(
-    tmp_path: Path, version: str, tag: str, lookup: str
+    tmp_path: Path, version: str, tag: str, package: str, lookup: str
 ) -> None:
     job = _job(_workflow(), "publish-npm")
     script = _named_step(job, "Publish npm distribution")["run"]
@@ -182,13 +191,22 @@ def test_npm_release_writes_only_absent_versions(
 npm() {
     if [[ "$1" != view ]]; then
         printf '%s\\n' "$*" >>writes
-    elif [[ "$2" == jacobian ]]; then
-        echo '{}'
-    elif [[ "$2" == "jacobian@$VERSION" && "$LOOKUP" == present ]]; then
-        echo "$VERSION"
+        return
+    fi
+    if [[ "$2" == jacobian ]]; then
+        local lookup="$PACKAGE"
+        local value='{}'
+    elif [[ "$2" == "jacobian@$VERSION" ]]; then
+        local lookup="$LOOKUP"
+        local value="$VERSION"
     else
-        printf '{"error":{"code":"%s","detail":"previous request returned E404"}}\\n' "$LOOKUP"
-        echo "npm error code $LOOKUP" >&2
+        return 2
+    fi
+    if [[ "$lookup" == present ]]; then
+        echo "$value"
+    else
+        printf '{"error":{"code":"%s","detail":"previous request returned E404"}}\\n' "$lookup"
+        echo "npm error code $lookup" >&2
         return 1
     fi
 }
@@ -196,7 +214,12 @@ npm() {
     run = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", registry + script],
         cwd=tmp_path,
-        env={"PATH": os.environ["PATH"], "VERSION": version, "LOOKUP": lookup},
+        env={
+            "PATH": os.environ["PATH"],
+            "VERSION": version,
+            "PACKAGE": package,
+            "LOOKUP": lookup,
+        },
         capture_output=True,
         text=True,
         timeout=10,
@@ -204,10 +227,10 @@ npm() {
     writes = tmp_path / "writes"
     assert (writes.read_text().splitlines() if writes.exists() else []) == (
         [f"publish artifacts/npm/package.tgz --access public --tag {tag}"]
-        if lookup == "E404"
+        if lookup == "E404" and package != "E503"
         else []
     )
-    assert (run.returncode == 0) == (lookup != "E503"), run.stderr
+    assert (run.returncode == 0) == ("E503" not in (package, lookup)), run.stderr
 
 
 def test_release_please_updates_all_mcp_server_versions() -> None:

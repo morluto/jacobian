@@ -48,16 +48,13 @@ def _make_requirements(root: Path) -> dict[str, set[str]]:
     """Read literal targets once and propagate their leading recipe guards."""
 
     dependents: dict[str, set[str]] = defaultdict(set)
-    recipes: dict[str, list[str]] = {}
+    rules: dict[str, list[tuple[bool, list[str]]]] = defaultdict(list)
     targets: tuple[str, ...] = ()
     recipe: list[str] = []
     physical_lines = iter(read_makefile(root).splitlines())
     for line in physical_lines:
         if line.startswith("\t"):
             if targets:
-                if not recipe:
-                    for target in targets:
-                        recipes[target] = recipe
                 recipe.append(line)
             continue
         while line.endswith("\\"):
@@ -74,6 +71,9 @@ def _make_requirements(root: Path) -> dict[str, set[str]]:
             or not all(MAKE_TARGET.fullmatch(n) for n in names_in_rule)
         ):
             continue
+        independent = rest.startswith(":")
+        if independent:
+            rest = rest[1:]
         if rest.startswith("="):
             continue
         targets = tuple(names_in_rule)
@@ -82,17 +82,27 @@ def _make_requirements(root: Path) -> dict[str, set[str]]:
         if separator:
             recipe.append(inline_recipe)
         for name in targets:
-            if separator:
-                recipes[name] = recipe
-            else:
-                recipes.setdefault(name, [])
+            rules[name].append((independent, recipe))
         for prerequisite in prerequisites.split():
             if MAKE_TARGET.fullmatch(prerequisite):
                 dependents[prerequisite].update(targets)
 
-    required = {name: _leading_required_vars(lines) for name, lines in recipes.items()}
+    required = {
+        name: _rule_guards(declarations) for name, declarations in rules.items()
+    }
     _propagate_guards(required, dependents)
     return required
+
+
+def _rule_guards(declarations: list[tuple[bool, list[str]]]) -> set[str]:
+    """Single-colon recipes replace earlier ones. Double-colon recipes all run."""
+    guards: set[str] = set()
+    for independent, lines in declarations:
+        if lines:
+            if not independent:
+                guards.clear()
+            guards.update(_leading_required_vars(lines))
+    return guards
 
 
 def _propagate_guards(
@@ -114,6 +124,8 @@ def _leading_required_vars(recipe_lines: list[str]) -> set[str]:
     required: set[str] = set()
     for line in recipe_lines:
         stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
         if stripped.startswith(("@if ", "if ")):
             break
         match = _REQUIRED_VAR.match(stripped)

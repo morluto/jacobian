@@ -234,6 +234,8 @@ def test_flags_required_variables_in_make_prerequisites(tmp_path: Path) -> None:
     "rules",
     [
         "entry: left\nentry: right\n",
+        'entry:: ; @test -n "$(L)"\nentry:: ; @true\n',
+        'entry: ;\n\t@test -n "$(L)"\n',
         "entry: left # right\n",
         "entry: left\nleft: right\nright: left\n",
         "entry other: left | right\n",

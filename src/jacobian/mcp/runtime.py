@@ -37,18 +37,4 @@ def _state(ctx: Context[Any, Any]) -> AppState:
     return state
 
 
-def _catalog(ctx: Context[Any, Any]) -> Catalog:
-    """Return the serving catalog for discovery and inspection."""
-
-    return _state(ctx).operation_catalog
-
-
-def _authorize(ctx: Context[Any, Any]) -> None:
-    """Run request-scoped authorization if the host provided one."""
-
-    callback = _state(ctx).authorize
-    if callback is not None:
-        callback()
-
-
 __all__ = ["AppState", "AuthenticationError"]

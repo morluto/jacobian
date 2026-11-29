@@ -271,19 +271,38 @@ def run_subsequential(
         )
     if len(word) > MAX_FST_WORD_LENGTH:
         _reject("word_length_exceeded", "input word exceeds the length bound", "word")
-    transition_bound = max(
-        (len(transition.output) for transition in transducer.transitions),
-        default=0,
-    )
-    final_bound = max(
-        (len(final.output) for final in transducer.final_outputs), default=0
-    )
-    if len(word) * transition_bound + final_bound > MAX_FST_RESULT_WORD_LENGTH:
-        _reject(
-            "run_output_exceeds_bound",
-            "subsequential output may exceed the result word bound",
-            "word",
+    transitions = _transition_map(transducer)
+    state = transducer.initial_state
+    states = [state]
+    pieces: list[tuple[int, ...]] = []
+    emitted = prefix_cells = 0
+    for symbol in word:
+        transition = transitions.get((state, symbol))
+        if transition is None:
+            break
+        state, piece = transition
+        states.append(state)
+        pieces.append(piece)
+        emitted += len(piece)
+        prefix_cells += emitted
+
+    consumed = len(pieces)
+    status: Literal["OUTPUT", "UNDEFINED_TRANSITION", "NONFINAL_DOMAIN_STATE"]
+    terminal = _final_output_map(transducer).get(state)
+    if consumed < len(word):
+        status = "UNDEFINED_TRANSITION"
+    elif terminal is None:
+        status = "NONFINAL_DOMAIN_STATE"
+    else:
+        status = "OUTPUT"
+    final_word = terminal if status == "OUTPUT" and terminal is not None else ()
+    if emitted + len(final_word) > MAX_FST_RESULT_WORD_LENGTH:
+        raise OperationResourceAdmissionError(
+            location=("word",),
+            code="finite_state_transducer.run_output_exceeds_bound",
+            message="the run exceeds the result word bound",
         )
+
     request_bytes = len(
         encode_strict_json(
             {
@@ -292,137 +311,35 @@ def run_subsequential(
             }
         )
     )
-    prefix_output_cells = sum(
-        min(prefix_length * transition_bound, MAX_FST_RESULT_WORD_LENGTH)
-        for prefix_length in range(len(word) + 1)
-    )
-    transition_output_cells = min(
-        len(word) * transition_bound, MAX_FST_RESULT_WORD_LENGTH
-    )
-    # Each output symbol is an integer in 0..31 (at most two digits and a
-    # separator).  The conservative estimate covers repeated prefix outputs,
-    # per-step output rows, state IDs, outer array syntax, all other output
-    # fields, and the request values echoed into the result.  Its units are
-    # retained scalar cells times a fixed per-cell allowance, folded with an
-    # exact encoded-request allocation proxy -- not a transport byte bound.
-    projected_result_size = (
-        request_bytes
-        + 3
-        * (
-            prefix_output_cells
-            + transition_output_cells
-            + 3 * MAX_FST_RESULT_WORD_LENGTH
-            + MAX_FST_WORD_LENGTH
-        )
-        + 12 * (len(word) + 1)
-        + 4096
-    )
-    if projected_result_size > MAX_FST_RUN_RESULT_SIZE:
+    # Symbols and state IDs each need at most two digits and a separator.
+    # Count every retained copy before allocating cumulative prefixes.
+    symbol_cells = prefix_cells + 2 * emitted + 2 * len(final_word)
+    projected_size = request_bytes + 3 * symbol_cells + 16 * (consumed + 1) + 4096
+    if projected_size > MAX_FST_RUN_RESULT_SIZE:
         raise OperationResourceAdmissionError(
             location=("transducer", "word"),
             code="finite_state_transducer.run_result_bytes_exceeded",
-            message=(
-                "the exact run trace may exceed the canonical result "
-                "representation size"
-            ),
+            message="the exact run trace may exceed the canonical result representation size",
         )
 
-    def result(
-        status: Literal["OUTPUT", "UNDEFINED_TRANSITION", "NONFINAL_DOMAIN_STATE"],
-        *,
-        output: tuple[int, ...],
-        final_state: int,
-        undefined_position: int | None,
-        partial_output: tuple[int, ...],
-        state_trace: tuple[int, ...],
-        transition_outputs: tuple[tuple[int, ...], ...],
-        cumulative_outputs: tuple[tuple[int, ...], ...],
-        final_output: tuple[int, ...],
-        obstruction_position: int | None,
-        obstruction_state: int | None,
-        obstruction_symbol: int | None,
-    ) -> SubseqRunResult:
-        return SubseqRunResult._from_kernel(
-            transducer=transducer,
-            word=word,
-            status=status,
-            output=output,
-            final_state=final_state,
-            undefined_position=undefined_position,
-            partial_output=partial_output,
-            state_trace=state_trace,
-            transition_outputs=transition_outputs,
-            cumulative_outputs=cumulative_outputs,
-            final_output=final_output,
-            obstruction_position=obstruction_position,
-            obstruction_state=obstruction_state,
-            obstruction_symbol=obstruction_symbol,
-        )
-
-    transitions = _transition_map(transducer)
-    finals = _final_output_map(transducer)
-    state = transducer.initial_state
-    accumulated: list[int] = []
-    state_trace = [state]
-    transition_outputs: list[tuple[int, ...]] = []
-    cumulative_outputs: list[tuple[int, ...]] = [()]
-    for pos, symbol in enumerate(word):
-        key = (state, symbol)
-        if key not in transitions:
-            return result(
-                "UNDEFINED_TRANSITION",
-                output=(),
-                final_state=state,
-                undefined_position=pos,
-                partial_output=tuple(accumulated),
-                state_trace=tuple(state_trace),
-                transition_outputs=tuple(transition_outputs),
-                cumulative_outputs=tuple(cumulative_outputs),
-                final_output=(),
-                obstruction_position=pos,
-                obstruction_state=state,
-                obstruction_symbol=symbol,
-            )
-        target, output = transitions[key]
-        accumulated.extend(output)
-        if len(accumulated) > MAX_FST_RESULT_WORD_LENGTH:
-            raise RuntimeError("admitted subsequential output exceeded its bound")
-        transition_outputs.append(output)
-        state = target
-        state_trace.append(state)
-        cumulative_outputs.append(tuple(accumulated))
-    if state not in finals:
-        return result(
-            "NONFINAL_DOMAIN_STATE",
-            output=(),
-            final_state=state,
-            undefined_position=None,
-            partial_output=tuple(accumulated),
-            state_trace=tuple(state_trace),
-            transition_outputs=tuple(transition_outputs),
-            cumulative_outputs=tuple(cumulative_outputs),
-            final_output=(),
-            obstruction_position=len(word),
-            obstruction_state=state,
-            obstruction_symbol=None,
-        )
-    final_word = finals[state]
-    accumulated.extend(final_word)
-    if len(accumulated) > MAX_FST_RESULT_WORD_LENGTH:
-        raise RuntimeError("admitted subsequential output exceeded its bound")
-    return result(
-        "OUTPUT",
-        output=tuple(accumulated),
+    prefixes: list[tuple[int, ...]] = [()]
+    for piece in pieces:
+        prefixes.append(prefixes[-1] + piece)
+    return SubseqRunResult._from_kernel(
+        transducer=transducer,
+        word=word,
+        status=status,
         final_state=state,
-        undefined_position=None,
-        partial_output=(),
-        state_trace=tuple(state_trace),
-        transition_outputs=tuple(transition_outputs),
-        cumulative_outputs=tuple(cumulative_outputs),
+        output=prefixes[-1] + final_word if status == "OUTPUT" else (),
+        partial_output=prefixes[-1] if status != "OUTPUT" else (),
+        state_trace=tuple(states),
+        transition_outputs=tuple(pieces),
+        cumulative_outputs=tuple(prefixes),
         final_output=final_word,
-        obstruction_position=None,
-        obstruction_state=None,
-        obstruction_symbol=None,
+        undefined_position=consumed if status == "UNDEFINED_TRANSITION" else None,
+        obstruction_position=None if status == "OUTPUT" else consumed,
+        obstruction_state=None if status == "OUTPUT" else state,
+        obstruction_symbol=word[consumed] if status == "UNDEFINED_TRANSITION" else None,
     )
 
 
@@ -1630,6 +1547,8 @@ def verify_subsequential_run(claim: SubseqRunResult) -> bool:
     try:
         expected = run_subsequential(claim.transducer, claim.word)
         return expected == claim
+    except OperationResourceAdmissionError:
+        raise
     except (TypeError, ValueError, OperationDomainValidationError):
         return False
 

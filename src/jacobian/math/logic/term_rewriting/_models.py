@@ -234,7 +234,19 @@ class NormalFormResult(StrictModel):
 
     @model_validator(mode="after")
     def require_exact_bounded_run(self) -> Self:
-        if self.status == "NORMAL_FORM" and self.next_step is not None:
+        if self.steps > self.max_steps or (
+            self.steps == 0 and self.term != self.source_term
+        ):
+            raise _validation_error(
+                "normal_form_shape", "normal form prefix disagrees with its step count"
+            )
+        if self.status == "STEP_LIMIT":
+            if self.steps != self.max_steps or self.next_step is None:
+                raise _validation_error(
+                    "normal_form_shape",
+                    "step limit requires an exhausted prefix and a next step",
+                )
+        elif self.next_step is not None:
             raise _validation_error(
                 "normal_form_shape", "a normal form cannot carry a next step"
             )

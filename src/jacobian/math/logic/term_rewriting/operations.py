@@ -35,6 +35,7 @@ from jacobian.math.logic.term_rewriting.values import (
     MAX_NORMAL_FORM_RESULT_NODES,
     MAX_REWRITE_APPLICATIONS,
     MAX_REWRITE_RESULT_NODES,
+    MAX_RULES,
     MAX_SUBSTITUTION_BINDINGS,
     MAX_TERM_NODES,
     RankedSignature,
@@ -408,6 +409,17 @@ def normal_form_result(
 ) -> NormalFormResult:
     """Run bounded canonical normalization after signature admission."""
 
+    if (
+        strategy != "LEFTMOST_OUTERMOST_RULE_ORDER"
+        or type(max_steps) is not int
+        or not 1 <= max_steps <= 1000
+        or not 1 <= len(rules) <= MAX_RULES
+    ):
+        raise OperationDomainValidationError(
+            location=("strategy", "max_steps", "rules"),
+            code="term_rewriting.normal_form_request",
+            message="normalization requires the declared strategy, 1 to 1000 steps and an admitted nonempty rule list",
+        )
     source_term = term
     _admit_terms(
         signature,
@@ -415,13 +427,15 @@ def normal_form_result(
         location=("term", "rules"),
     )
     _require_application_work(term, rules)
-    _require_rewrite_result_envelope(term, rules, None)
+    retained = _term_node_count(term) + sum(
+        _term_node_count(side) for side in _rule_terms(rules)
+    )
     try:
         term, status, steps, next_step = normal_form(
             term,
             rules,
             max_steps,
-            cumulative_node_limit=MAX_NORMAL_FORM_RESULT_NODES,
+            cumulative_node_limit=MAX_NORMAL_FORM_RESULT_NODES - retained,
         )
         observed = (term,) if next_step is None else (term, next_step.term)
         _require_term_depth(*observed)

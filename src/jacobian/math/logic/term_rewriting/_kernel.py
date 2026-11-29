@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Literal
 
 from jacobian.math.logic.term_rewriting.values import (
@@ -767,7 +768,17 @@ def selected_rewrite_step(
     substitution = match(rules[rule_index].lhs, redex)
     if substitution is None:
         return None
-    replacement = apply_substitution(rules[rule_index].rhs, substitution)
+    return _apply_match(term, rules[rule_index], position, rule_index, substitution)
+
+
+def _apply_match(
+    term: Term,
+    rule: RewriteRule,
+    position: tuple[int, ...],
+    rule_index: int,
+    substitution: dict[int, Term],
+) -> RewriteApplication:
+    replacement = apply_substitution(rule.rhs, substitution)
     rewritten = _replace_at_position(term, position, replacement)
     if _term_depth(rewritten) > MAX_TERM_DEPTH:
         raise ValueError("rewrite result term depth exceeds the supported bound")
@@ -779,16 +790,25 @@ def selected_rewrite_step(
     )
 
 
+def _matches(
+    term: Term, rules: tuple[RewriteRule, ...]
+) -> Iterator[tuple[tuple[int, ...], int, Term, dict[int, Term]]]:
+    """Yield matches in leftmost-outermost position order, then rule order."""
+    for position in _positions(term):
+        redex = term_at_position(term, position)
+        for index, rule in enumerate(rules):
+            substitution = match(rule.lhs, redex)
+            if substitution is not None:
+                yield position, index, redex, substitution
+
+
 def rewrite_steps(
     term: Term, rules: tuple[RewriteRule, ...]
 ) -> tuple[RewriteApplication, ...]:
     """Return every applicable one-step derivation, including its witness."""
     return tuple(
-        application
-        for position in _positions(term)
-        for rule_index in range(len(rules))
-        if (application := selected_rewrite_step(term, rules, position, rule_index))
-        is not None
+        _apply_match(term, rules[index], position, index, substitution)
+        for position, index, _, substitution in _matches(term, rules)
     )
 
 
@@ -809,54 +829,47 @@ def normal_form(
     Returns (term, status, steps, next_step). ``next_step`` is the open
     obligation when the declared step bound is exhausted.
     """
-    if max_steps < 0:
-        raise ValueError("max_steps must be nonnegative")
-    steps = 0
+    if type(max_steps) is not int or max_steps < 0:
+        raise ValueError("max_steps must be a nonnegative integer")
     current = term
-    cumulative_nodes = 0
+    remaining = cumulative_node_limit
+    steps = 0
+    while True:
+        if remaining is not None:
+            source_nodes = _term_node_count(current)
+            candidates = source_nodes * len(rules)
+            if candidates > MAX_REWRITE_APPLICATIONS:
+                raise ValueError(
+                    "rewrite position/rule work exceeds the supported bound"
+                )
+            remaining -= source_nodes + candidates
+            if remaining < 0:
+                raise ValueError(
+                    "normal-form cumulative result nodes exceed the supported bound"
+                )
 
-    def admit_iteration(source: Term) -> None:
-        nonlocal cumulative_nodes
-        if cumulative_node_limit is None:
-            return
-        source_nodes = _term_node_count(source)
-        candidate_work = source_nodes * len(rules)
-        if candidate_work > MAX_REWRITE_APPLICATIONS:
-            raise ValueError("rewrite position/rule work exceeds the supported bound")
-        cumulative_nodes += source_nodes + candidate_work
-        if cumulative_nodes > cumulative_node_limit:
-            raise ValueError(
-                "normal-form cumulative result nodes exceed the supported bound"
+        first = next(_matches(current, rules), None)
+        if first is None:
+            return current, "NORMAL_FORM", steps, None
+        position, index, redex, substitution = first
+        rule = rules[index]
+        if remaining is not None:
+            sizes = {
+                key: _term_node_count(value) for key, value in substitution.items()
+            }
+            replacement_nodes = _expanded_node_count(rule.rhs, sizes)
+            remaining -= (
+                source_nodes
+                - _term_node_count(redex)
+                + replacement_nodes
+                + sum(sizes.values())
             )
-
-    def charge_applications(applications: tuple[RewriteApplication, ...]) -> None:
-        nonlocal cumulative_nodes
-        if cumulative_node_limit is None:
-            return
-        cumulative_nodes += sum(
-            _term_node_count(application.term)
-            + sum(
-                _term_node_count(value)
-                for value in application.substitution.mapping.values()
-            )
-            for application in applications
-        )
-        if cumulative_nodes > cumulative_node_limit:
-            raise ValueError(
-                "normal-form cumulative result nodes exceed the supported bound"
-            )
-
-    while steps < max_steps:
-        admit_iteration(current)
-        applications = rewrite_steps(current, rules)
-        charge_applications(applications)
-        if not applications:
-            return (current, "NORMAL_FORM", steps, None)
-        current = applications[0].term
+            if remaining < 0:
+                raise ValueError(
+                    "normal-form cumulative result nodes exceed the supported bound"
+                )
+        application = _apply_match(current, rule, position, index, substitution)
+        if steps == max_steps:
+            return current, "STEP_LIMIT", steps, application
+        current = application.term
         steps += 1
-    admit_iteration(current)
-    applications = rewrite_steps(current, rules)
-    charge_applications(applications)
-    if not applications:
-        return (current, "NORMAL_FORM", steps, None)
-    return (current, "STEP_LIMIT", steps, applications[0])

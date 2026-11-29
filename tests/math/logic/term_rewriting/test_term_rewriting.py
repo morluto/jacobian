@@ -471,40 +471,73 @@ class TestRewriteStep:
 
 
 class TestNormalForm:
-    def test_convergent(self) -> None:
-        # Rule: f(x) -> x  (strips one f per step)
-        rules = (RewriteRule(lhs=_app(0, _var(0)), rhs=_var(0)),)
-        term = _app(0, _app(0, _app(1)))
-        result, status, steps, next_step = normal_form(term, rules, max_steps=100)
-        assert status == "NORMAL_FORM"
-        assert result == _app(1)
-        assert steps == 2
-        assert next_step is None
+    @pytest.mark.parametrize("depth", [1, 3, MAX_TERM_DEPTH - 1])
+    @pytest.mark.parametrize("limit", [1, 3])
+    def test_first_rule_controls_the_prefix_and_exact_stop(
+        self, depth: int, limit: int
+    ) -> None:
+        # Later choices grow the term and can exceed its depth bound. The
+        # declared strategy always takes the first root rule, stripping one f.
+        signature = _signature(1, 0)
+        x = _var(0)
+        rules = (
+            RewriteRule(lhs=_app(0, x), rhs=x),
+            RewriteRule(lhs=_app(0, x), rhs=_app(0, _app(0, x))),
+        )
+        chain = [_app(1)]
+        for _ in range(depth):
+            chain.append(_app(0, chain[-1]))
+        result = compute_normal_form(
+            NormalFormRequest(
+                signature=signature,
+                term=chain[-1],
+                rules=rules,
+                strategy="LEFTMOST_OUTERMOST_RULE_ORDER",
+                max_steps=limit,
+            )
+        )
+        remaining = max(depth - limit, 0)
+        assert result.steps == min(depth, limit)
+        assert result.term == chain[remaining]
+        if remaining:
+            assert result.status == "STEP_LIMIT" and result.next_step is not None
+            assert (
+                result.next_step.position,
+                result.next_step.rule_index,
+                result.next_step.term,
+            ) == ((), 0, chain[remaining - 1])
+        else:
+            assert result.status == "NORMAL_FORM" and result.next_step is None
+        assert NormalFormResult.model_validate_json(result.model_dump_json()) == result
 
-    def test_non_convergent(self) -> None:
-        # Rule: f(x) -> f(f(x))  (divergent)
-        rules = (RewriteRule(lhs=_app(0, _var(0)), rhs=_app(0, _app(0, _var(0)))),)
-        term = _app(0, _app(1))
-        _result, status, steps, next_step = normal_form(term, rules, max_steps=10)
-        assert status == "STEP_LIMIT"
-        assert steps == 10
-        assert next_step is not None
-
-    def test_normal_form_reached_exactly_at_step_limit(self) -> None:
+    @pytest.mark.parametrize(
+        "status,steps,keep_next",
+        [
+            ("STEP_LIMIT", 0, True),
+            ("STEP_LIMIT", 1, False),
+            ("NORMAL_FORM", 2, False),
+            ("NORMAL_FORM", 0, False),
+        ],
+    )
+    def test_decoded_prefix_requires_reachable_stop_state(
+        self, status: str, steps: int, keep_next: bool
+    ) -> None:
         rule = RewriteRule(lhs=_app(0, _var(0)), rhs=_var(0))
         result = compute_normal_form(
             NormalFormRequest(
                 signature=_signature(1, 0),
-                term=_app(0, _app(1)),
+                term=_app(0, _app(0, _app(1))),
                 rules=(rule,),
                 strategy="LEFTMOST_OUTERMOST_RULE_ORDER",
                 max_steps=1,
             )
         )
-        assert result.status == "NORMAL_FORM"
-        assert result.term == _app(1)
-        assert result.steps == 1
-        assert result.next_step is None
+        payload = result.model_dump(mode="json")
+        payload.update(status=status, steps=steps)
+        if not keep_next:
+            payload["next_step"] = None
+        with _validation_error("term_rewriting.normal_form_shape"):
+            NormalFormResult.model_validate(payload)
 
 
 class TestCriticalPairs:

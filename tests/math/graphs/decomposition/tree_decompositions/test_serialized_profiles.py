@@ -25,6 +25,63 @@ from jacobian.math.graphs.decomposition.tree_decompositions import (
 from jacobian.math.graphs.values import SimpleUndirectedGraph
 
 
+def test_native_profile_verifiers_preserve_integer_types_and_require_a_source() -> None:
+    td = TreeDecomposition(
+        graph=SimpleUndirectedGraph(vertices=("v",), edges=()),
+        tree_nodes=("x", "y"),
+        tree_edges=(("x", "y"),),
+        bags=(("v",), ("v",)),
+    )
+    profile = width(td)
+    occurrence = vertex_occurrences(td)
+    adhesion = adhesions(td)
+    rooted = reroot(td, "x")
+    intersection = bag_intersection_graph(td)
+    profiles: tuple[tuple[Any, Callable[[Any], bool], dict[str, object]], ...] = (
+        (profile, verify_width, {"width": False}),
+        (
+            occurrence,
+            verify_vertex_occurrences,
+            {
+                "occurrences": (
+                    occurrence.occurrences[0].model_copy(update={"count": 2.0}),
+                )
+            },
+        ),
+        (adhesion, verify_adhesions, {"size_profile": (True,)}),
+        (
+            rooted,
+            verify_reroot,
+            {
+                "nodes": (
+                    rooted.nodes[0].model_copy(update={"depth": False}),
+                    rooted.nodes[1],
+                )
+            },
+        ),
+        (intersection, verify_bag_intersection_graph, {"max_adhesion": True}),
+    )
+    for result, verify, changes in profiles:
+        decoded = type(result).model_validate_json(result.model_dump_json())
+        assert verify(decoded)
+        for bad_source in (
+            object(),
+            td.model_copy(update={"bags": (None,)}),
+            td.model_copy(update={"tree_edges": (("x", "foreign"),)}),
+            td.model_copy(
+                update={"graph": td.graph.model_copy(update={"vertices": ("v", "v")})}
+            ),
+        ):
+            assert not verify(result.model_copy(update={"decomposition": bad_source}))
+        forged = result.model_copy(update=changes)
+        assert not verify(forged)
+        with pytest.raises(ValidationError) as error:
+            type(result).model_validate_json(
+                json.dumps(forged.model_dump(warnings=False))
+            )
+        assert error.value.errors()[0]["type"] == "int_type"
+
+
 def test_empty_graph_and_bag_profiles_compose() -> None:
     source = TreeDecomposition(
         graph=SimpleUndirectedGraph(vertices=("a",), edges=()),

@@ -6,13 +6,17 @@ All functions are deterministic and complete for accepted values.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 
+from pydantic import ValidationError
 from pydantic_core import PydanticCustomError
 
+from jacobian._models import StrictModel
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
+from jacobian.math._claim_comparison import matches_computed_value
 from jacobian.math.graphs.values import MAX_SIMPLE_GRAPH_VERTICES, SimpleUndirectedGraph
 
 from ._models import (
@@ -27,6 +31,8 @@ from ._models import (
     WidthResult,
 )
 from .values import (
+    MAX_BAG_SIZE,
+    MAX_TREE_NODES,
     TreeDecomposition,
     _check_connectedness,
     _check_edge_coverage,
@@ -386,61 +392,64 @@ def bag_intersection_graph(td: TreeDecomposition) -> BagIntersectionGraphResult:
     )
 
 
-def verify_width(claim: WidthResult) -> bool:
-    """Check width and maxima against the admitted source decomposition."""
+def _verify_profile[R: StrictModel](
+    claim: R, model: type[R], compute: Callable[[TreeDecomposition], R]
+) -> bool:
+    if type(claim) is not model:
+        return False
+    source = getattr(claim, "decomposition", None)
+    if type(source) is not TreeDecomposition:
+        return False
+    graph = getattr(source, "graph", None)
+    bags = getattr(source, "bags", None)
+    if (
+        type(graph) is not SimpleUndirectedGraph
+        or type(bags) is not tuple
+        or len(bags) > MAX_TREE_NODES
+        or any(type(bag) is not tuple or len(bag) > MAX_BAG_SIZE for bag in bags)
+    ):
+        return False
+    # A native model_copy can replace nested axes without running their
+    # structural validators. Replay the canonical value boundary before the
+    # mathematical computation, leaving kernel failures operational.
     try:
-        if not isinstance(claim, WidthResult):
-            return False
-        return width(claim.decomposition) == claim
+        source = TreeDecomposition.model_validate(
+            {**vars(source), "graph": vars(graph)}, strict=True
+        )
+    except ValidationError:
+        return False
+    try:
+        expected = compute(source)
     except OperationResourceAdmissionError:
         raise
     except OperationDomainValidationError:
         return False
+    return matches_computed_value(expected, claim)
+
+
+def verify_width(claim: WidthResult) -> bool:
+    """Check width and maxima against the admitted source decomposition."""
+    return _verify_profile(claim, WidthResult, width)
 
 
 def verify_vertex_occurrences(claim: VertexOccurrencesResult) -> bool:
     """Check source-vertex occurrence profiles in the bounded decomposition."""
-    try:
-        if not isinstance(claim, VertexOccurrencesResult):
-            return False
-        return vertex_occurrences(claim.decomposition) == claim
-    except OperationResourceAdmissionError:
-        raise
-    except OperationDomainValidationError:
-        return False
+    return _verify_profile(claim, VertexOccurrencesResult, vertex_occurrences)
 
 
 def verify_adhesions(claim: AdhesionsResult) -> bool:
     """Check all source tree-edge intersections and their summaries."""
-    try:
-        if not isinstance(claim, AdhesionsResult):
-            return False
-        return adhesions(claim.decomposition) == claim
-    except OperationResourceAdmissionError:
-        raise
-    except OperationDomainValidationError:
-        return False
+    return _verify_profile(claim, AdhesionsResult, adhesions)
 
 
 def verify_reroot(claim: RerootResult) -> bool:
     """Check the parent, child, depth and path relations from the declared root."""
-    try:
-        if not isinstance(claim, RerootResult):
-            return False
-        return reroot(claim.decomposition, claim.root) == claim
-    except OperationResourceAdmissionError:
-        raise
-    except OperationDomainValidationError:
+    root = getattr(claim, "root", None)
+    if type(root) is not str:
         return False
+    return _verify_profile(claim, RerootResult, lambda source: reroot(source, root))
 
 
 def verify_bag_intersection_graph(claim: BagIntersectionGraphResult) -> bool:
     """Check weighted bag-tree relations against the admitted decomposition."""
-    try:
-        if not isinstance(claim, BagIntersectionGraphResult):
-            return False
-        return bag_intersection_graph(claim.decomposition) == claim
-    except OperationResourceAdmissionError:
-        raise
-    except OperationDomainValidationError:
-        return False
+    return _verify_profile(claim, BagIntersectionGraphResult, bag_intersection_graph)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import unicodedata
 from typing import Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictInt, model_validator
 from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel
@@ -32,9 +32,9 @@ class WidthResult(StrictModel):
 
     decomposition: TreeDecomposition
 
-    bag_sizes: tuple[int, ...] = Field(max_length=MAX_TREE_NODES)
-    max_bag_cardinality: int = Field(ge=0)
-    width: int = Field(ge=-1)
+    bag_sizes: tuple[StrictInt, ...] = Field(max_length=MAX_TREE_NODES)
+    max_bag_cardinality: StrictInt = Field(ge=0)
+    width: StrictInt = Field(ge=-1)
     maximum_bag_nodes: tuple[str, ...] = Field(max_length=MAX_TREE_NODES)
 
     @model_validator(mode="after")
@@ -68,7 +68,7 @@ class OccurrenceSubtree(StrictModel):
     vertex: str
     nodes: tuple[str, ...] = Field(max_length=MAX_TREE_NODES)
     edges: tuple[tuple[str, str], ...] = Field(max_length=MAX_TREE_NODES)
-    count: int = Field(ge=0)
+    count: StrictInt = Field(ge=0)
     leaves: tuple[str, ...] = Field(max_length=MAX_TREE_NODES)
 
 
@@ -120,7 +120,7 @@ class AdhesionsRequest(StrictModel):
 class Adhesion(StrictModel):
     edge: tuple[str, str]
     adhesion: tuple[str, ...] = Field(max_length=MAX_BAG_SIZE)
-    size: int = Field(ge=0)
+    size: StrictInt = Field(ge=0)
 
 
 class AdhesionsResult(StrictModel):
@@ -129,8 +129,8 @@ class AdhesionsResult(StrictModel):
     decomposition: TreeDecomposition
 
     edges: tuple[Adhesion, ...] = Field(max_length=MAX_TREE_NODES)
-    max_adhesion: int = Field(ge=0)
-    size_profile: tuple[int, ...] = Field(max_length=MAX_TREE_NODES)
+    max_adhesion: StrictInt = Field(ge=0)
+    size_profile: tuple[StrictInt, ...] = Field(max_length=MAX_TREE_NODES)
 
     @model_validator(mode="after")
     def require_source_axes(self) -> Self:
@@ -153,7 +153,7 @@ class RerootNode(StrictModel):
     node: str
     parent: str | None
     children: tuple[str, ...] = Field(max_length=MAX_TREE_NODES)
-    depth: int = Field(ge=0)
+    depth: StrictInt = Field(ge=0)
     path: tuple[str, ...] = Field(max_length=MAX_TREE_NODES)
 
 
@@ -216,7 +216,7 @@ class BagIntersectionGraphRequest(StrictModel):
 
 class BagNode(StrictModel):
     node: str
-    bag_size: int = Field(ge=0)
+    bag_size: StrictInt = Field(ge=0)
 
 
 class BagIntersectionGraphResult(StrictModel):
@@ -226,7 +226,7 @@ class BagIntersectionGraphResult(StrictModel):
 
     nodes: tuple[BagNode, ...] = Field(max_length=MAX_TREE_NODES)
     edges: tuple[Adhesion, ...] = Field(max_length=MAX_TREE_NODES)
-    max_adhesion: int = Field(ge=0)
+    max_adhesion: StrictInt = Field(ge=0)
 
     @model_validator(mode="after")
     def require_source_axes(self) -> Self:

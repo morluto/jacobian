@@ -6,7 +6,10 @@ from math import ceil, floor, gcd, isqrt, lcm
 from typing import SupportsIndex
 
 from jacobian.canonical import format_canonical_integer
-from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
+)
 from jacobian.math.number_theory._divisibility_models import ExtendedGcdResult
 from jacobian.math.number_theory._integer_models import BooleanResult
 from jacobian.math.number_theory.arithmetic._models import (
@@ -488,30 +491,32 @@ def decimal_digit_count(value: IntegerValue) -> IntegerValue:
 
 def base_digits(value: IntegerValue, base: int) -> tuple[int, int, tuple[str, ...]]:
     """Return sign, base, and canonical positional digits for an integer."""
-    if not 2 <= base <= _MAX_BASE:
+    if type(base) is not int or not 2 <= base <= _MAX_BASE:
         raise OperationDomainValidationError(
             location=("base",),
             code="arithmetic.base_out_of_range",
             message="base must be between 2 and 10000",
         )
-    magnitude = format_canonical_integer(abs(value.value))
-    if len(magnitude) > MAX_BASE_DIGITS:
-        raise OperationDomainValidationError(
+    if abs(value.value) >= base**MAX_BASE_DIGITS:
+        raise OperationResourceAdmissionError(
             location=("value",),
             code="arithmetic.base_expansion_exceeds_bound",
             message=f"base expansion exceeds the {MAX_BASE_DIGITS}-digit result bound",
         )
-    from sympy.ntheory import digits as sympy_digits
-
     integer = value.value
-    signed_base, *expanded = sympy_digits(integer, base)
-    sign_value = 0 if integer == 0 else (-1 if signed_base < 0 else 1)
-    return sign_value, abs(signed_base), tuple(str(digit) for digit in expanded)
+    magnitude = abs(integer)
+    if magnitude == 0:
+        return 0, base, ("0",)
+    reversed_digits = []
+    while magnitude:
+        magnitude, digit = divmod(magnitude, base)
+        reversed_digits.append(str(digit))
+    return (1 if integer > 0 else -1), base, tuple(reversed(reversed_digits))
 
 
 def nth_root(value: IntegerValue, degree: int) -> tuple[IntegerValue, bool]:
     """Return the exact floor nth root and whether the root is integral."""
-    if not 1 <= degree <= _MAX_NTH_ROOT_DEGREE:
+    if type(degree) is not int or not 1 <= degree <= _MAX_NTH_ROOT_DEGREE:
         raise OperationDomainValidationError(
             location=("degree",),
             code="arithmetic.root_degree_out_of_range",

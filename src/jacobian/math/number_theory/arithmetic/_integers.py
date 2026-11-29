@@ -1,34 +1,12 @@
-"""Integer-owned exact arithmetic operations.
-
-The arithmetic domain owns only integer absolute value, sign, decimal digit
-sum/count, base expansion, and integer nth root.  Number-theory integer
-operations (gcd, lcm, divisors, primes, predicates, modular arithmetic) are
-owned by the number-theory domain (p3) and are NOT included here.
-"""
-
-from typing import Literal, cast
+"""Catalog adapters for decimal digit count and integer roots."""
 
 from jacobian.catalog.models import MathTool, OperationExample
 from jacobian.math.number_theory.arithmetic import operations as native
 from jacobian.math.number_theory.arithmetic._models import (
-    IntegerBaseDigitsRequest,
-    IntegerBaseDigitsResult,
     IntegerNthRootRequest,
     IntegerNthRootResult,
 )
 from jacobian.math.number_theory.arithmetic.values import IntegerValue
-
-
-def decimal_digit_count(request: IntegerValue) -> IntegerValue:
-    return native.decimal_digit_count(request)
-
-
-def base_digits(request: IntegerBaseDigitsRequest) -> IntegerBaseDigitsResult:
-    sign, base, digits = native.base_digits(
-        IntegerValue(value=request.value), request.base
-    )
-    sign_value = cast(Literal[-1, 0, 1], sign)
-    return IntegerBaseDigitsResult(sign=sign_value, base=base, digits=digits)
 
 
 def nth_root(request: IntegerNthRootRequest) -> IntegerNthRootResult:
@@ -43,7 +21,7 @@ INTEGER_OPERATIONS = (
         description="Count decimal digits in one integer's absolute value.",
         request_type=IntegerValue,
         result_type=IntegerValue,
-        run=decimal_digit_count,
+        run=native.decimal_digit_count,
         tags=("integer", "representation"),
         examples=(
             OperationExample(

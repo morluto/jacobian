@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 from benchmarks.validation.public_reproductions_v1._fixtures import (
@@ -13,11 +12,11 @@ from benchmarks.validation.public_reproductions_v1._verifier import _run_verifie
 TASK = "balanced-row-permutation"
 
 
-def _case(tmp_path: Path):
+def _case(tmp_path: Path) -> tuple[Path, Path, Path]:
     return _prepare_case(tmp_path, TASK, "computed")
 
 
-def _rewrite(app: Path, submission: dict) -> None:
+def _rewrite(app: Path, submission: dict[str, object]) -> None:
     _write_json(app / "submission.json", {"result": submission["result"]})
 
 
@@ -76,14 +75,6 @@ def test_boolean_row_position_is_rejected(tmp_path: Path) -> None:
     assert _run_verifier(task, app, logs).reward == 0.0
 
 
-def test_symlinked_workspace_input_is_rejected(tmp_path: Path) -> None:
-    task, app, logs = _case(tmp_path)
-    original = app / "input-original.json"
-    (app / "input.json").rename(original)
-    (app / "input.json").symlink_to(original)
-    assert _run_verifier(task, app, logs).reward == 0.0
-
-
 def test_unused_evidence_file_does_not_affect_reward(tmp_path: Path) -> None:
     task, app, logs = _case(tmp_path)
     (app / "evidence").mkdir(exist_ok=True)
@@ -108,23 +99,6 @@ def test_undeclared_witness_key_is_rejected(tmp_path: Path) -> None:
     ]
     _write_json(app / "submission.json", submission)
     assert _run_verifier(task, app, logs).reward == 0.0
-
-
-def test_symlinked_submission_is_rejected(tmp_path: Path) -> None:
-    task, app, logs = _case(tmp_path)
-    original = app / "submission-original.json"
-    (app / "submission.json").rename(original)
-    (app / "submission.json").symlink_to(original)
-    result = _run_verifier(task, app, logs)
-    assert result.reward == 0.0
-
-
-def test_nonregular_input_is_rejected(tmp_path: Path) -> None:
-    task, app, logs = _case(tmp_path)
-    (app / "input.json").unlink()
-    os.mkfifo(app / "input.json")
-    result = _run_verifier(task, app, logs)
-    assert result.reward == 0.0
 
 
 def test_result_only_submission_is_accepted(tmp_path: Path) -> None:

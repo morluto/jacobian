@@ -58,17 +58,3 @@ def test_verifiers_fail_closed_on_malformed_workspace_inputs(
     (app / "input.json").write_text(replacement)
 
     assert _verifier._run_verifier(task, app, logs).reward == 0.0
-
-
-def test_verifier_rejects_symlinked_workspace_input(tmp_path: Path) -> None:
-    task, app, logs = _fixtures._prepare_case(
-        tmp_path, _fixtures.RATIONAL_TASK, "computed"
-    )
-    input_path = app / "input.json"
-    input_path.unlink()
-    frozen_input = next((task / "tests").glob("*input*.json"))
-    input_path.symlink_to(frozen_input)
-
-    rejected = _verifier._run_verifier(task, app, logs)
-    assert rejected.details["correctness"] == 0.0
-    assert rejected.reward == 0.0

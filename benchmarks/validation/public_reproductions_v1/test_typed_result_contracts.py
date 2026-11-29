@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -63,3 +64,32 @@ def test_exact_numeric_results_reject_string_coercion(
     rejected = _run_verifier(task, app, logs)
     assert rejected.details["correctness"] == pytest.approx(0.0)
     assert rejected.reward == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("task_name", ["sat-small", "sat-bool-mus", "sat-pigeonhole"])
+def test_sat_result_variants_score_against_the_frozen_formula(
+    tmp_path: Path, task_name: str
+) -> None:
+    task, app, logs = _prepare_case(tmp_path, task_name, "truth-table")
+    formula = json.loads((task / "tests/input.json").read_text())
+    variables = formula["variables"]
+    satisfiable = False
+    for values in product((False, True), repeat=len(variables)):
+        satisfies = all(
+            any(values[abs(lit) - 1] == (lit > 0) for lit in clause)
+            for clause in formula["clauses"]
+        )
+        satisfiable |= satisfies
+        assignment = dict(zip(variables, values, strict=True))
+        _write_json(
+            app / "submission.json",
+            {"result": {"status": "SATISFIABLE", "assignment": assignment}},
+        )
+        assert _run_verifier(task, app, logs).reward == float(satisfies)
+    _write_json(app / "submission.json", {"result": {"status": "UNSATISFIABLE"}})
+    assert _run_verifier(task, app, logs).reward == float(not satisfiable)
+    _write_json(
+        app / "submission.json",
+        {"result": {"status": "UNSATISFIABLE", "assignment": {}}},
+    )
+    assert _run_verifier(task, app, logs).reward == 0.0

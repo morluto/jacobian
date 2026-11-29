@@ -8,7 +8,8 @@ import json
 import os
 import pathlib
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path, PurePosixPath
@@ -214,11 +215,34 @@ def _execute_child(app: Path, tests: Path, logs: Path) -> None:
         pathlib.Path = original_path  # type: ignore[misc]
 
 
+@contextmanager
+def _fresh_reward_files(logs: Path, lock_path: Path) -> Iterator[None]:
+    # Hold the lock through reading both records. Closing the descriptor also
+    # releases it if the host process exits unexpectedly.
+    with lock_path.open("a+b") as lock:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError) as exc:
+            raise VerifierExecutionError(
+                "another verifier is using this log directory"
+            ) from exc
+        for filename in ("reward.json", "reward-details.json"):
+            (logs / filename).unlink(missing_ok=True)
+        yield
+
+
 def run_verifier_in_child(
-    *,
     task: Path,
     app: Path,
     logs: Path,
+    *,
     timeout_seconds: float = 30.0,
     output_limit_bytes: int = 64 * 1024,
 ) -> VerifierOutput:
@@ -265,13 +289,14 @@ def run_verifier_in_child(
         stdout_limit_bytes=output_limit_bytes,
         stderr_limit_bytes=output_limit_bytes,
     )
-    result = run_tool_command(request)
-    if result.status is not ToolCommandStatus.EXITED or result.exit_code != 0:
-        diagnostic = result.stderr.decode("utf-8", errors="replace").strip()
-        raise VerifierExecutionError(
-            f"verifier child {result.status}: {diagnostic or 'no diagnostic'}"
-        )
-    return _read_verifier_output(logs_root)
+    with _fresh_reward_files(logs_root, cache_root / "run.lock"):
+        result = run_tool_command(request)
+        if result.status is not ToolCommandStatus.EXITED or result.exit_code != 0:
+            diagnostic = result.stderr.decode("utf-8", errors="replace").strip()
+            raise VerifierExecutionError(
+                f"verifier child {result.status}: {diagnostic or 'no diagnostic'}"
+            )
+        return _read_verifier_output(logs_root)
 
 
 def _parser() -> argparse.ArgumentParser:

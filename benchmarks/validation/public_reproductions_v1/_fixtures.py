@@ -11,6 +11,7 @@ import hashlib
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 from benchmarks.validation.public_reproductions_v1._paths import AGENT_TASKS, TASKS
 
@@ -58,7 +59,7 @@ def _write_json(path: Path, value: object) -> None:
     )
 
 
-def _bind_result_evidence(app: Path, submission: dict) -> None:
+def _bind_result_evidence(app: Path, submission: dict[str, Any]) -> None:
     if not submission.get("witness"):
         return
     evidence_path = app / "evidence" / "answer.txt"

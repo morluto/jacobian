@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import json
+from itertools import product
+
 import pytest
 import sympy as sp
+from pydantic import ValidationError
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.quantum._models import (
@@ -63,7 +67,7 @@ def _state_projector(state: StabilizerCodeValue) -> sp.Matrix:
     projector = identity
     for generator in state.group.generators:
         projector = projector * (identity + _pauli_matrix(generator)) / 2
-    return projector
+    return projector.applyfunc(sp.expand)
 
 
 def _assert_branch_projectors(
@@ -76,10 +80,9 @@ def _assert_branch_projectors(
         spectral_projector = (
             sp.eye(source_projector.rows) + branch.outcome * observable_matrix
         ) / 2
-        assert (
-            spectral_projector * source_projector * spectral_projector
-            == sp.Rational(1, 2) * _state_projector(branch.state)
-        )
+        assert (spectral_projector * source_projector * spectral_projector).applyfunc(
+            sp.expand
+        ) == sp.Rational(1, 2) * _state_projector(branch.state)
 
 
 def test_measurement_is_publicly_declared_with_exact_json_result() -> None:
@@ -103,23 +106,91 @@ def test_measurement_is_publicly_declared_with_exact_json_result() -> None:
     _assert_branch_projectors(decoded, source)
 
 
-@pytest.mark.parametrize(("observable_phase", "outcome"), [(0, 1), (2, -1)])
-def test_commuting_measurement_returns_signed_deterministic_relation(
-    observable_phase: int, outcome: int
-) -> None:
+def test_all_signed_one_qubit_measurements_match_spectral_projectors() -> None:
     register = QubitRegister(qubit_ids=("q0",))
-    source = _state(_pauli(register, (0,), (1,)))
-    observable = _pauli(register, (0,), (1,), phase=observable_phase)
-    result = stabilizer_state_measure_pauli(source, observable)
+    paulis = [
+        _pauli(register, (x,), (z,), phase=(x * z + offset) % 4)
+        for x, z, offset in product(range(2), range(2), (0, 2))
+    ]
+    for generator in paulis:
+        if generator.phase_free.weight == 0:
+            continue
+        source = _state(generator)
+        projector = _state_projector(source)
+        for observable in paulis:
+            result = stabilizer_state_measure_pauli(source, observable)
+            assert (
+                StabilizerStatePauliMeasurementResult.model_validate_json(
+                    result.model_dump_json()
+                )
+                == result
+            )
+            measured = (_pauli_matrix(observable) * projector).applyfunc(sp.expand)
+            if measured == projector or measured == -projector:
+                sign = 1 if measured == projector else -1
+                assert result.status == "DETERMINISTIC"
+                assert (
+                    result.deterministic_outcome == sign
+                    and result.deterministic_state == source
+                )
+                assert result.relation_phase == (0 if sign == 1 else 2)
+                assert result.relation_generator_bits == (
+                    int(observable.phase_free.weight != 0),
+                )
+            else:
+                assert result.status == "UNIFORM_BINARY"
+                _assert_branch_projectors(result, source)
 
-    assert result.status == "DETERMINISTIC"
-    assert result.deterministic_outcome == outcome
-    assert result.relation_generator_bits == (1,)
-    assert result.relation_phase == observable_phase
-    assert result.deterministic_state == result.source_state
-    assert _pauli_matrix(observable) * _state_projector(source) == (
-        outcome * _state_projector(source)
-    )
+
+@pytest.mark.parametrize(
+    ("field", "wrong"),
+    [
+        ("relation_generator_bits", [0]),
+        ("relation_phase", 2),
+        ("deterministic_outcome", True),
+        ("relation_phase", 0.0),
+    ],
+)
+def test_deterministic_wire_relation_rejects_inconsistent_or_inexact_claims(
+    field: str,
+    wrong: object,
+) -> None:
+    register = QubitRegister(qubit_ids=("q",))
+    z = _pauli(register, (0,), (1,))
+    result = stabilizer_state_measure_pauli(_state(z), z)
+    payload = result.model_dump(mode="json")
+    payload[field] = wrong
+    with pytest.raises(ValidationError):
+        StabilizerStatePauliMeasurementResult.model_validate_json(json.dumps(payload))
+
+
+@pytest.mark.parametrize(
+    "mutation", ["copied", "spectator", "deterministic", "nonhermitian", "probability"]
+)
+def test_uniform_wire_branches_are_the_two_projections_of_the_source(
+    mutation: str,
+) -> None:
+    register = QubitRegister(qubit_ids=("q", "spectator"))
+    z0 = _pauli(register, (0, 0), (1, 0))
+    z1 = _pauli(register, (0, 0), (0, 1))
+    x0 = _pauli(register, (1, 0), (0, 0))
+    result = stabilizer_state_measure_pauli(_state(z0, z1), x0)
+    payload = result.model_dump(mode="json")
+    if mutation == "copied":
+        payload["negative_branch"]["state"] = payload["positive_branch"]["state"]
+    elif mutation == "spectator":
+        # Correct sign for the measured qubit, but the untouched |0> became |1>.
+        payload["positive_branch"]["state"] = _state(
+            x0, _pauli(register, (0, 0), (0, 1), 2)
+        ).model_dump(mode="json")
+    elif mutation == "deterministic":
+        payload["source_state"] = payload["positive_branch"]["state"]
+    elif mutation == "nonhermitian":
+        payload["observable"]["phase"] = 1
+    else:
+        payload["positive_branch"]["probability_numerator"] = True
+    with pytest.raises(ValidationError):
+        StabilizerStatePauliMeasurementResult.model_validate_json(json.dumps(payload))
 
 
 def test_measurement_on_bell_state_matches_exact_projector_oracle() -> None:

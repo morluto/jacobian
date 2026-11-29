@@ -10,6 +10,7 @@ from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
+from jacobian.math.quantum._measurement_tableau import MeasurementTableau, PauliRow
 from jacobian.math.quantum._models import (
     MAX_CHECK_ROWS,
     MAX_QUBIT_LABEL_LENGTH,
@@ -750,50 +751,6 @@ def stabilizer_code_compute(
     return StabilizerCodeValue(group=canonical_group)
 
 
-def _stabilizer_relation_for_pauli(
-    generators: tuple[ExactQubitPauli, ...], observable: ExactQubitPauli
-) -> tuple[tuple[int, ...], int]:
-    """Express a commuting state observable using exact stabilizer generators."""
-    echelon: dict[int, tuple[tuple[int, ...], ExactQubitPauli, int]] = {}
-    for index, generator in enumerate(generators):
-        reduced = generator
-        coordinates = (*reduced.phase_free.x_bits, *reduced.phase_free.z_bits)
-        relation = 1 << index
-        for pivot in sorted(echelon):
-            if coordinates[pivot]:
-                row, exact_row, row_relation = echelon[pivot]
-                reduced = _product_pauli_after_admission(reduced, exact_row)
-                coordinates = tuple(
-                    a ^ b for a, b in zip(coordinates, row, strict=True)
-                )
-                relation ^= row_relation
-        new_pivot = next(
-            (column for column, bit in enumerate(coordinates) if bit), None
-        )
-        if new_pivot is not None:
-            echelon[new_pivot] = (coordinates, reduced, relation)
-
-    reduced = observable
-    coordinates = (*observable.phase_free.x_bits, *observable.phase_free.z_bits)
-    relation = 0
-    for pivot in sorted(echelon):
-        if coordinates[pivot]:
-            row, exact_row, row_relation = echelon[pivot]
-            reduced = _product_pauli_after_admission(reduced, exact_row)
-            coordinates = tuple(a ^ b for a, b in zip(coordinates, row, strict=True))
-            relation ^= row_relation
-    if any(coordinates) or reduced.phase not in (0, 2):
-        _reject(
-            "observable",
-            "quantum.stabilizer.measurement.commuting_not_in_state_group",
-            "a commuting Pauli on a pure stabilizer state must be a signed stabilizer",
-        )
-    return (
-        tuple((relation >> index) & 1 for index in range(len(generators))),
-        reduced.phase,
-    )
-
-
 def _measurement_post_state(
     state: StabilizerCodeValue,
     observable: ExactQubitPauli,
@@ -853,17 +810,8 @@ def stabilizer_state_measure_pauli(
             "quantum.stabilizer.measurement.register_mismatch",
             "observable and state must use the same ordered qubit register",
         )
-    if (
-        observable.phase
-        + sum(
-            x * z
-            for x, z in zip(
-                observable.phase_free.x_bits,
-                observable.phase_free.z_bits,
-                strict=True,
-            )
-        )
-    ) % 2:
+    measured_row = PauliRow.from_pauli(observable)
+    if not measured_row.hermitian():
         _reject(
             "observable",
             "quantum.stabilizer.measurement.observable_not_hermitian",
@@ -916,10 +864,15 @@ def stabilizer_state_measure_pauli(
         None,
     )
     if anticommuting_index is None:
-        relation_bits, relation_phase = _stabilizer_relation_for_pauli(
-            canonical_generators, observable
-        )
-        return StabilizerStatePauliMeasurementResult(
+        relation = MeasurementTableau(canonical_state).signed_relation(measured_row)
+        if relation is None:
+            _reject(
+                "observable",
+                "quantum.stabilizer.measurement.commuting_not_in_state_group",
+                "a commuting Pauli on a pure stabilizer state must be a signed stabilizer",
+            )
+        relation_bits, relation_phase = relation
+        return StabilizerStatePauliMeasurementResult.model_construct(
             status="DETERMINISTIC",
             source_state=canonical_state,
             observable=observable,
@@ -935,7 +888,7 @@ def stabilizer_state_measure_pauli(
     negative_state = _measurement_post_state(
         canonical_state, observable, -1, anticommuting_index
     )
-    return StabilizerStatePauliMeasurementResult(
+    return StabilizerStatePauliMeasurementResult.model_construct(
         status="UNIFORM_BINARY",
         source_state=canonical_state,
         observable=observable,

@@ -6,6 +6,7 @@ from typing import Annotated, Literal, Self, cast
 
 from pydantic import (
     AfterValidator,
+    BeforeValidator,
     ConfigDict,
     Field,
     StrictBool,
@@ -16,6 +17,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel
+from jacobian.math.quantum._measurement_tableau import MeasurementTableau, PauliRow
 
 
 def _validation_error(reason: str, message: str) -> PydanticCustomError:
@@ -337,12 +339,24 @@ class StabilizerStatePauliMeasurementRequest(StrictModel):
     observable: ExactQubitPauli
 
 
+def _require_measurement_integer(value: object) -> int:
+    if type(value) is not int:
+        raise _validation_error(
+            "measurement_integer", "measurement scalars must be exact integers"
+        )
+    return value
+
+
+_MeasurementInteger = BeforeValidator(_require_measurement_integer)
+_MeasurementOutcome = Annotated[Literal[-1, 1], _MeasurementInteger]
+
+
 class StabilizerMeasurementBranch(StrictModel):
     """One exact binary measurement branch and its compact post-state."""
 
-    outcome: Literal[-1, 1]
-    probability_numerator: Literal[1]
-    probability_denominator: Literal[2]
+    outcome: _MeasurementOutcome
+    probability_numerator: Annotated[Literal[1], _MeasurementInteger]
+    probability_denominator: Annotated[Literal[2], _MeasurementInteger]
     state: StabilizerCodeValue
 
     @model_validator(mode="after")
@@ -361,9 +375,9 @@ class StabilizerStatePauliMeasurementResult(StrictModel):
     status: Literal["DETERMINISTIC", "UNIFORM_BINARY"]
     source_state: StabilizerCodeValue
     observable: ExactQubitPauli
-    deterministic_outcome: Literal[-1, 1] | None = None
+    deterministic_outcome: _MeasurementOutcome | None = None
     relation_generator_bits: tuple[StrictInt, ...] | None = None
-    relation_phase: Literal[0, 2] | None = None
+    relation_phase: Annotated[Literal[0, 2], _MeasurementInteger] | None = None
     deterministic_state: StabilizerCodeValue | None = None
     positive_branch: StabilizerMeasurementBranch | None = None
     negative_branch: StabilizerMeasurementBranch | None = None
@@ -381,42 +395,38 @@ class StabilizerStatePauliMeasurementResult(StrictModel):
                 "measurement_register",
                 "observable and state must share the ordered register",
             )
+        observable = PauliRow.from_pauli(self.observable)
+        if not observable.hermitian():
+            raise _validation_error(
+                "measurement_observable", "measured observable must be Hermitian"
+            )
+        source = MeasurementTableau(self.source_state)
         if self.status == "DETERMINISTIC":
             if (
-                self.deterministic_outcome not in (-1, 1)
-                or self.relation_generator_bits is None
-                or len(self.relation_generator_bits)
-                != len(self.source_state.group.generators)
-                or any(bit not in (0, 1) for bit in self.relation_generator_bits)
-                or self.relation_phase not in (0, 2)
-                or self.deterministic_state is None
-                or self.deterministic_state.logical_qubits != 0
-                or self.deterministic_state.group.register != register
+                self.relation_generator_bits is None
+                or self.relation_phase is None
                 or self.deterministic_state != self.source_state
                 or self.positive_branch is not None
                 or self.negative_branch is not None
             ):
                 raise _validation_error(
                     "measurement_deterministic_branch",
-                    "deterministic result needs a generator relation and unchanged state only",
+                    "deterministic result needs a signed relation and unchanged state only",
                 )
-            expected = 1 if self.relation_phase == 0 else -1
-            if self.deterministic_outcome != expected:
+            if source.signed_relation(observable) != (
+                self.relation_generator_bits,
+                self.relation_phase,
+            ) or self.deterministic_outcome != (1 if self.relation_phase == 0 else -1):
                 raise _validation_error(
                     "measurement_relation_outcome",
-                    "observable relation phase must determine its exact eigenvalue",
+                    "generator relation must recover the signed observable and its eigenvalue",
                 )
         else:
             if (
-                any(
-                    value is not None
-                    for value in (
-                        self.deterministic_outcome,
-                        self.relation_generator_bits,
-                        self.relation_phase,
-                        self.deterministic_state,
-                    )
-                )
+                self.deterministic_outcome is not None
+                or self.relation_generator_bits is not None
+                or self.relation_phase is not None
+                or self.deterministic_state is not None
                 or self.positive_branch is None
                 or self.negative_branch is None
             ):
@@ -424,28 +434,21 @@ class StabilizerStatePauliMeasurementResult(StrictModel):
                     "measurement_uniform_branch",
                     "uniform result needs exactly the positive and negative branches",
                 )
-            for branch, outcome in (
-                (self.positive_branch, 1),
-                (self.negative_branch, -1),
+            if (
+                self.positive_branch.outcome != 1
+                or self.negative_branch.outcome != -1
+                or self.positive_branch.state.group.register != register
+                or self.negative_branch.state.group.register != register
+                or not source.projects_onto(
+                    observable,
+                    MeasurementTableau(self.positive_branch.state),
+                    MeasurementTableau(self.negative_branch.state),
+                )
             ):
-                if (
-                    branch.outcome != outcome
-                    or branch.probability_numerator != 1
-                    or branch.probability_denominator != 2
-                    or branch.state.group.register != register
-                ):
-                    raise _validation_error(
-                        "measurement_uniform_probability",
-                        "uniform branches must have outcomes +/-1, probability 1/2, and the source register",
-                    )
-        if any(
-            type(bit) is not int or bit not in (0, 1)
-            for bit in (self.relation_generator_bits or ())
-        ):
-            raise _validation_error(
-                "measurement_relation_bits",
-                "generator relation coordinates must be bits",
-            )
+                raise _validation_error(
+                    "measurement_uniform_projection",
+                    "branches must be the normalized positive and negative projections of the source",
+                )
         return self
 
 

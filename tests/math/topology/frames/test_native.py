@@ -5,7 +5,10 @@ from collections.abc import Callable
 import pytest
 from tests.error_assertions import error_code
 
-from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
+)
 from jacobian.math.topology.frames import VectorFamily, coherence, frame_potential, gram
 from jacobian.math.topology.frames.values import MAX_VECTOR_CELLS
 
@@ -131,3 +134,17 @@ def test_empty_zero_dimensional_coherence_has_no_maximizer() -> None:
     result = coherence(VectorFamily(dimension=0, vectors=()))
     assert result.coherence_squared.num == 0
     assert result.maximizing_pair is None
+
+
+def test_padding_zero_vectors_preserves_gram_until_the_cell_budget() -> None:
+    from jacobian.math.topology.frames.operations import verify_gram
+
+    claim = gram(VectorFamily(dimension=1, vectors=((0,), (0,))))
+    assert verify_gram(claim)
+    width = MAX_VECTOR_CELLS // 2 + 1
+    padded = claim.model_copy(
+        update={"dimension": width, "vectors": ((0,) * width,) * 2}
+    )
+    with pytest.raises(OperationResourceAdmissionError) as error:
+        verify_gram(padded)
+    assert error_code(error.value) == "frames.vector_cell_budget"

@@ -11,7 +11,10 @@ import pytest
 from pydantic import ValidationError
 from tests.fixtures.accounting import assert_charged_work_parity
 
-from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
+)
 from jacobian.math.combinatorics.matroids import (
     LinearMatroid,
     matroid_closure,
@@ -197,23 +200,34 @@ class TestClosure:
             charged={"rank": 25_375}, executed={"rank": executed_work}
         )
 
-    def test_closure_work_boundary_accepts_last_in_range_request(self) -> None:
-        matroid = _matroid(2, [(0,) * 147 for _ in range(222)], 147)
+    @pytest.mark.parametrize(
+        ("height", "width", "subset_size"),
+        [(1, 192, 96), (96, 192, 96), (222, 147, 46)],
+    )
+    def test_zero_matroid_closure_is_the_whole_ground_set(
+        self, height: int, width: int, subset_size: int
+    ) -> None:
+        matroid = _matroid(2, [(0,) * width] * height, width)
+        result = operations.closure_result(matroid, tuple(range(subset_size)))
+        assert result.closure == tuple(range(width)) and result.rank == 0
+        assert operations.verify_closure(result)
 
-        closure, rank = matroid_closure(matroid, tuple(range(46)))
-
-        assert (
-            operations._rank_work(222, 46) + 101 * operations._rank_work(222, 47)
-            == 49_999_950
-        )
-        assert closure == tuple(range(147))
-        assert rank == 0
+    def test_closure_work_boundary_accepts_nonzero_columns_at_49999950_units(
+        self,
+    ) -> None:
+        matroid = _matroid(2, [(1,) * 147] * 222, 147)
+        assert matroid_closure(matroid, tuple(range(46))) == (tuple(range(147)), 1)
 
     def test_closure_work_boundary_rejects_first_out_of_range_request(self) -> None:
-        matroid = _matroid(2, [(0,) * 250 for _ in range(141)], 250)
+        matroid = _matroid(2, [(1,) * 250 for _ in range(141)], 250)
 
-        with pytest.raises(OperationDomainValidationError) as exc_info:
+        with pytest.raises(OperationResourceAdmissionError) as exc_info:
             matroid_closure(matroid, tuple(range(40)))
+        claim = MatroidClosureResult(
+            matroid=matroid, subset=tuple(range(40)), closure=tuple(range(250)), rank=1
+        )
+        with pytest.raises(OperationResourceAdmissionError):
+            operations.verify_closure(claim)
         assert exc_info.value.errors()[0]["type"] == "matroid.closure.work_bound"
         assert (
             operations._rank_work(141, 40) + 210 * operations._rank_work(141, 41)

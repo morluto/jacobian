@@ -12,6 +12,7 @@ from jacobian.catalog.models import (
     OperationResourceAdmissionError,
 )
 from jacobian.math.graphs.decks._models import (
+    SourceBoundVertexCard,
     UnlabelledVertexDeckClass,
     UnlabelledVertexDeckRequest,
     VertexDeckInducedSubgraphCountRequest,
@@ -186,12 +187,37 @@ def test_native_vs_catalog_parity() -> None:
     assert _run_vertex_deleted(request) == vertex_deletion_family(request.graph)
 
 
-def test_oversized_source_rejected_before_expansion() -> None:
-    """Sources above the vertex envelope are refused without materialization."""
-    vertices = tuple(f"v{i:03d}" for i in range(65))
+@pytest.mark.parametrize("order", [64, 65])
+def test_edgeless_deck_replay_preserves_the_vertex_bound(order: int) -> None:
+    vertices = tuple(f"v{i:03}" for i in range(order))
     graph = _graph(vertices, ())
-    with pytest.raises(OperationResourceAdmissionError):
-        vertex_deletion_family(graph)
+    cards = []
+    for index, deleted in enumerate(vertices):
+        retained = vertices[:index] + vertices[index + 1 :]
+        cards.append(
+            SourceBoundVertexCard(
+                deleted_vertex=deleted,
+                card=_graph(retained, ()),
+                retained_vertices=retained,
+                retained_edge_count=0,
+                deleted_edge_count=0,
+            )
+        )
+    claim = VertexDeletionFamily(
+        source=graph,
+        cards=tuple(cards),
+        edge_appearances=(),
+        vertex_appearances=(order - 1,) * order,
+    )
+    if order == 64:
+        assert vertex_deletion_family(graph) == claim and verify_vertex_deletion_family(
+            claim
+        )
+    else:
+        with pytest.raises(OperationResourceAdmissionError):
+            vertex_deletion_family(graph)
+        with pytest.raises(OperationResourceAdmissionError):
+            verify_vertex_deletion_family(claim)
 
 
 def test_vertex_deck_multiset_matches_exhaustive_permutation_oracle() -> None:

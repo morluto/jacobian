@@ -12,6 +12,7 @@ from jacobian.catalog.models import (
 from jacobian.math.combinatorics.matroids._models import (
     MAX_GROUND_AXIS_CODEPOINTS,
     MAX_GROUND_SIZE,
+    MAX_INDEPENDENT_SET_OUTPUT_UNITS,
     MAX_SPLIT_WEIGHT_DIGITS,
     MAX_WEIGHT_DIGITS,
     MAX_WEIGHTED_INTERSECTION_OPT_DUAL_DIGITS,
@@ -1006,12 +1007,9 @@ def verify_common_basis_result(result: MatroidCommonBasisResult) -> bool:
     try:
         replay_common_basis_result(result)
         return True
-    except (
-        OperationDomainValidationError,
-        OperationResourceAdmissionError,
-        TypeError,
-        ValueError,
-    ):
+    except OperationResourceAdmissionError:
+        raise
+    except (OperationDomainValidationError, TypeError, ValueError):
         return False
 
 
@@ -1099,8 +1097,8 @@ def weighted_intersection_certificate(
     if (
         first_work > MAX_CLOSURE_RANK_WORK
         or second_work > MAX_CLOSURE_RANK_WORK
-        or first_output > 16 * 256
-        or second_output > 16 * 256
+        or first_output > MAX_INDEPENDENT_SET_OUTPUT_UNITS
+        or second_output > MAX_INDEPENDENT_SET_OUTPUT_UNITS
         or total_work > MAX_WEIGHTED_INTERSECTION_WORK
     ):
         raise OperationResourceAdmissionError(
@@ -1174,12 +1172,9 @@ def verify_weighted_intersection_result(
             )
             == result
         )
-    except (
-        OperationDomainValidationError,
-        OperationResourceAdmissionError,
-        TypeError,
-        ValueError,
-    ):
+    except OperationResourceAdmissionError:
+        raise
+    except (OperationDomainValidationError, TypeError, ValueError):
         return False
 
 
@@ -1422,13 +1417,9 @@ def verify_weighted_intersection_rank_certificate(
             )
             == result
         )
-    except (
-        OperationDomainValidationError,
-        OperationResourceAdmissionError,
-        AttributeError,
-        TypeError,
-        ValueError,
-    ):
+    except OperationResourceAdmissionError:
+        raise
+    except (OperationDomainValidationError, AttributeError, TypeError, ValueError):
         return False
 
 

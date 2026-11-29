@@ -1182,6 +1182,12 @@ def check_skew_littlewood_richardson(  # noqa: C901
     inequalities ``count(1) >= count(2) >= ...``. The result carries the
     first failed stage with its concrete prefix length or cell.
     """
+    if convention != "READING_WORD_RL_TOP_V1":
+        raise OperationDomainValidationError(
+            location=("convention",),
+            code="skew_lr.invalid_convention",
+            message="unsupported skew tableau reading convention",
+        )
     outer = _require_canonical_partition(outer)
     inner = _require_canonical_partition(inner)
     content = _require_canonical_partition(content)
@@ -1340,6 +1346,8 @@ def verify_skew_littlewood_richardson(
             )
             == claim
         )
+    except OperationResourceAdmissionError:
+        raise
     except (OperationDomainValidationError, TypeError, ValueError):
         return False
 

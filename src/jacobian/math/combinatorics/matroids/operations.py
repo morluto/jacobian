@@ -68,7 +68,7 @@ def _require_closure_work(matroid: LinearMatroid, subset_size: int) -> None:
         rows, subset_size + 1
     )
     if work > MAX_CLOSURE_RANK_WORK:
-        raise OperationDomainValidationError(
+        raise OperationResourceAdmissionError(
             location=("matroid", "subset"),
             code="matroid.closure.work_bound",
             message="closure rank computations exceed the exact work bound",
@@ -134,6 +134,8 @@ def matroid_closure(
             code="matroid.subset.invalid",
             message=str(exc),
         ) from exc
+    if not any(any(row) for row in matroid.matrix.entries):
+        return tuple(range(matroid.ground_size)), 0
     _require_closure_work(matroid, len(canonical_subset))
     return _closure_invariant(matroid, list(canonical_subset))
 
@@ -155,6 +157,8 @@ def verify_closure(claim: MatroidClosureResult) -> bool:
 
     try:
         return closure_result(claim.matroid, claim.subset) == claim
+    except OperationResourceAdmissionError:
+        raise
     except (OperationDomainValidationError, TypeError, ValueError):
         return False
 
@@ -369,6 +373,8 @@ def verify_maximum_weight_basis(claim: MaximumWeightBasisResult) -> bool:
         return (
             maximum_weight_basis_result(claim.matroid, claim.weight_function) == claim
         )
+    except OperationResourceAdmissionError:
+        raise
     except (OperationDomainValidationError, TypeError, ValueError):
         return False
 
@@ -507,12 +513,9 @@ def verify_maximum_weight_independent_set(
             )
             == claim
         )
-    except (
-        OperationDomainValidationError,
-        OperationResourceAdmissionError,
-        TypeError,
-        ValueError,
-    ):
+    except OperationResourceAdmissionError:
+        raise
+    except (OperationDomainValidationError, TypeError, ValueError):
         return False
 
 

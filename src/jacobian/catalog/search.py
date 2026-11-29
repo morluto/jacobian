@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from itertools import pairwise
 from math import log
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from jacobian.backends import BackendName
 from jacobian.catalog.models import (
@@ -106,18 +106,17 @@ class SearchableOperation(Protocol):
     def runtime_requirements(self) -> tuple[BackendName, ...]: ...
 
 
+class _SearchEntry(NamedTuple):
+    operation: SearchableOperation
+    fields: tuple[frozenset[str], ...]
+    title_phrases: frozenset[tuple[str, str]]
+    contract_phrases: frozenset[tuple[str, str]]
+    authored_phrases: frozenset[str]
+
+
 @dataclass(frozen=True, slots=True)
 class _SearchCorpus:
-    entries: tuple[
-        tuple[
-            SearchableOperation,
-            tuple[frozenset[str], ...],
-            frozenset[tuple[str, str]],
-            frozenset[tuple[str, str]],
-            frozenset[str],
-        ],
-        ...,
-    ]
+    entries: tuple[_SearchEntry, ...]
     document_frequency: Counter[str]
 
 
@@ -126,7 +125,7 @@ class OperationSearchIndex:
 
     def __init__(self, operations: Sequence[SearchableOperation]) -> None:
         entries = tuple(
-            (
+            _SearchEntry(
                 operation,
                 _operation_field_terms(operation),
                 _phrases(operation.title) | _phrases(operation.operation_id),
@@ -141,38 +140,21 @@ class OperationSearchIndex:
             for operation in operations
         )
         self._all = self._corpus(entries)
-        namespaces = {operation_namespace(operation) for operation in operations}
+        by_namespace: dict[str, list[_SearchEntry]] = {}
+        for entry in entries:
+            namespace = normalize_namespace(operation_namespace(entry.operation))
+            by_namespace.setdefault(namespace, []).append(entry)
         self._namespaces = {
-            namespace: self._corpus(
-                tuple(
-                    entry
-                    for entry in entries
-                    if operation_namespace(entry[0]) == namespace
-                )
-            )
-            for namespace in namespaces
+            namespace: self._corpus(tuple(group))
+            for namespace, group in by_namespace.items()
         }
 
     @staticmethod
-    def _corpus(
-        entries: tuple[
-            tuple[
-                SearchableOperation,
-                tuple[frozenset[str], ...],
-                frozenset[tuple[str, str]],
-                frozenset[tuple[str, str]],
-                frozenset[str],
-            ],
-            ...,
-        ],
-    ) -> _SearchCorpus:
-        document_terms = tuple(
-            frozenset().union(*fields) for _, fields, _, _, _ in entries
-        )
+    def _corpus(entries: tuple[_SearchEntry, ...]) -> _SearchCorpus:
         return _SearchCorpus(
             entries=entries,
             document_frequency=Counter(
-                term for terms in document_terms for term in terms
+                term for entry in entries for term in frozenset().union(*entry.fields)
             ),
         )
 
@@ -317,19 +299,16 @@ def browse_operations(
     normalized_namespace = (
         normalize_namespace(namespace) if namespace is not None else None
     )
-    operations = tuple(
-        OperationBrowseCard(
-            operation_id=descriptor.operation_id,
-            title=descriptor.title,
-            description=descriptor.description,
-            tags=descriptor.tags,
-            runtime_requirements=descriptor.runtime_requirements,
-        )
-        for descriptor in sorted(
-            searchable_operations, key=lambda operation: operation.operation_id
-        )
-        if normalized_namespace is None
-        or matches_namespace(descriptor, normalized_namespace)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError("browse limit must be a positive integer")
+    operations = sorted(
+        (
+            descriptor
+            for descriptor in searchable_operations
+            if normalized_namespace is None
+            or matches_namespace(descriptor, normalized_namespace)
+        ),
+        key=lambda descriptor: descriptor.operation_id,
     )
     start = 0
     if cursor is not None:
@@ -352,7 +331,16 @@ def browse_operations(
     )
     return OperationBrowseResult(
         namespace=normalized_namespace,
-        operations=page,
+        operations=tuple(
+            OperationBrowseCard(
+                operation_id=descriptor.operation_id,
+                title=descriptor.title,
+                description=descriptor.description,
+                tags=descriptor.tags,
+                runtime_requirements=descriptor.runtime_requirements,
+            )
+            for descriptor in page
+        ),
         total_operations=len(operations),
         next_cursor=next_cursor,
     )

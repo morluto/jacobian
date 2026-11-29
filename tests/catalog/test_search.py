@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from itertools import permutations
+
 import pytest
 
 from jacobian.catalog.catalog import Catalog
@@ -9,6 +11,8 @@ from jacobian.catalog.models import (
 )
 from jacobian.catalog.search import (
     OperationDiscoveryCursorError,
+    OperationSearchIndex,
+    browse_operations,
     discovery_terms,
     match_operations,
 )
@@ -273,27 +277,74 @@ def test_protected_mathematical_queries_retain_their_top_catalog_matches() -> No
         assert result.matches[0].operation_id == expected_operation_id
 
 
-def test_inflected_discovery_ties_are_deterministic_and_operation_id_ordered() -> None:
+@pytest.mark.parametrize("limit", [1, 2, 3, 4])
+def test_discovery_pages_partition_the_normalized_namespace_in_stable_order(
+    limit: int,
+) -> None:
+    ids = ("finite-field.a.inspect", "finite_field.b.inspect", "finite_field.z.inspect")
     operations = tuple(
         OperationDescriptor(
             operation_id=operation_id,
             title="Inspect points",
             description="Examine objects.",
-            input_schema={"type": "object"},
-            output_schema={"type": "object"},
+            input_schema={},
+            output_schema={},
         )
-        for operation_id in ("fixture.z.inspect", "fixture.a.inspect")
+        for operation_id in (*ids, "geometry.a.inspect")
     )
-    request = OperationMatchRequest(need="point", limit=2)
+    for ordering in permutations(operations):
+        index = OperationSearchIndex(ordering)
+        for namespace in ("finite-field", "FINITE_FIELD"):
+            match_cursor = browse_cursor = None
+            for start in range(0, len(ids), limit):
+                matched = index.match(
+                    OperationMatchRequest(
+                        need="point",
+                        namespace=namespace,
+                        limit=limit,
+                        cursor=match_cursor,
+                    )
+                )
+                browsed = browse_operations(
+                    ordering, namespace=namespace, limit=limit, cursor=browse_cursor
+                )
+                expected = ids[start : start + limit]
+                assert tuple(card.operation_id for card in matched.matches) == expected
+                assert (
+                    tuple(card.operation_id for card in browsed.operations) == expected
+                )
+                assert matched.total_matches == browsed.total_operations == len(ids)
+                match_cursor, browse_cursor = matched.next_cursor, browsed.next_cursor
+                assert (match_cursor is not None) == (start + limit < len(ids))
+                assert (browse_cursor is not None) == (start + limit < len(ids))
 
-    forward = match_operations(operations, request)
-    reverse = match_operations(tuple(reversed(operations)), request)
 
-    assert forward == reverse
-    assert [match.operation_id for match in forward.matches] == [
-        "fixture.a.inspect",
-        "fixture.z.inspect",
-    ]
+@pytest.mark.parametrize("limit", [0, -1, True])
+def test_native_browse_requires_a_positive_page_size(limit: int) -> None:
+    with pytest.raises(ValueError, match="positive integer"):
+        browse_operations((), namespace=None, limit=limit, cursor=None)
+
+
+@pytest.mark.parametrize("word", ["graph", "ring", "field"])
+def test_search_only_scores_complete_lexical_tokens(word: str) -> None:
+    operations = tuple(
+        OperationDescriptor(
+            operation_id=f"fixture.case{index}.inspect",
+            title="Inspect objects",
+            description=description,
+            input_schema={},
+            output_schema={},
+        )
+        for index, description in enumerate(
+            (f"An exact {word}.", f"pre{word}", f"{word}post", f"pre{word}post")
+        )
+    )
+    result = match_operations(
+        operations, OperationMatchRequest(need=word, search_mode="broad")
+    )
+    assert tuple(card.operation_id for card in result.matches) == (
+        operations[0].operation_id,
+    )
 
 
 def test_discovery_normalizes_only_audited_ordinary_plural_forms() -> None:

@@ -275,7 +275,6 @@ ignore_imports = [
     # Explicit optional-runtime diagnostics use the bounded process runner.
     "jacobian.backends -> jacobian.process",
     # Ideal operations use owner-local bounded Singular and SymPy adapters.
-    "jacobian.math.polynomials.ideals._singular -> jacobian.process",
     "jacobian.math.polynomials.ideals._sympy_process -> jacobian.process",
     # Exact multivariate factorization runs in a bounded killable worker.
     "jacobian.math.polynomials.multivariate._factor_backend -> jacobian.process",

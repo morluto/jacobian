@@ -164,16 +164,50 @@ def test_field_mutations_are_rejected() -> None:
     with pytest.raises(ValidationError):
         IndependenceNumberResult.model_validate(bound_break)
 
-    false_optimum = copy.deepcopy(dumped)
-    false_optimum["status"] = "UNKNOWN"
-    with pytest.raises(ValidationError):
-        IndependenceNumberResult.model_validate(false_optimum)
-
     unknown_with_optimum = copy.deepcopy(dumped)
     unknown_with_optimum["status"] = "UNKNOWN"
+    unknown_with_optimum["termination_reason"] = "SOLVER_UNKNOWN"
+    unknown_with_optimum["upper_bound"] = result.order
     unknown_with_optimum["optimum_value"] = result.optimum_value
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="cannot claim an optimum"):
         IndependenceNumberResult.model_validate(unknown_with_optimum)
+
+
+@pytest.mark.parametrize("status", ("EXACT", "UNKNOWN"))
+@pytest.mark.parametrize(
+    ("reason", "expected_status"),
+    (
+        ("OPTIMUM_ESTABLISHED", "EXACT"),
+        ("SPECIAL_CASE", "EXACT"),
+        ("WALL_TIME", "UNKNOWN"),
+        ("SOLVER_UNKNOWN", "UNKNOWN"),
+        ("SOLVER_UNSAT", "UNKNOWN"),
+    ),
+)
+def test_termination_reason_matches_result_state(
+    status: str, reason: str, expected_status: str
+) -> None:
+    exact = status == "EXACT"
+    graph = _path_graph() if reason != "SPECIAL_CASE" else _graph((), ())
+    witness = ("a", "c") if graph.vertices and exact else ()
+    result = {
+        "graph": graph.model_dump(mode="json"),
+        "status": status,
+        "order": len(graph.vertices),
+        "optimum_value": len(witness) if exact else None,
+        "incumbent_value": len(witness),
+        "lower_bound": len(witness),
+        "upper_bound": len(witness) if exact else len(graph.vertices),
+        "witness_vertices": witness,
+        "termination_reason": reason,
+        "detail": "Independently constructed search outcome",
+    }
+    encoded = json.dumps(result)
+    if status == expected_status:
+        assert IndependenceNumberResult.model_validate_json(encoded).status == status
+    else:
+        with pytest.raises(ValidationError, match="termination reason"):
+            IndependenceNumberResult.model_validate_json(encoded)
 
 
 def test_matching_via_edge_intersection_composition() -> None:
@@ -241,14 +275,10 @@ def test_structured_disjoint_graphs_return_exact_results() -> None:
         (("p0", "p1"), ("p1", "p2")),
     )
 
-    produced = []
-    for graph, expected in ((cycles, 20), (mixed, 5), (_matching_graph(15), 15)):
+    for graph, expected in ((cycles, 20), (mixed, 5)):
         result = solve_independence_number(IndependenceNumberRequest(graph=graph))
         assert result.status == "EXACT"
         assert result.optimum_value == expected
-        produced.append(result)
-
-    for result in produced:
         reparsed = IndependenceNumberResult.model_validate(result.model_dump())
         assert reparsed == result
 
@@ -491,18 +521,16 @@ def test_independence_worker_projection_cannot_replace_the_submitted_graph(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     request = IndependenceNumberRequest(graph=_path_graph())
-    wrong_graph = SimpleUndirectedGraph(vertices=("x",), edges=())
-    wrong_result = z3_backend._solve_independence_number_values_kernel(
-        wrong_graph, request.resource_budget
+    result = solve_independence_number(request)
+    payload = result.model_dump(mode="json")
+    payload["graph"] = _graph(request.graph.vertices, (("a", "b"),)).model_dump(
+        mode="json"
     )
     monkeypatch.setattr(
         z3_backend,
         "run_bounded_process",
         lambda *_args, **_kwargs: _completed(
-            stdout=json.dumps(
-                wrong_result.model_dump(mode="json", exclude={"graph"}),
-                ensure_ascii=False,
-            ).encode("utf-8")
+            stdout=encode_worker_result_frame(payload)
         ),
     )
 

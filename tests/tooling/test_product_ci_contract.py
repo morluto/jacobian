@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).parents[2]
 
@@ -53,7 +56,6 @@ def test_process_lane_is_invoked_by_ci() -> None:
 def test_singular_backend_has_a_pinned_required_ci_lane() -> None:
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     singular = workflow.split("  singular:", 1)[1].split("  wheel:", 1)[0]
-    required = workflow.split("  required:", 1)[1]
 
     assert "SINGULAR_DEBIAN_VERSION: 1:4.4.1+ds-2" in singular
     assert '"singular=${SINGULAR_DEBIAN_VERSION}"' in singular
@@ -66,11 +68,6 @@ def test_singular_backend_has_a_pinned_required_ci_lane() -> None:
     assert "make test-qepcad" in singular
     assert "needs.plan.outputs.run_qepcad == 'true'" in singular
     assert singular.count('RUN_SINGULAR" = true ] || [ "$RUN_QEPCAD" = true') == 2
-    assert (
-        "needs: [plan, static, math, scale, catalog, catalog_examples, python, boundaries, singular, wheel, coverage]"
-        in required
-    )
-    assert 'selected_result true "$SINGULAR_RESULT"' in required
 
 
 def test_python_and_boundary_lanes_share_evidence_collection() -> None:
@@ -178,17 +175,23 @@ def test_static_job_runs_docs_linkcheck() -> None:
 
 
 def test_required_pr_workflows_cancel_stale_evidence() -> None:
-    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    benchmarks = (ROOT / ".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
-
-    expected_concurrency = (
-        "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    benchmarks = yaml.safe_load(
+        (ROOT / ".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
     )
-    assert expected_concurrency in ci
-    assert expected_concurrency in benchmarks
-    validation = benchmarks.split("  validation:", 1)[1].split("  timings:", 1)[0]
-    assert "if: ${{ always() }}" in validation
-    assert "if: ${{ always() && !cancelled() }}" not in validation
+    for workflow in (ci, benchmarks):
+        assert (
+            workflow["concurrency"]["cancel-in-progress"]
+            == "${{ github.event_name == 'pull_request' }}"
+        )
+    assert ci["jobs"]["required"]["if"] == "${{ always() }}"
+    validation_job = benchmarks["jobs"]["validation"]
+    assert validation_job["if"] == "${{ always() }}"
+    validation = next(
+        step["run"]
+        for step in validation_job["steps"]
+        if "--lane" in step.get("run", "")
+    )
     assert (
         '--lane "static:${PLAN_CHECK:-false}:${STATIC_RESULT:-cancelled}"' in validation
     )
@@ -244,16 +247,71 @@ def test_coverage_report_lives_in_the_job_summary_not_a_pr_comment() -> None:
     assert "pull-requests: write" not in coverage
 
 
-def test_required_accepts_only_explicitly_skipped_pr_evidence() -> None:
-    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    required = workflow.split("  required:", 1)[1]
+def test_required_accepts_exactly_the_results_selected_by_the_plan(
+    tmp_path: Path,
+) -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    required = workflow["jobs"]["required"]
+    step = required["steps"][0]
 
-    assert "selected_result" in required
-    assert "true:success|false:skipped" in required
-    assert 'selected_result "$RUN_SCALE" "$SCALE_RESULT"' in required
-    assert 'selected_result "$RUN_WHEEL" "$WHEEL_RESULT"' in required
-    assert 'test "$COVERAGE_RESULT" = skipped' in required
-    assert 'test "$COVERAGE_RESULT" = success' in required
+    def accepts(values: dict[str, str]) -> bool:
+        outcome = subprocess.run(
+            ["bash", "-e", "-c", step["run"]],
+            env={key: values[expression] for key, expression in step["env"].items()},
+            cwd=tmp_path,
+            capture_output=True,
+        )
+        return outcome.returncode == 0
+
+    lanes = {
+        "math",
+        "scale",
+        "catalog",
+        "catalog_examples",
+        "python",
+        "boundaries",
+        "wheel",
+    }
+
+    selectors = lanes | {"singular", "qepcad"}
+    plans = [selectors, set(), *({lane} for lane in sorted(selectors))]
+    for selected in plans:
+        pr = selected != selectors
+        expected = {
+            "plan": "success",
+            "static": "success",
+            "coverage": "skipped" if pr else "success",
+            **{name: "success" if name in selected else "skipped" for name in lanes},
+            "singular": "success" if selected & {"singular", "qepcad"} else "skipped",
+        }
+        assert set(required["needs"]) == expected.keys()
+        bindings = {
+            "${{ needs.plan.outputs.pr_lanes }}": str(pr).lower(),
+            **{
+                f"${{{{ needs.plan.outputs.run_{name} }}}}": str(
+                    name in selected
+                ).lower()
+                for name in selectors
+            },
+            **{
+                f"${{{{ needs.{job}.result }}}}": value
+                for job, value in expected.items()
+            },
+        }
+
+        for job, healthy_result in expected.items():
+            for result in ("success", "failure", "skipped", "cancelled"):
+                assert accepts(
+                    bindings | {f"${{{{ needs.{job}.result }}}}": result}
+                ) == (result == healthy_result), (job, result, selected)
+        for binding in bindings:
+            if ".outputs." in binding:
+                for invalid in ("", "invalid"):
+                    assert not accepts(bindings | {binding: invalid}), (
+                        binding,
+                        invalid,
+                        selected,
+                    )
 
 
 def _scale_marked_tests(path: Path) -> set[str]:

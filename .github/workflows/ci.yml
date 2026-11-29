@@ -533,14 +533,13 @@ jobs:
           selected_result "$RUN_CATALOG_EXAMPLES" "$CATALOG_EXAMPLES_RESULT"
           selected_result "$RUN_PYTHON" "$PYTHON_RESULT"
           selected_result "$RUN_BOUNDARIES" "$BOUNDARIES_RESULT"
-          if [ "$RUN_SINGULAR" = true ] || [ "$RUN_QEPCAD" = true ]; then
-            selected_result true "$SINGULAR_RESULT"
-          else
-            selected_result false "$SINGULAR_RESULT"
-          fi
+          case "$RUN_SINGULAR:$RUN_QEPCAD" in
+            false:false) selected_result false "$SINGULAR_RESULT" ;;
+            true:false|false:true|true:true) selected_result true "$SINGULAR_RESULT" ;;
+            *) echo "Invalid specialist selection: singular=$RUN_SINGULAR qepcad=$RUN_QEPCAD" >&2; exit 1 ;;
+          esac
           selected_result "$RUN_WHEEL" "$WHEEL_RESULT"
-          if [ "$PR_LANE_SELECTION" = true ]; then
-            test "$COVERAGE_RESULT" = skipped
-          else
-            test "$COVERAGE_RESULT" = success
-          fi
+          case "$PR_LANE_SELECTION:$COVERAGE_RESULT" in
+            true:skipped|false:success) ;;
+            *) echo "PR lane selection=$PR_LANE_SELECTION coverage=$COVERAGE_RESULT" >&2; exit 1 ;;
+          esac

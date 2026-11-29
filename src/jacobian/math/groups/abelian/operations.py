@@ -4,22 +4,22 @@ from __future__ import annotations
 
 from math import gcd, lcm, prod
 
+from pydantic import TypeAdapter
+
 from jacobian.math.groups.abelian._models import (
+    MAX_ORDERS,
     AbelianElement,
     AbelianPresentation,
     AbelianQuotient,
     AbelianSubgroup,
     CyclicFactorPresentation,
-    ElementEqualRequest,
     ElementEqualResult,
-    ElementOrderRequest,
     ElementOrderResult,
-    ElementReduceRequest,
     ElementReduceResult,
     PresentationNormalizeResult,
     QuotientResult,
-    SubgroupGeneratedRequest,
     SubgroupGeneratedResult,
+    _Coordinates,
 )
 
 
@@ -41,9 +41,16 @@ def normalize_presentation(
     )
 
 
+_COORDINATES = TypeAdapter(_Coordinates)
+
+
 def _canonical_element(
     group: AbelianPresentation, coordinates: tuple[int, ...]
 ) -> AbelianElement:
+    group = AbelianPresentation(invariant_factors=group.invariant_factors)
+    if len(coordinates) != len(group.invariant_factors):
+        raise ValueError("coordinates must match the parent invariant-factor axis")
+    coordinates = _COORDINATES.validate_python(coordinates)
     return AbelianElement(
         group=group,
         coordinates=tuple(
@@ -55,11 +62,10 @@ def _canonical_element(
 def reduce_element(
     group: AbelianPresentation, coordinates: tuple[int, ...]
 ) -> ElementReduceResult:
-    request = ElementReduceRequest(group=group, coordinates=coordinates)
     return ElementReduceResult(
-        group=request.group,
-        coordinates=request.coordinates,
-        reduced=_canonical_element(request.group, request.coordinates),
+        group=group,
+        coordinates=coordinates,
+        reduced=_canonical_element(group, coordinates),
     )
 
 
@@ -68,13 +74,10 @@ def elements_equal(
     coordinates_a: tuple[int, ...],
     coordinates_b: tuple[int, ...],
 ) -> ElementEqualResult:
-    request = ElementEqualRequest(
-        group=group, coordinates_a=coordinates_a, coordinates_b=coordinates_b
-    )
-    left = _canonical_element(request.group, request.coordinates_a)
-    right = _canonical_element(request.group, request.coordinates_b)
+    left = _canonical_element(group, coordinates_a)
+    right = _canonical_element(group, coordinates_b)
     return ElementEqualResult(
-        group=request.group, elements_a=left, elements_b=right, equal=left == right
+        group=group, elements_a=left, elements_b=right, equal=left == right
     )
 
 
@@ -104,17 +107,14 @@ def verify_element_reduction(claim: ElementReduceResult) -> bool:
 def element_order(
     group: AbelianPresentation, coordinates: tuple[int, ...]
 ) -> ElementOrderResult:
-    request = ElementOrderRequest(group=group, coordinates=coordinates)
-    element = _canonical_element(request.group, request.coordinates)
+    element = _canonical_element(group, coordinates)
     order = lcm(
         *(
             d // gcd(x, d)
-            for x, d in zip(
-                element.coordinates, request.group.invariant_factors, strict=True
-            )
+            for x, d in zip(element.coordinates, group.invariant_factors, strict=True)
         )
     )
-    return ElementOrderResult(group=request.group, element=element, order=order)
+    return ElementOrderResult(group=group, element=element, order=order)
 
 
 def verify_element_order(claim: ElementOrderResult) -> bool:
@@ -133,12 +133,11 @@ def verify_element_order(claim: ElementOrderResult) -> bool:
 def _subgroup_and_quotient_factors(
     group: AbelianPresentation, generators: tuple[tuple[int, ...], ...]
 ) -> tuple[AbelianSubgroup, tuple[int, ...]]:
-    request = SubgroupGeneratedRequest(group=group, generators=generators)
+    if not 1 <= len(generators) <= MAX_ORDERS:
+        raise ValueError(f"expected between 1 and {MAX_ORDERS} subgroup generators")
     subgroup = AbelianSubgroup(
-        group=request.group,
-        generators=tuple(
-            _canonical_element(request.group, row) for row in request.generators
-        ),
+        group=group,
+        generators=tuple(_canonical_element(group, row) for row in generators),
     )
     factors = subgroup.group.invariant_factors
     if not factors:

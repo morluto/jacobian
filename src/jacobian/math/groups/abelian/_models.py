@@ -108,9 +108,14 @@ class PresentationNormalizeRequest(StrictModel):
         return self
 
 
+_Coordinates = Annotated[
+    tuple[ExactInteger, ...], Field(min_length=0, max_length=MAX_ORDERS)
+]
+
+
 class ElementReduceRequest(StrictModel):
     group: AbelianPresentation
-    coordinates: tuple[ExactInteger, ...] = Field(min_length=0, max_length=MAX_ORDERS)
+    coordinates: _Coordinates
 
     @model_validator(mode="after")
     def require_valid(self) -> Self:
@@ -124,8 +129,8 @@ class ElementReduceRequest(StrictModel):
 
 class ElementEqualRequest(StrictModel):
     group: AbelianPresentation
-    coordinates_a: tuple[ExactInteger, ...] = Field(min_length=0, max_length=MAX_ORDERS)
-    coordinates_b: tuple[ExactInteger, ...] = Field(min_length=0, max_length=MAX_ORDERS)
+    coordinates_a: _Coordinates
+    coordinates_b: _Coordinates
 
     @model_validator(mode="after")
     def require_valid(self) -> Self:
@@ -144,7 +149,7 @@ class ElementEqualRequest(StrictModel):
 
 class ElementOrderRequest(StrictModel):
     group: AbelianPresentation
-    coordinates: tuple[ExactInteger, ...] = Field(min_length=0, max_length=MAX_ORDERS)
+    coordinates: _Coordinates
 
     @model_validator(mode="after")
     def require_valid(self) -> Self:
@@ -155,16 +160,9 @@ class ElementOrderRequest(StrictModel):
         return self
 
 
-_GeneratorCoordinates = Annotated[
-    tuple[ExactInteger, ...], Field(max_length=MAX_ORDERS)
-]
-
-
 class SubgroupGeneratedRequest(StrictModel):
     group: AbelianPresentation
-    generators: tuple[_GeneratorCoordinates, ...] = Field(
-        min_length=1, max_length=MAX_ORDERS
-    )
+    generators: tuple[_Coordinates, ...] = Field(min_length=1, max_length=MAX_ORDERS)
 
     @model_validator(mode="after")
     def require_valid(self) -> Self:
@@ -177,7 +175,7 @@ class SubgroupGeneratedRequest(StrictModel):
 
 class QuotientRequest(StrictModel):
     group: AbelianPresentation
-    subgroup_generators: tuple[_GeneratorCoordinates, ...] = Field(
+    subgroup_generators: tuple[_Coordinates, ...] = Field(
         min_length=1, max_length=MAX_ORDERS
     )
 
@@ -200,7 +198,7 @@ class AbelianElement(StrictModel):
     """A canonical coordinate value in one finite abelian group."""
 
     group: AbelianPresentation
-    coordinates: tuple[ExactInteger, ...] = Field(min_length=0, max_length=MAX_ORDERS)
+    coordinates: _Coordinates
 
     @model_validator(mode="after")
     def require_canonical_coordinates(self) -> Self:

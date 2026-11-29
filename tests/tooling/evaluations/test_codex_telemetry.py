@@ -89,6 +89,51 @@ def test_agent_telemetry_parses_preverified_bytes_without_a_path() -> None:
     assert telemetry["usage"] == {"input_tokens": 7, "output_tokens": 3}
 
 
+@pytest.mark.parametrize(
+    "malformed", ([], ["ERROR"], {}, {"kind": "operation"}, 1, True)
+)
+@pytest.mark.parametrize("field", ("execution_status", "inspection_kind"))
+def test_malformed_nested_telemetry_preserves_valid_followup(
+    malformed: object, field: str
+) -> None:
+    operation_id = "integer.compute.gcd"
+    call = {"operation_id": operation_id, "payload": {"left": "84", "right": "30"}}
+    inspect = {"request": {"op": "inspect", "operation_id": operation_id}}
+    output = {"operation_id": operation_id, "output": {"value": "6"}}
+    if field == "execution_status":
+        malformed_event = _tool_event(
+            "math.run", call, {**output, "execution": {"status": malformed}}
+        )
+    else:
+        malformed_event = _tool_event(
+            "math.find",
+            inspect,
+            {"kind": malformed, "operation": {"operation_id": operation_id}},
+        )
+    events = (
+        malformed_event,
+        _tool_event(
+            "math.find",
+            inspect,
+            {"kind": "operation", "operation": {"operation_id": operation_id}},
+        ),
+        _tool_event(
+            "math.run",
+            call,
+            {"operation_id": operation_id, "execution": {"status": "TIMEOUT"}},
+        ),
+        _tool_event("math.run", call, {**output, "execution": {"status": "COMPLETED"}}),
+    )
+    telemetry = parse_agent_transcript_bytes(
+        "\n".join(map(json.dumps, events)).encode()
+    )
+
+    assert telemetry["operation_describe_exact_calls"] == 1
+    assert telemetry["tool_error_count"] == 1
+    assert telemetry["failed_operation_attempt_count"] == 1
+    assert telemetry["operation_invocations"] == [{**output, "input": call["payload"]}]
+
+
 def test_agent_telemetry_preserves_discovery_to_invocation_dataflow(
     tmp_path: Path,
 ) -> None:

@@ -52,8 +52,12 @@ def isolate_selected_image(
             ),
         )
 
-    image = field.to_sympy(value)
     variable = sympy.Symbol("image")
+    # Evaluate coordinates at the selected root itself. The field display alias
+    # can hide powers from SymPy when it constructs the image polynomial.
+    image = sympy.Poly.from_list(descending, gens=variable, domain=sympy.QQ).eval(
+        field.ext.to_root(radicals=False)
+    )
     minimal_polynomial = _normalize_minimal_polynomial(
         sympy.minpoly(image, variable, polys=True)
     )

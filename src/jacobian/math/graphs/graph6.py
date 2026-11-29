@@ -51,24 +51,30 @@ class Graph6DecodeValue(StrictModel):
 
 
 def decode_graph6(encoded: str) -> Graph6DecodeValue:
-    value = encoded[10:] if encoded.startswith(">>graph6<<") else encoded
-    if not value or value[0] in {":", "&"}:
+    header_length = 10 if encoded.startswith(">>graph6<<") else 0
+    length = len(encoded) - header_length
+    if not length or encoded[header_length] in {":", "&"}:
         raise ValueError("only standard graph6 is supported")
-    codes = [ord(character) - 63 for character in value]
-    if any(code < 0 or code > 63 for code in codes) or codes[0] == 63:
+    order = ord(encoded[header_length]) - 63
+    if not 0 <= order <= 62:
         raise ValueError("graph6 payload is malformed or uses an extended header")
-    order = codes[0]
     bit_count = order * (order - 1) // 2
-    if len(codes) != 1 + (bit_count + 5) // 6:
+    expected_length = 1 + (bit_count + 5) // 6
+    # Check the global small-order ceiling before copying or scanning a native string.
+    if length > 1 + (62 * 61 // 2 + 5) // 6:
         raise ValueError("graph6 payload length does not match its order header")
+    value = encoded[header_length:]
+    if any(not 63 <= ord(character) <= 126 for character in value):
+        raise ValueError("graph6 payload is malformed or uses an extended header")
+    if length != expected_length:
+        raise ValueError("graph6 payload length does not match its order header")
+    padding_mask = (1 << (-bit_count % 6)) - 1
+    if (ord(value[-1]) - 63) & padding_mask:
+        raise ValueError("unused graph6 padding bits must be zero")
 
     from jacobian.math.graphs import _networkx
 
     graph = _networkx.graph_from_graph6(value)
-    if graph.number_of_nodes() != order:
-        raise ValueError("graph6 payload is malformed or uses an extended header")
-    if _networkx.graph6_canonical_bytes(graph) != value.encode("ascii"):
-        raise ValueError("unused graph6 padding bits must be zero")
     edges = tuple(
         Graph6Edge(first=first, second=second)
         for first, second in sorted(

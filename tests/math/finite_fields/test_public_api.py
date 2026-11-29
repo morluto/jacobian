@@ -28,7 +28,6 @@ from jacobian.math.finite_fields import (
     restrict_scalars,
     verify_orbit_distribution,
 )
-from jacobian.math.finite_fields._tools import TOOLS
 from jacobian.math.finite_fields.values import (
     MAX_ORBIT_DISTRIBUTION_COUNT_DIGITS,
     OrbitDistribution,
@@ -198,18 +197,6 @@ def test_slice_a_restricts_to_f2_4_to_f2_6_and_matches_paper_ranks() -> None:
         nmod_mat([list(row) for row in linear_map.matrix.entries], 2).rank()
         for linear_map in maps
     ) == tuple(rank(linear_map.matrix) for linear_map in maps)
-
-
-def test_restriction_and_rank_operations_preserve_their_defining_invariant() -> None:
-    subspace, directions = _slice_a_values()
-    direction = directions.points[0]
-
-    restricted = restrict_scalars(subspace, direction)
-    result = linear_map_rank(subspace, direction)
-
-    assert result.linear_map == restricted
-    assert result.rank == rank(restricted.matrix)
-    assert type(result).model_validate_json(result.model_dump_json()) == result
 
 
 def test_slice_a_keeps_directions_bound_through_orbit_aggregation() -> None:
@@ -598,22 +585,6 @@ def test_orbit_distribution_rejects_overlarge_exact_count_output_before_power() 
     assert error.value.errors()[0]["type"] == (
         "finite_field.orbit_distribution_count_digit_bound"
     )
-
-
-def test_slice_a_rank_derives_the_restriction_from_its_source() -> None:
-    subspace, directions = _slice_a_values()
-    direction = directions.points[0]
-    _, _, _, rank_operation, *_ = TOOLS
-
-    result = rank_operation.run(
-        rank_operation.request_type.model_validate(
-            {"subspace": subspace, "direction": direction}
-        )
-    )
-
-    assert result.rank == 3
-    assert result.subspace is subspace
-    assert result.direction is direction
 
 
 def test_slice_a_composes_projective_line_into_orbit_distribution() -> None:

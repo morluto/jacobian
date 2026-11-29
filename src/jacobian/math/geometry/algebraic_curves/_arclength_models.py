@@ -17,6 +17,7 @@ from pydantic_core import PydanticCustomError
 
 from jacobian._exact import CanonicalRational, require_bounded_rational
 from jacobian._models import StrictModel, canonicalize_json_containers
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.analysis.intervals import RationalBox
 from jacobian.math.polynomials.values import (
     RationalPolynomial,
@@ -102,6 +103,50 @@ class PlaneCurveArclengthRequest(StrictModel):
         if self.target_width.as_fraction() <= 0:
             raise _validation_error("target_width", "target width must be positive")
         return self
+
+    def admit_native(self) -> Self:
+        try:
+            terms = self.polynomial.polynomial.terms
+            if (
+                len(terms) > MAX_ARCLENGTH_SOURCE_TERMS
+                or len(self.polynomial.variables) != 2
+                or len(self.box.intervals) != 2
+                or len(self.box.variables) != 2
+                or any(len(term.exponents) != 2 for term in terms)
+            ):
+                raise ValueError("invalid curve or box shape")
+            return type(self).model_validate(
+                {
+                    "polynomial": {
+                        **dict(self.polynomial),
+                        "polynomial": {
+                            "terms": tuple(
+                                {
+                                    "coefficient": dict(term.coefficient),
+                                    "exponents": term.exponents,
+                                }
+                                for term in terms
+                            )
+                        },
+                    },
+                    "box": {
+                        **dict(self.box),
+                        "intervals": tuple(
+                            {"lower": dict(i.lower), "upper": dict(i.upper)}
+                            for i in self.box.intervals
+                        ),
+                    },
+                    "resource_budget": dict(self.resource_budget),
+                    "target_width": dict(self.target_width),
+                },
+                strict=True,
+            )
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise OperationDomainValidationError(
+                location=(),
+                code="plane_curve.arclength.native_source",
+                message="invalid native arclength request",
+            ) from exc
 
 
 class ArclengthSegment(StrictModel):
@@ -255,6 +300,9 @@ class PlaneCurveArclengthResult(PlaneCurveArclengthRequest):
             raise _validation_error(
                 "target_width", "ENCLOSED result exceeds the requested width"
             )
+        from ._ellipse_clipping import require_clipped_outcome
+
+        require_clipped_outcome(self)
         return self
 
     @classmethod

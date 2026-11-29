@@ -360,3 +360,29 @@ def test_wire_partitions_bind_the_status_and_requested_segment_budget() -> None:
     with pytest.raises(ValidationError) as exc:
         PlaneCurveArclengthResult.model_validate_json(json.dumps(wire))
     assert exc.value.errors()[0]["loc"] == ("outcome", "EMPTY", "segments")
+
+
+@pytest.mark.parametrize("radius", (1, 2, 3))
+def test_clipped_circle_requires_all_and_only_its_arcs(radius: int) -> None:
+    circle = _polynomial((1, (2, 0)), (1, (0, 2)), (-(radius**2), (0, 0)))
+    result = enclose_arclength(
+        _request(circle, _box(-radius - 1, radius + 1, 0, radius + 1))
+    )
+    wire = json.loads(result.model_dump_json())
+    assert PlaneCurveArclengthResult.model_validate_json(json.dumps(wire)) == result
+    for strip in ("EMPTY", "omit", "zero"):
+        changed = json.loads(result.model_dump_json())
+        outcome = changed["outcome"]
+        if strip == "EMPTY":
+            changed["outcome"] = {"status": "EMPTY"}
+        elif strip == "omit":
+            outcome["segments"].pop()
+            outcome["lower"] = outcome["segments"][0]["contribution_lower"]
+            outcome["upper"] = outcome["segments"][0]["contribution_upper"]
+        else:
+            zero = {"num": "0", "den": "1"}
+            outcome["lower"] = outcome["upper"] = zero
+            for row in outcome["segments"]:
+                row["contribution_lower"] = row["contribution_upper"] = zero
+        with pytest.raises(ValidationError):
+            PlaneCurveArclengthResult.model_validate_json(json.dumps(changed))

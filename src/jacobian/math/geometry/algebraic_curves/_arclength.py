@@ -19,7 +19,6 @@ from jacobian._execution import (
     execution_deadline,
 )
 from jacobian.catalog.models import (
-    OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
 from jacobian.math.analysis._definite_integral_enclosure import (
@@ -39,61 +38,18 @@ from jacobian.math.geometry.algebraic_curves._arclength_models import (
     ArclengthEmpty,
     ArclengthEnclosed,
     ArclengthSegment,
-    ArclengthSingularUnsupported,
     ArclengthUnknown,
     PlaneCurveArclengthRequest,
     PlaneCurveArclengthResult,
 )
-from jacobian.math.polynomials._conversions import rational_polynomial_to_sympy
 
 from ._ellipse_clipping import (
     _cells_for_box,
     _Ellipse,
     _ParameterCell,
+    _source_ellipse,
     _square_root_rational,
 )
-
-
-def _source_ellipse(
-    request: PlaneCurveArclengthRequest,
-) -> _Ellipse | ArclengthEmpty | ArclengthSingularUnsupported:
-    source = rational_polynomial_to_sympy(request.polynomial)
-    if source.is_zero:
-        return ArclengthSingularUnsupported(reason="DEGENERATE_SOURCE")
-    if int(source.total_degree()) == 0:
-        return ArclengthEmpty()
-    if int(source.total_degree()) != 2:
-        if any(multiplicity > 1 for _, multiplicity in source.factor_list()[1]):
-            return ArclengthSingularUnsupported(reason="SINGULAR_LEVEL_SET")
-        raise OperationDomainValidationError(
-            code="unsupported_degree",
-            message="the first arclength envelope admits only quadratic plane curves",
-            location=("polynomial",),
-        )
-    coefficients = {
-        monomial: Fraction(int(coefficient.p), int(coefficient.q))
-        for monomial, coefficient in source.terms()
-    }
-    a = coefficients.get((2, 0), Fraction())
-    cross = coefficients.get((1, 1), Fraction())
-    c = coefficients.get((0, 2), Fraction())
-    d = coefficients.get((1, 0), Fraction())
-    e = coefficients.get((0, 1), Fraction())
-    f = coefficients.get((0, 0), Fraction())
-    if cross != 0 or a <= 0 or c <= 0:
-        raise OperationDomainValidationError(
-            code="unsupported_quadratic",
-            message="the first arclength envelope admits only positive diagonal quadratic parts",
-            location=("polynomial",),
-        )
-    h = -d / (2 * a)
-    k = -e / (2 * c)
-    radius = a * h * h + c * k * k - f
-    if radius < 0:
-        return ArclengthEmpty()
-    if radius == 0:
-        return ArclengthSingularUnsupported(reason="DEGENERATE_SOURCE")
-    return _Ellipse(h=h, k=k, a2=radius / a, b2=radius / c)
 
 
 def _const(value: Fraction) -> IntervalExpressionNode:
@@ -232,7 +188,7 @@ def enclose_arclength(
 ) -> PlaneCurveArclengthResult:
     if type(request) is not PlaneCurveArclengthRequest:
         raise TypeError("request must be a PlaneCurveArclengthRequest")
-    request = PlaneCurveArclengthRequest.model_validate(request)
+    request = request.admit_native()
     deadline = execution_deadline(request.resource_budget.wall_seconds)
     try:
         ellipse = _source_ellipse(request)

@@ -360,3 +360,66 @@ def test_wire_partitions_bind_the_status_and_requested_segment_budget() -> None:
     with pytest.raises(ValidationError) as exc:
         PlaneCurveArclengthResult.model_validate_json(json.dumps(wire))
     assert exc.value.errors()[0]["loc"] == ("outcome", "EMPTY", "segments")
+
+
+@pytest.mark.parametrize("radius", (1, 2, 3))
+def test_clipped_circle_requires_all_and_only_its_arcs(radius: int) -> None:
+    circle = _polynomial((1, (2, 0)), (1, (0, 2)), (-(radius**2), (0, 0)))
+    result = enclose_arclength(
+        _request(circle, _box(-radius - 1, radius + 1, 0, radius + 1))
+    )
+    wire = json.loads(result.model_dump_json())
+    assert PlaneCurveArclengthResult.model_validate_json(json.dumps(wire)) == result
+    for strip in ("EMPTY", "omit", "zero"):
+        changed = json.loads(result.model_dump_json())
+        outcome = changed["outcome"]
+        if strip == "EMPTY":
+            changed["outcome"] = {"status": "EMPTY"}
+        elif strip == "omit":
+            outcome["segments"].pop()
+            outcome["lower"] = outcome["segments"][0]["contribution_lower"]
+            outcome["upper"] = outcome["segments"][0]["contribution_upper"]
+        else:
+            zero = {"num": "0", "den": "1"}
+            outcome["lower"] = outcome["upper"] = zero
+            for row in outcome["segments"]:
+                row["contribution_lower"] = row["contribution_upper"] = zero
+        with pytest.raises(ValidationError):
+            PlaneCurveArclengthResult.model_validate_json(json.dumps(changed))
+
+
+def test_contiguous_chart_cells_may_be_split_or_joined_but_gaps_remain() -> None:
+    circle = _polynomial((1, (2, 0)), (1, (0, 2)), (-1, (0, 0)))
+    for box, expected in (
+        (_box(-2, 2, 0, 2), True),
+        (_box(Fraction(-3, 5), Fraction(3, 5), -2, 2), False),
+    ):
+        request = _request(circle, box, Fraction(32))
+        result = enclose_arclength(request)
+        assert isinstance(result.outcome, ArclengthEnclosed)
+        wire = json.loads(result.model_dump_json())
+        rows = wire["outcome"]["segments"]
+        joined = {
+            **rows[0],
+            "upper": rows[-1]["upper"],
+            "contribution_lower": wire["outcome"]["lower"],
+            "contribution_upper": wire["outcome"]["upper"],
+        }
+        wire["outcome"]["segments"] = [joined]
+        if expected:
+            assert joined["upper"] is None
+            PlaneCurveArclengthResult.model_validate_json(json.dumps(wire))
+            # 0 <= arc <= 7 bounds every subarc of the unit circle.
+            cut = _rational(Fraction(1, 3)).model_dump(mode="json")
+            zero = _rational(0).model_dump(mode="json")
+            seven = _rational(7).model_dump(mode="json")
+            row = {**joined, "contribution_lower": zero, "contribution_upper": seven}
+            wire["outcome"].update(
+                segments=[{**row, "upper": cut}, {**row, "lower": cut}],
+                lower=zero,
+                upper=_rational(14).model_dump(mode="json"),
+            )
+            PlaneCurveArclengthResult.model_validate_json(json.dumps(wire))
+        else:
+            with pytest.raises(ValidationError, match="gap"):
+                PlaneCurveArclengthResult.model_validate_json(json.dumps(wire))

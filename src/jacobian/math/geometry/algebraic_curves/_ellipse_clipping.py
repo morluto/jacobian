@@ -6,9 +6,19 @@ from fractions import Fraction
 from itertools import pairwise
 from math import isqrt
 
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.analysis.intervals import RationalBox
+from jacobian.math.polynomials._conversions import rational_polynomial_to_sympy
 
-from ._arclength_models import ArclengthSingularUnsupported, ArclengthUnknown
+from ._arclength_models import (
+    ArclengthEmpty,
+    ArclengthEnclosed,
+    ArclengthSingularUnsupported,
+    ArclengthUnknown,
+    PlaneCurveArclengthRequest,
+    PlaneCurveArclengthResult,
+    _validation_error,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,3 +142,122 @@ def _cells_for_box(
             if x0 <= _signed_square(cosine) <= x1 and y0 <= _signed_square(sine) <= y1:
                 cells.append(_ParameterCell(chart, left, right))
     return tuple(cells)
+
+
+def _source_ellipse(
+    request: PlaneCurveArclengthRequest,
+) -> _Ellipse | ArclengthEmpty | ArclengthSingularUnsupported:
+    source = rational_polynomial_to_sympy(request.polynomial)
+    if source.is_zero:
+        return ArclengthSingularUnsupported(reason="DEGENERATE_SOURCE")
+    if int(source.total_degree()) == 0:
+        return ArclengthEmpty()
+    if int(source.total_degree()) != 2:
+        if any(multiplicity > 1 for _, multiplicity in source.factor_list()[1]):
+            return ArclengthSingularUnsupported(reason="SINGULAR_LEVEL_SET")
+        raise OperationDomainValidationError(
+            code="unsupported_degree",
+            message="the first arclength envelope admits only quadratic plane curves",
+            location=("polynomial",),
+        )
+    coefficients = {
+        monomial: Fraction(int(coefficient.p), int(coefficient.q))
+        for monomial, coefficient in source.terms()
+    }
+    a = coefficients.get((2, 0), Fraction())
+    cross = coefficients.get((1, 1), Fraction())
+    c = coefficients.get((0, 2), Fraction())
+    d = coefficients.get((1, 0), Fraction())
+    e = coefficients.get((0, 1), Fraction())
+    f = coefficients.get((0, 0), Fraction())
+    if cross != 0 or a <= 0 or c <= 0:
+        raise OperationDomainValidationError(
+            code="unsupported_quadratic",
+            message="the first arclength envelope admits only positive diagonal quadratic parts",
+            location=("polynomial",),
+        )
+    h = -d / (2 * a)
+    k = -e / (2 * c)
+    radius = a * h * h + c * k * k - f
+    if radius < 0:
+        return ArclengthEmpty()
+    if radius == 0:
+        return ArclengthSingularUnsupported(reason="DEGENERATE_SOURCE")
+    return _Ellipse(h=h, k=k, a2=radius / a, b2=radius / c)
+
+
+def _unit_point(t: Fraction | None) -> tuple[Fraction, Fraction]:
+    if t is None:
+        return Fraction(-1), Fraction(0)
+    return (1 - t * t) / (1 + t * t), 2 * t / (1 + t * t)
+
+
+def _require_partition(
+    outcome: ArclengthEnclosed, ellipse: _Ellipse, cells: tuple[_ParameterCell, ...]
+) -> None:
+    # Walk the common refinement of the two sorted partitions. This also admits
+    # a caller who split a chart cell, or joined adjacent cells across an axis.
+    bounds = [cell.projective_bounds() for cell in cells]
+    index = 0
+    cursor = bounds[0][0]
+    for segment in outcome.segments:
+        left = segment.lower.as_fraction() if segment.lower is not None else None
+        right = segment.upper.as_fraction() if segment.upper is not None else None
+        if index == len(bounds) or left != cursor:
+            raise _validation_error(
+                "partition", "segment starts outside the clipped arc partition"
+            )
+        chords_squared = Fraction(0)
+        pieces = 0
+        while True:
+            end = bounds[index][1]
+            stop = right if end is None or (right is not None and right <= end) else end
+            x, y = _unit_point(cursor)
+            u, v = _unit_point(stop)
+            chords_squared += ellipse.a2 * (x - u) ** 2 + ellipse.b2 * (y - v) ** 2
+            pieces += 1
+            cursor = stop
+            if stop == end:
+                index += 1
+                if index < len(bounds):
+                    cursor = bounds[index][0]
+            if stop == right:
+                break
+            if index == len(bounds) or cursor != stop:
+                raise _validation_error(
+                    "partition", "segment crosses a gap in the clipped arc"
+                )
+        # On each quadrant both coordinates are monotone, so its arc length
+        # lies between the Euclidean and Manhattan endpoint distances.
+        if (
+            segment.contribution_upper.as_fraction() ** 2 < chords_squared
+            or segment.contribution_lower.as_fraction() ** 2
+            > 2 * pieces * chords_squared
+        ):
+            raise _validation_error(
+                "segment_length", "contribution contradicts its endpoint distances"
+            )
+    if index != len(bounds):
+        raise _validation_error("partition", "segments omit a clipped arc")
+
+
+def require_clipped_outcome(result: PlaneCurveArclengthResult) -> None:
+    outcome = result.outcome
+    if isinstance(outcome, ArclengthUnknown):
+        return
+    ellipse = _source_ellipse(result)
+    if isinstance(ellipse, _Ellipse):
+        cells = _cells_for_box(ellipse, result.box)
+        if isinstance(cells, tuple):
+            if cells and isinstance(outcome, ArclengthEnclosed):
+                _require_partition(outcome, ellipse, cells)
+                return
+            if not cells and isinstance(outcome, ArclengthEmpty):
+                return
+        elif outcome == cells:
+            return
+    elif outcome == ellipse:
+        return
+    raise _validation_error(
+        "source_outcome", "outcome disagrees with the clipped source curve"
+    )

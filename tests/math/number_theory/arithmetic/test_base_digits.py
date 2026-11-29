@@ -1,7 +1,7 @@
 """Canonical positional expansions and their exact radix-specific boundary."""
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 from tests.error_assertions import error_code
 
@@ -31,7 +31,11 @@ def _assert_expansion(value: int, radix: int) -> tuple[str, ...]:
 
 
 @pytest.mark.property
-@given(value=st.integers(), radix=st.integers(min_value=2, max_value=10_000))
+@example(value=-12345, radix=10)
+@given(
+    value=st.integers(),
+    radix=st.one_of(st.just(10), st.integers(min_value=2, max_value=10_000)),
+)
 def test_positional_digits_reconstruct_the_integer(value: int, radix: int) -> None:
     _assert_expansion(value, radix)
 

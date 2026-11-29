@@ -218,11 +218,16 @@ class EnumerateConceptsResult(StrictModel):
     """The complete concept family."""
 
     context: FormalContext
-    concepts: tuple[FormalConcept, ...]
-    count: int = Field(ge=0)
+    concepts: tuple[FormalConcept, ...] = Field(min_length=1, max_length=MAX_CONCEPTS)
+    count: StrictInt = Field(ge=1, le=MAX_CONCEPTS)
 
     @model_validator(mode="after")
     def bind_concepts_to_context(self) -> Self:
+        if self.count != len(self.concepts):
+            raise PydanticCustomError(
+                "formal_concept_analysis.family_count",
+                "count must equal the number of concepts",
+            )
         if any(concept.context != self.context for concept in self.concepts):
             raise PydanticCustomError(
                 "formal_concept_analysis.result_context_mismatch",
@@ -235,14 +240,39 @@ class ConceptLatticeResult(StrictModel):
     """The concept lattice with order, covers, top, and bottom."""
 
     context: FormalContext
-    concepts: tuple[FormalConcept, ...]
+    concepts: tuple[FormalConcept, ...] = Field(min_length=1, max_length=MAX_CONCEPTS)
     order: tuple[tuple[int, int], ...]
     covers: tuple[tuple[int, int], ...]
-    top: int | None = None
-    bottom: int | None = None
+    top: StrictInt = Field(ge=0)
+    bottom: StrictInt = Field(ge=0)
 
     @model_validator(mode="after")
     def bind_concepts_to_context(self) -> Self:
+        size = len(self.concepts)
+        if (
+            not 0 <= self.top < size
+            or not 0 <= self.bottom < size
+            or (self.top == self.bottom) != (size == 1)
+        ):
+            raise PydanticCustomError(
+                "formal_concept_analysis.lattice_extrema",
+                "extrema must index the concept family and coincide only for a singleton",
+            )
+        relation = set(self.order)
+        if len(relation) != len(self.order) or any(
+            i == j or not 0 <= i < size or not 0 <= j < size for i, j in relation
+        ):
+            raise PydanticCustomError(
+                "formal_concept_analysis.lattice_order",
+                "strict order requires distinct in-range index pairs",
+            )
+        if len(set(self.covers)) != len(self.covers) or not relation.issuperset(
+            self.covers
+        ):
+            raise PydanticCustomError(
+                "formal_concept_analysis.lattice_covers",
+                "covers must be distinct members of the strict order",
+            )
         if any(concept.context != self.context for concept in self.concepts):
             raise PydanticCustomError(
                 "formal_concept_analysis.result_context_mismatch",

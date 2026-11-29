@@ -244,7 +244,8 @@ class TestEnumeration:
 
         forged = result.model_dump(mode="json")
         forged["count"] = 3
-        assert not verify_enumerate_concepts(type(result).model_validate(forged))
+        with pytest.raises(ValidationError):
+            type(result).model_validate(forged)
 
     def test_diagonal_context_has_two_concepts(self) -> None:
         """cl(empty) = {a1} here, so the empty intent is not a concept."""
@@ -484,3 +485,35 @@ class TestValidation:
                 attributes=("a0",),
                 incidence=((0, 0), (0, 0)),
             )
+
+
+def test_both_derivations_accept_repeated_input_members_as_one_subset() -> None:
+    ctx = _cross_context()
+    for member in range(2):
+        obj = compute_object_derivation(
+            ObjectSubsetRequest(context=ctx, subset=(member, member))
+        )
+        attr = compute_attribute_derivation(
+            AttributeSubsetRequest(context=ctx, subset=(member, member))
+        )
+        for result in (obj, attr):
+            assert result.subset.indices == result.derived.indices == (member,)
+            assert verify_derivation(result)
+            assert not verify_derivation(result.model_copy(update={"side": "foreign"}))
+            for alias in (float(member), bool(member)):
+                bad = result.derived.model_copy(update={"indices": (alias,)})
+                assert not verify_derivation(result.model_copy(update={"derived": bad}))
+
+
+def test_singleton_concept_family_requires_integer_counts_and_extrema() -> None:
+    ctx = FormalContext(objects=("o",), attributes=("a",), incidence=((0, 0),))
+    request = EnumerateConceptsRequest(context=ctx)
+    family = compute_enumerate_concepts(request)
+    lattice = compute_concept_lattice(request)
+    for alias in (True, 1.0):
+        assert not verify_enumerate_concepts(family.model_copy(update={"count": alias}))
+    for key in ("top", "bottom"):
+        for alias in (False, 0.0):
+            assert not verify_concept_lattice(lattice.model_copy(update={key: alias}))
+        with pytest.raises(ValidationError):
+            type(lattice).model_validate({**lattice.model_dump(), key: 1})

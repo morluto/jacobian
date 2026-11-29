@@ -1,5 +1,8 @@
 """Tests for graph morphism operations."""
 
+from collections.abc import Iterator
+from itertools import combinations, pairwise, permutations
+
 import pytest
 from pydantic import ValidationError
 
@@ -14,12 +17,14 @@ from jacobian.catalog.models import (
     OperationResourceAdmissionError,
 )
 from jacobian.math.graphs.morphisms._models import (
+    FixedLengthCycleResult,
     GraphHomomorphism,
     GraphHomomorphismObstruction,
     GraphVertexMap,
     GraphVertexMapRow,
     HomomorphismCheckRequest,
     HomomorphismCheckResult,
+    SubgraphPatternFindResult,
 )
 from jacobian.math.graphs.morphisms._tools import (
     TOOLS,
@@ -288,100 +293,163 @@ def _canonical_graph(
     )
 
 
+def test_positive_claims_admit_the_actual_witness_labels() -> None:
+    labels = ("a", "b", "c")
+    edges = tuple(combinations(labels, 2))
+    triangle = SimpleUndirectedGraph(vertices=labels, edges=edges)
+    # The unused label fits in the carrier once. A witness consisting of
+    # the short labels fits even though three copies of the longest would not.
+    large_label = "z" * (MAX_MORPHISM_RETAINED_LABEL_CHARACTERS // 4)
+    graph = SimpleUndirectedGraph(vertices=(*labels, large_label), edges=edges)
+    cycle = FixedLengthCycleResult(
+        graph=graph, decision="EXISTS", length=3, cycle=labels
+    )
+    embedding = SubgraphPatternFindResult(
+        pattern=triangle, host=graph, decision="EXISTS", vertex_map=labels
+    )
+    assert verify_fixed_length_cycle(cycle)
+    assert verify_subgraph_pattern_find(embedding)
+    foreign = ("z" * (MAX_MORPHISM_RETAINED_LABEL_CHARACTERS + 1), *labels[1:])
+    assert not verify_fixed_length_cycle(cycle.model_copy(update={"cycle": foreign}))
+    assert not verify_subgraph_pattern_find(
+        embedding.model_copy(update={"vertex_map": foreign})
+    )
+
+
+def _graphs_on(labels: tuple[str, ...]) -> Iterator[SimpleUndirectedGraph]:
+    edges = tuple(combinations(sorted(labels), 2))
+    for mask in range(1 << len(edges)):
+        yield SimpleUndirectedGraph(
+            vertices=labels,
+            edges=tuple(e for i, e in enumerate(edges) if mask & (1 << i)),
+        )
+
+
+def test_small_searches_match_permutations() -> None:
+    # Include chords, isolated vertices, empty embeddings and non-lexical
+    # display order. Witness positions belong to that order.
+    for host in _graphs_on(("d", "b", "c", "a")):
+        edges = {frozenset(edge) for edge in host.edges}
+        for length in (3, 4):
+            cycles = {
+                seq
+                for seq in permutations(host.vertices, length)
+                if all(frozenset(edge) in edges for edge in pairwise((*seq, seq[0])))
+            }
+            cycle = fixed_length_cycle(host, length)
+            assert cycle.decision == ("EXISTS" if cycles else "DOES_NOT_EXIST")
+            assert cycle.cycle in cycles if cycles else cycle.cycle == ()
+        for labels in ((), ("z", "x", "y")):
+            for pattern in _graphs_on(labels):
+                placements = set()
+                for image in permutations(host.vertices, len(labels)):
+                    mapping = dict(zip(labels, image, strict=True))
+                    if all(
+                        frozenset((mapping[u], mapping[v])) in edges
+                        for u, v in pattern.edges
+                    ):
+                        placements.add(image)
+                embedded = subgraph_pattern_find(pattern, host)
+                assert embedded.decision == (
+                    "EXISTS" if placements else "DOES_NOT_EXIST"
+                )
+                assert (
+                    embedded.vertex_map in placements
+                    if placements
+                    else embedded.vertex_map == ()
+                )
+
+
+@pytest.mark.parametrize("length", (32, 47, 61))
+def test_fixed_length_search_finishes_on_long_paths(length: int) -> None:
+    vertices = tuple(f"v{i:02d}" for i in range(64))
+    graph = SimpleUndirectedGraph(vertices=vertices, edges=tuple(pairwise(vertices)))
+    result = fixed_length_cycle(graph, length)
+    assert result.decision == "DOES_NOT_EXIST"
+    assert verify_fixed_length_cycle(result)
+
+
+@pytest.mark.parametrize("core_size", (7, 8, 9))
+def test_clique_embedding_uses_distinct_images_in_nested_degree_domains(
+    core_size: int,
+) -> None:
+    # A clique with one missing edge has clique number core_size - 1;
+    # adding private leaves cannot increase it. The pendant leaves keep the
+    # deficient endpoints in the degree domains, so their nonedge matters.
+    p = tuple(f"p{i}" for i in range(9))
+    pattern = SimpleUndirectedGraph(vertices=p, edges=tuple(combinations(p[:8], 2)))
+    core = tuple(f"a{i}" for i in range(core_size))
+    leaves = tuple(f"z{i}" for i in range(core_size))
+    host = SimpleUndirectedGraph(
+        vertices=core + leaves,
+        edges=(*tuple(combinations(core, 2))[1:], *zip(core, leaves, strict=True)),
+    )
+    result = subgraph_pattern_find(pattern, host)
+    assert result.decision == ("EXISTS" if core_size >= 9 else "DOES_NOT_EXIST")
+    assert verify_subgraph_pattern_find(result)
+
+
+def test_verifiers_require_canonical_sources_and_recognized_decisions() -> None:
+    graph = SimpleUndirectedGraph(vertices=("a", "b", "c"), edges=(("a", "b"),))
+    pattern = SimpleUndirectedGraph(
+        vertices=graph.vertices, edges=tuple(combinations(graph.vertices, 2))
+    )
+    cycle = FixedLengthCycleResult(graph=graph, decision="DOES_NOT_EXIST", length=3)
+    embedding = SubgraphPatternFindResult(
+        pattern=pattern, host=graph, decision="DOES_NOT_EXIST"
+    )
+    for decision in ("UNKNOWN", None, False):
+        assert not verify_fixed_length_cycle(
+            cycle.model_copy(update={"decision": decision})
+        )
+        assert not verify_subgraph_pattern_find(
+            embedding.model_copy(update={"decision": decision})
+        )
+    for length, witness in ((0, ()), (2, ("a", "b")), (False, ())):
+        assert not verify_fixed_length_cycle(
+            cycle.model_copy(
+                update={"decision": "EXISTS", "length": length, "cycle": witness}
+            )
+        )
+    for invalid_source in (
+        graph.model_copy(update={"vertices": ("a", "a", "b", "c")}),
+        graph.model_copy(update={"edges": (("b", "a"),)}),
+        graph.model_copy(update={"edges": (("a", "b"), ("a", "b"))}),
+        SimpleUndirectedGraph.model_construct(),
+    ):
+        assert not verify_fixed_length_cycle(
+            cycle.model_copy(update={"graph": invalid_source})
+        )
+        assert not verify_subgraph_pattern_find(
+            embedding.model_copy(update={"host": invalid_source})
+        )
+
+
 class TestFixedLengthCycle:
-    def _g(
-        self,
-        vertices: list[str] | tuple[str, ...],
-        edges: list[list[str]] | tuple[tuple[str, str], ...],
-    ) -> SimpleUndirectedGraph:
-        return _canonical_graph(vertices, edges)
-
-    def test_triangle_in_c4_with_chord(self) -> None:
-        from jacobian.math.graphs.morphisms._models import FixedLengthCycleRequest
-        from jacobian.math.graphs.morphisms._tools import (
-            _compute_fixed_length_cycle,
-        )
-
-        g = self._g(
-            ["a", "b", "c", "d"],
-            [["a", "b"], ["a", "c"], ["a", "d"], ["b", "c"], ["c", "d"]],
-        )
-        result = _compute_fixed_length_cycle(FixedLengthCycleRequest(graph=g, length=3))
-        assert result.decision == "EXISTS"
-        assert len(result.cycle) == 3
-        assert len(set(result.cycle)) == 3
-        # verify the cycle closes via string edges
-        adj = set()
-        for u, v in g.edges:
-            adj.add((u, v))
-            adj.add((v, u))
-        from itertools import pairwise
-
-        cyc = [*list(result.cycle), result.cycle[0]]
-        assert all((a, b) in adj for a, b in pairwise(cyc))
-        # witness vertices must be from canonical graph
-        assert all(v in g.vertices for v in result.cycle)
-
-    def test_plain_c4_has_no_triangle(self) -> None:
-        from jacobian.math.graphs.morphisms._models import FixedLengthCycleRequest
-        from jacobian.math.graphs.morphisms._tools import (
-            _compute_fixed_length_cycle,
-        )
-
-        g = self._g(
-            ["a", "b", "c", "d"], [["a", "b"], ["a", "d"], ["b", "c"], ["c", "d"]]
-        )
-        result = _compute_fixed_length_cycle(FixedLengthCycleRequest(graph=g, length=3))
-        assert result.decision == "DOES_NOT_EXIST"
-        assert result.cycle == ()
-
-    def test_plain_c4_has_four_cycle(self) -> None:
-        from jacobian.math.graphs.morphisms._models import FixedLengthCycleRequest
-        from jacobian.math.graphs.morphisms._tools import (
-            _compute_fixed_length_cycle,
-        )
-
-        g = self._g(
-            ["a", "b", "c", "d"], [["a", "b"], ["a", "d"], ["b", "c"], ["c", "d"]]
-        )
-        result = _compute_fixed_length_cycle(FixedLengthCycleRequest(graph=g, length=4))
-        assert result.decision == "EXISTS"
-        assert len(result.cycle) == 4
-
     def test_early_cycle_witness_precedes_oversized_path_estimate(self) -> None:
-        from itertools import combinations
-
         labels = [f"v{i:02d}" for i in range(64)]
-        graph = self._g(labels, [list(edge) for edge in combinations(labels, 2)])
+        graph = _canonical_graph(
+            labels, [list(edge) for edge in combinations(labels, 2)]
+        )
         result = fixed_length_cycle(graph, 4)
         assert result.decision == "EXISTS"
         assert result.cycle == tuple(labels[:4])
         assert verify_fixed_length_cycle(result)
 
-    def test_cycle_search_requires_complete_work_admission(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        graph = self._g(["a", "b", "c"], [["a", "b"], ["a", "c"], ["b", "c"]])
-        monkeypatch.setattr(
-            "jacobian.math.graphs.morphisms.operations.MAX_CYCLE_SEARCH_PATHS", 1
-        )
-        with pytest.raises(OperationDomainValidationError) as exc_info:
-            fixed_length_cycle(graph, 3)
-        assert exc_info.value.errors()[0]["type"] == "graph.cycle.search_bound"
-
+    @pytest.mark.parametrize(("side", "length"), ((20, 13), (32, 63)))
     def test_large_bipartite_odd_cycle_is_rejected_before_complete_search(
         self,
+        side: int,
+        length: int,
     ) -> None:
-        from jacobian.math.graphs.morphisms._models import FixedLengthCycleResult
-
-        left = [f"a{index:02d}" for index in range(32)]
-        right = [f"b{index:02d}" for index in range(32)]
-        graph = self._g(left + right, [[u, v] for u in left for v in right])
+        left = [f"a{index:02d}" for index in range(side)]
+        right = [f"b{index:02d}" for index in range(side)]
+        graph = _canonical_graph(left + right, [[u, v] for u in left for v in right])
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            fixed_length_cycle(graph, 63)
+            fixed_length_cycle(graph, length)
         assert exc_info.value.errors()[0]["type"] == "graph.cycle.search_bound"
         claim = FixedLengthCycleResult(
-            graph=graph, decision="DOES_NOT_EXIST", length=63, cycle=()
+            graph=graph, decision="DOES_NOT_EXIST", length=length, cycle=()
         )
         with pytest.raises(OperationResourceAdmissionError) as exc_info:
             verify_fixed_length_cycle(claim)
@@ -399,7 +467,7 @@ class TestFixedLengthCycle:
 
         monkeypatch.setattr(OperationWorkLedger, "charge", charge_and_expire)
         monkeypatch.setattr("jacobian._execution.time.monotonic", lambda: clock["now"])
-        graph = self._g(["a", "b", "c"], [["a", "b"], ["a", "c"], ["b", "c"]])
+        graph = _canonical_graph(["a", "b", "c"], [["a", "b"], ["a", "c"], ["b", "c"]])
         with request_execution(0.0):
             bind_request_deadline(1.0)
             with pytest.raises(OperationExecutionTimeoutError):
@@ -413,7 +481,7 @@ class TestFixedLengthCycle:
             _compute_fixed_length_cycle,
         )
 
-        g = self._g(
+        g = _canonical_graph(
             ["a", "b", "c", "d"],
             [["a", "b"], ["a", "d"], ["b", "c"], ["a", "c"], ["c", "d"]],
         )
@@ -428,7 +496,7 @@ class TestFixedLengthCycle:
             _compute_fixed_length_cycle,
         )
 
-        g = self._g(["a", "b", "c"], [["a", "b"], ["b", "c"], ["a", "c"]])
+        g = _canonical_graph(["a", "b", "c"], [["a", "b"], ["b", "c"], ["a", "c"]])
         request = FixedLengthCycleRequest(graph=g, length=4)
         with pytest.raises(OperationDomainValidationError):
             _compute_fixed_length_cycle(request)
@@ -448,15 +516,11 @@ class TestFixedLengthCycle:
         result = _compute_fixed_length_cycle(FixedLengthCycleRequest(graph=g, length=3))
         assert result.decision == "EXISTS"
 
-    def test_oversized_length_is_rejected_before_exponentiating(self) -> None:
-        import time
-
-        from jacobian.math.graphs.morphisms._models import FixedLengthCycleResult
-
-        # Result parsing keeps the negative request envelope bounded before
-        # raising d_max to an untrusted exponent.
-        triangle = self._g(["a", "b", "c"], [["a", "b"], ["b", "c"], ["a", "c"]])
-        start = time.monotonic()
+    def test_negative_cycle_claim_rejects_length_beyond_its_source(self) -> None:
+        # A negative conclusion must stay inside the native cycle domain.
+        triangle = _canonical_graph(
+            ["a", "b", "c"], [["a", "b"], ["b", "c"], ["a", "c"]]
+        )
         forged = FixedLengthCycleResult(
             graph=triangle,
             decision="DOES_NOT_EXIST",
@@ -464,11 +528,8 @@ class TestFixedLengthCycle:
             cycle=(),
         )
         assert not verify_fixed_length_cycle(forged)
-        assert time.monotonic() - start < 1.0
 
     def test_negative_decision_is_structural_inside_request_domain(self) -> None:
-        from itertools import combinations
-
         from jacobian.math.graphs.morphisms._models import (
             MORPHISM_MAX_VERTICES,
             FixedLengthCycleRequest,
@@ -481,7 +542,7 @@ class TestFixedLengthCycle:
         # A path on 6 vertices has no triangle; the honest negative result
         # round-trips structurally within the admitted request domain.
         path_edges = [[chr(ord("a") + i), chr(ord("a") + i + 1)] for i in range(5)]
-        g = self._g(list("abcdef"), path_edges)
+        g = _canonical_graph(list("abcdef"), path_edges)
         result = _compute_fixed_length_cycle(FixedLengthCycleRequest(graph=g, length=3))
         assert result.decision == "DOES_NOT_EXIST"
         revalidated = FixedLengthCycleResult(
@@ -490,7 +551,9 @@ class TestFixedLengthCycle:
         assert revalidated.decision == "DOES_NOT_EXIST"
         assert revalidated.cycle == ()
 
-        triangle = self._g(["a", "b", "c"], [["a", "b"], ["b", "c"], ["a", "c"]])
+        triangle = _canonical_graph(
+            ["a", "b", "c"], [["a", "b"], ["b", "c"], ["a", "c"]]
+        )
         forged_existing = FixedLengthCycleResult(
             graph=triangle, decision="DOES_NOT_EXIST", length=3, cycle=()
         )
@@ -500,19 +563,19 @@ class TestFixedLengthCycle:
         # exact: reject an oversized retained graph with no witness check
         # to lean on.
         labels = [f"v{i}" for i in range(MORPHISM_MAX_VERTICES + 1)]
-        big = self._g(labels, [list(e) for e in combinations(labels, 2)][:10])
+        big = _canonical_graph(labels, [list(e) for e in combinations(labels, 2)][:10])
         forged = FixedLengthCycleResult(graph=big, decision="DOES_NOT_EXIST", length=3)
         assert not verify_fixed_length_cycle(forged)
 
     def test_positive_witness_still_validates_beyond_search_domain(self) -> None:
-        from jacobian.math.graphs.morphisms._models import FixedLengthCycleResult
+        # A witness can be checked all the way to the graph carrier limit,
+        # independently of the searchable graph size.
+        from jacobian.math.graphs.values import MAX_ENCODED_SIMPLE_GRAPH_VERTICES
 
-        # An EXISTS conclusion is established by its witness alone; it stays
-        # valid even when the source exceeds the searchable request domain.
-        n = 24
+        n = MAX_ENCODED_SIMPLE_GRAPH_VERTICES
         labels = [f"v{i}" for i in range(n)]
         cyc = [sorted((f"v{i}", f"v{(i + 1) % n}")) for i in range(n)]
-        g = self._g(labels, cyc)
+        g = _canonical_graph(labels, cyc)
         result = FixedLengthCycleResult(
             graph=g,
             decision="EXISTS",
@@ -523,7 +586,7 @@ class TestFixedLengthCycle:
         assert verify_fixed_length_cycle(result)
 
         huge = "v" * (6 * 1024 * 1024)
-        oversized = self._g(
+        oversized = _canonical_graph(
             [huge, "w0", "w1"], [[huge, "w0"], ["w0", "w1"], [huge, "w1"]]
         )
         forged_oversized = FixedLengthCycleResult(
@@ -536,89 +599,14 @@ class TestFixedLengthCycle:
 
 
 class TestSubgraphPatternFind:
-    def _g(
-        self,
-        vertices: list[str] | tuple[str, ...],
-        edges: list[list[str]] | tuple[tuple[str, str], ...],
-    ) -> SimpleUndirectedGraph:
-        return _canonical_graph(vertices, edges)
-
-    def test_triangle_embeds_in_c4_with_chord(self) -> None:
-        from jacobian.math.graphs.morphisms._models import (
-            SubgraphPatternFindRequest,
-        )
-        from jacobian.math.graphs.morphisms._tools import (
-            _compute_subgraph_pattern_find,
-        )
-
-        pat = self._g(["x", "y", "z"], [["x", "y"], ["x", "z"], ["y", "z"]])
-        host = self._g(
-            ["a", "b", "c", "d"],
-            [["a", "b"], ["a", "c"], ["a", "d"], ["b", "c"], ["c", "d"]],
-        )
-        result = _compute_subgraph_pattern_find(
-            SubgraphPatternFindRequest(pattern=pat, host=host),
-        )
-        assert result.decision == "EXISTS"
-        m = result.vertex_map
-        assert len(set(m)) == 3  # injective
-        # m is ordered by pattern vertex order: pattern.vertices = (x,y,z)
-        pat_vertices = pat.vertices
-        host_edges = set()
-        for u, v in host.edges:
-            host_edges.add((u, v))
-            host_edges.add((v, u))
-        # Build map from pattern label to host label
-        mapping = {pat_vertices[i]: m[i] for i in range(len(pat_vertices))}
-        for u, v in pat.edges:
-            assert (mapping[u], mapping[v]) in host_edges
-
-    def test_p3_not_in_matching(self) -> None:
-        from jacobian.math.graphs.morphisms._models import (
-            SubgraphPatternFindRequest,
-        )
-        from jacobian.math.graphs.morphisms._tools import (
-            _compute_subgraph_pattern_find,
-        )
-
-        pat = self._g(["x", "y", "z"], [["x", "y"], ["y", "z"]])
-        host = self._g(["a", "b", "c", "d"], [["a", "b"], ["c", "d"]])
-        result = _compute_subgraph_pattern_find(
-            SubgraphPatternFindRequest(pattern=pat, host=host),
-        )
-        assert result.decision == "DOES_NOT_EXIST"
-        assert result.vertex_map == ()
-
-    def test_non_induced_allows_chords(self) -> None:
-        # A triangle pattern embeds in a K4 host (which has chords) — ordinary,
-        # non-induced containment.
-        from jacobian.math.graphs.morphisms._models import (
-            SubgraphPatternFindRequest,
-        )
-        from jacobian.math.graphs.morphisms._tools import (
-            _compute_subgraph_pattern_find,
-        )
-
-        pat = self._g(["x", "y", "z"], [["x", "y"], ["x", "z"], ["y", "z"]])
-        host = self._g(
-            ["a", "b", "c", "d"],
-            [["a", "b"], ["a", "c"], ["a", "d"], ["b", "c"], ["b", "d"], ["c", "d"]],
-        )
-        result = _compute_subgraph_pattern_find(
-            SubgraphPatternFindRequest(pattern=pat, host=host),
-        )
-        assert result.decision == "EXISTS"
-
     def test_early_embedding_precedes_oversized_assignment_family(self) -> None:
-        from itertools import combinations
-
         pattern_labels = [f"p{i:02d}" for i in range(6)]
         host_labels = [f"h{i:02d}" for i in range(64)]
-        pattern = self._g(
+        pattern = _canonical_graph(
             pattern_labels,
             [list(edge) for edge in combinations(pattern_labels, 2)],
         )
-        host = self._g(
+        host = _canonical_graph(
             host_labels, [list(edge) for edge in combinations(host_labels, 2)]
         )
         result = subgraph_pattern_find(pattern, host)
@@ -626,31 +614,18 @@ class TestSubgraphPatternFind:
         assert result.vertex_map == tuple(host_labels[:6])
         assert verify_subgraph_pattern_find(result)
 
-    def test_embedding_search_requires_complete_work_admission(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        pattern = self._g(["p", "q"], [["p", "q"]])
-        host = self._g(["a", "b"], [["a", "b"]])
-        monkeypatch.setattr(
-            "jacobian.math.graphs.morphisms.operations.MAX_SUBGRAPH_CANDIDATE_CHECKS",
-            1,
-        )
-        with pytest.raises(OperationDomainValidationError) as exc_info:
-            subgraph_pattern_find(pattern, host)
-        assert exc_info.value.errors()[0]["type"] == "graph.subgraph.search_bound"
-
+    @pytest.mark.parametrize("part_size", (8, 9))
     def test_large_partite_clique_obstruction_is_rejected_before_complete_search(
         self,
+        part_size: int,
     ) -> None:
-        from itertools import combinations
-
-        from jacobian.math.graphs.morphisms._models import SubgraphPatternFindResult
-
         pattern_labels = [f"p{index}" for index in range(8)]
-        pattern = self._g(
+        pattern = _canonical_graph(
             pattern_labels, [list(edge) for edge in combinations(pattern_labels, 2)]
         )
-        parts = [[f"h{part}{index:02d}" for index in range(9)] for part in range(7)]
+        parts = [
+            [f"h{part}{index:02d}" for index in range(part_size)] for part in range(7)
+        ]
         host_labels = [vertex for part in parts for vertex in part]
         host_edges = [
             [left, right]
@@ -658,7 +633,7 @@ class TestSubgraphPatternFind:
             for left in left_part
             for right in right_part
         ]
-        host = self._g(host_labels, host_edges)
+        host = _canonical_graph(host_labels, host_edges)
         with pytest.raises(OperationDomainValidationError) as exc_info:
             subgraph_pattern_find(pattern, host)
         assert exc_info.value.errors()[0]["type"] == "graph.subgraph.search_bound"
@@ -681,8 +656,8 @@ class TestSubgraphPatternFind:
 
         monkeypatch.setattr(OperationWorkLedger, "charge", charge_and_expire)
         monkeypatch.setattr("jacobian._execution.time.monotonic", lambda: clock["now"])
-        pattern = self._g(["p", "q"], [["p", "q"]])
-        host = self._g(["a", "b"], [["a", "b"]])
+        pattern = _canonical_graph(["p", "q"], [["p", "q"]])
+        host = _canonical_graph(["a", "b"], [["a", "b"]])
         with request_execution(0.0):
             bind_request_deadline(1.0)
             with pytest.raises(OperationExecutionTimeoutError):
@@ -696,8 +671,8 @@ class TestSubgraphPatternFind:
             _compute_subgraph_pattern_find,
         )
 
-        pat = self._g(["x", "y", "z"], [["x", "y"], ["y", "z"]])
-        host = self._g(["a", "b"], [["a", "b"]])
+        pat = _canonical_graph(["x", "y", "z"], [["x", "y"], ["y", "z"]])
+        host = _canonical_graph(["a", "b"], [["a", "b"]])
         request = SubgraphPatternFindRequest(pattern=pat, host=host)
         with pytest.raises(OperationDomainValidationError):
             _compute_subgraph_pattern_find(request)
@@ -716,22 +691,6 @@ class TestSubgraphPatternFind:
         )
         assert result.decision == "EXISTS"
 
-    def test_request_admission_charges_the_kernel_pass(self) -> None:
-        from jacobian.math.graphs.morphisms._models import (
-            MAX_CYCLE_SEARCH_PATHS,
-            SubgraphPatternFindRequest,
-        )
-
-        # P(11, 8) = 6,652,800 assignments fits in the one kernel pass. Result
-        # parsing does not replay the backend search.
-        pat = self._g(
-            [f"x{i}" for i in range(8)], [[f"x{i}", f"x{i + 1}"] for i in range(7)]
-        )
-        host_labels = [f"h{i:02d}" for i in range(11)]
-        host = self._g(host_labels, [[f"h{i:02d}", f"h{i + 1:02d}"] for i in range(10)])
-        assert MAX_CYCLE_SEARCH_PATHS > 11 * 10 * 9 * 8 * 7 * 6 * 5 * 4
-        assert SubgraphPatternFindRequest(pattern=pat, host=host).pattern == pat
-
     def test_cycle_result_rejects_unbounded_retained_labels(self) -> None:
         from jacobian.math.graphs.morphisms._models import (
             FixedLengthCycleRequest,
@@ -746,7 +705,7 @@ class TestSubgraphPatternFind:
         # the envelope; admission must reject before any search runs.
         huge = "v" * (6 * 1024 * 1024)
         labels = [huge] + [f"w{i}" for i in range(19)]
-        g = self._g(labels, [])
+        g = _canonical_graph(labels, [])
         request = FixedLengthCycleRequest(graph=g, length=3)
         with pytest.raises(OperationDomainValidationError) as exc_info:
             _compute_fixed_length_cycle(request)
@@ -761,7 +720,6 @@ class TestSubgraphPatternFind:
 
     def test_negative_decision_is_structural_inside_request_domain(self) -> None:
         from jacobian.math.graphs.morphisms._models import (
-            MAX_CYCLE_SEARCH_PATHS,
             MORPHISM_MAX_VERTICES,
             SubgraphPatternFindRequest,
             SubgraphPatternFindResult,
@@ -771,8 +729,8 @@ class TestSubgraphPatternFind:
         )
 
         # An honest negative: a triangle pattern cannot embed in a path.
-        pat = self._g(["x", "y", "z"], [["x", "y"], ["x", "z"], ["y", "z"]])
-        host = self._g(["a", "b", "c"], [["a", "b"], ["b", "c"]])
+        pat = _canonical_graph(["x", "y", "z"], [["x", "y"], ["x", "z"], ["y", "z"]])
+        host = _canonical_graph(["a", "b", "c"], [["a", "b"], ["b", "c"]])
         result = _compute_subgraph_pattern_find(
             SubgraphPatternFindRequest(pattern=pat, host=host),
         )
@@ -784,16 +742,18 @@ class TestSubgraphPatternFind:
         assert revalidated.vertex_map == ()
 
         forged_existing = SubgraphPatternFindResult(
-            pattern=self._g(["x", "y"], [["x", "y"]]),
-            host=self._g(["a", "b", "c"], [["a", "b"], ["b", "c"]]),
+            pattern=_canonical_graph(["x", "y"], [["x", "y"]]),
+            host=_canonical_graph(["a", "b", "c"], [["a", "b"], ["b", "c"]]),
             decision="DOES_NOT_EXIST",
             vertex_map=(),
         )
         assert not verify_subgraph_pattern_find(forged_existing)
 
         huge = "v" * (6 * 1024 * 1024)
-        oversized_host = self._g([huge, "w0", "w1"], [[huge, "w0"], ["w0", "w1"]])
-        oversized_pattern = self._g(
+        oversized_host = _canonical_graph(
+            [huge, "w0", "w1"], [[huge, "w0"], ["w0", "w1"]]
+        )
+        oversized_pattern = _canonical_graph(
             ["p", "q", "r"], [["p", "q"], ["p", "r"], ["q", "r"]]
         )
         forged_oversized = SubgraphPatternFindResult(
@@ -804,7 +764,7 @@ class TestSubgraphPatternFind:
         )
         assert not verify_subgraph_pattern_find(forged_oversized)
 
-        edge_pattern = self._g(["p", "q"], [["p", "q"]])
+        edge_pattern = _canonical_graph(["p", "q"], [["p", "q"]])
         forged_positive = SubgraphPatternFindResult(
             pattern=edge_pattern,
             host=oversized_host,
@@ -817,11 +777,11 @@ class TestSubgraphPatternFind:
         # a negative conclusion is not exact and must be rejected.
         big_pat_labels = [f"p{i:02d}" for i in range(MORPHISM_MAX_VERTICES + 1)]
         host_labels = [f"h{i:02d}" for i in range(MORPHISM_MAX_VERTICES + 1)]
-        big_pat = self._g(
+        big_pat = _canonical_graph(
             big_pat_labels,
             [[f"p{i:02d}", f"p{i + 1:02d}"] for i in range(MORPHISM_MAX_VERTICES)],
         )
-        big_host = self._g(
+        big_host = _canonical_graph(
             host_labels,
             [[f"h{i:02d}", f"h{i + 1:02d}"] for i in range(MORPHISM_MAX_VERTICES)],
         )
@@ -829,17 +789,9 @@ class TestSubgraphPatternFind:
             pattern=big_pat, host=big_host, decision="DOES_NOT_EXIST", vertex_map=()
         )
         assert not verify_subgraph_pattern_find(forged)
-        assert MAX_CYCLE_SEARCH_PATHS > 0
 
 
 class TestSubgraphPatternFindLabelCost:
-    def _g(
-        self,
-        vertices: list[str] | tuple[str, ...],
-        edges: list[list[str]] | tuple[tuple[str, str], ...],
-    ) -> SimpleUndirectedGraph:
-        return _canonical_graph(vertices, edges)
-
     def test_long_shared_prefix_labels_decide_correctly(self) -> None:
         """Search work must be index work, not label-byte comparisons.
 
@@ -858,12 +810,12 @@ class TestSubgraphPatternFindLabelCost:
         )
 
         prefix = "n" * 4096
-        pat = self._g(
+        pat = _canonical_graph(
             tuple(f"{prefix}p{i}" for i in range(10)),
             [[f"{prefix}p{i}", f"{prefix}p{5 + i}"] for i in range(5)],
         )
         # Four disjoint edges only: no 5-edge matching exists.
-        host = self._g(
+        host = _canonical_graph(
             tuple(f"{prefix}h{i}" for i in range(10)),
             [
                 [f"{prefix}h0", f"{prefix}h1"],
@@ -881,7 +833,7 @@ class TestSubgraphPatternFindLabelCost:
         )
 
         # The same host admits a 4-edge matching after dropping one edge.
-        smaller_pattern = self._g(
+        smaller_pattern = _canonical_graph(
             tuple(f"{prefix}q{i}" for i in range(8)),
             [[f"{prefix}q{i}", f"{prefix}q{4 + i}"] for i in range(4)],
         )

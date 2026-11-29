@@ -215,26 +215,6 @@ class FixedLengthCycleRequest(StrictModel):
     length: int = Field(ge=3, le=MORPHISM_MAX_VERTICES)
 
 
-def _cycle_source_edges(
-    graph: SimpleUndirectedGraph,
-) -> tuple[set[str], set[tuple[str, str]]]:
-    n = len(graph.vertices)
-    if n > 256 or len(graph.edges) > 32640:
-        raise PydanticCustomError(
-            "graph.source_graph_exceeds_the_canonical_bounds",
-            "source graph exceeds the canonical bounds",
-        )
-    vertex_set = set(graph.vertices)
-    edge_set: set[tuple[str, str]] = set()
-    for u, v in graph.edges:
-        if u not in vertex_set or v not in vertex_set:
-            raise PydanticCustomError(
-                "graph.edge_vertices_must_be_declared", "edge vertices must be declared"
-            )
-        edge_set.add((u, v) if u < v else (v, u))
-    return vertex_set, edge_set
-
-
 def _validate_cycle_witness(
     cycle: tuple[str, ...],
     length: int,
@@ -366,18 +346,10 @@ def _validate_embedding_witness(
             "graph.vertex_map_entries_must_be_valid_host_vertices",
             "vertex_map entries must be valid host vertices",
         )
-    host_edges = {(u, v) if u < v else (v, u) for u, v in host.edges}
+    host_edges = set(host.edges)
+    images = dict(zip(pattern.vertices, vertex_map, strict=True))
     for u_label, v_label in pattern.edges:
-        try:
-            u_idx = pattern.vertices.index(u_label)
-            v_idx = pattern.vertices.index(v_label)
-        except ValueError:
-            raise PydanticCustomError(
-                "graph.pattern_edge_vertices_must_be_declared",
-                "pattern edge vertices must be declared",
-            ) from None
-        mapped_u = vertex_map[u_idx]
-        mapped_v = vertex_map[v_idx]
+        mapped_u, mapped_v = images[u_label], images[v_label]
         key = (mapped_u, mapped_v) if mapped_u < mapped_v else (mapped_v, mapped_u)
         if key not in host_edges:
             raise PydanticCustomError(

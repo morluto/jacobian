@@ -39,6 +39,8 @@ from jacobian.mcp.runtime import AppState, _state
 _MAX_VALIDATION_ERRORS = 64
 _MAX_VALIDATION_LOCATION_COMPONENTS = 32
 _MAX_VALIDATION_LOCATION_LENGTH = 128
+# Keep the pre-refactor logger name so operational records stay comparable
+# across the move from jacobian.mcp.tools; boundary tests assert on it.
 logger = logging.getLogger("jacobian.mcp.tools")
 
 

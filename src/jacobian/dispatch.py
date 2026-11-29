@@ -175,4 +175,5 @@ __all__ = [
     "execute_operation",
     "invoke_operation",
     "parse_operation_input",
+    "project_operation_result",
 ]

@@ -236,6 +236,30 @@ def test_run_accepts_word_ending_in_1() -> None:
         type(result).model_validate_json(json.dumps(forged))
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "word": (2,),
+            "state_trace": (0, None),
+            "final_state": None,
+            "accepted": False,
+        },
+        {"word": (True,)},
+        {"state_trace": (0, True)},
+        {"final_state": True},
+        {"accepted": 1},
+    ],
+)
+def test_run_verifier_rejects_missing_transitions_and_malformed_scalars(
+    payload: dict[str, object],
+) -> None:
+    source = _dfa_ends_in_1()
+    genuine = compute_run(RunRequest(dfa=source, word=(1,)))
+    assert verify_dfa_run(genuine)
+    assert not verify_dfa_run(genuine.model_copy(update=payload))
+
+
 def test_run_rejects_word_ending_in_0() -> None:
     dfa = _dfa_ends_in_1()
     result = compute_run(RunRequest(dfa=dfa, word=(1, 0, 0)))

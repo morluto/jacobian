@@ -1394,7 +1394,9 @@ def verify_dfa_run(claim: RunResult) -> bool:
 
     try:
         return (
-            _replays_word(claim.dfa, claim.word, claim.state_trace)
+            type(claim.accepted) is bool
+            and type(claim.final_state) is int
+            and _replays_word(claim.dfa, claim.word, claim.state_trace)
             and claim.state_trace[-1] == claim.final_state
             and claim.accepted == (claim.final_state in claim.dfa.accepting_states)
         )

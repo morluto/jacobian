@@ -174,11 +174,17 @@ def _transition_map(dfa: DFA) -> dict[tuple[int, int], int]:
 
 
 def _replays_word(dfa: DFA, word: tuple[int, ...], trace: tuple[int, ...]) -> bool:
-    if len(trace) != len(word) + 1 or trace[0] != dfa.initial_state:
+    if (
+        len(trace) != len(word) + 1
+        or type(trace[0]) is not int
+        or trace[0] != dfa.initial_state
+    ):
         return False
     transitions = _transition_map(dfa)
     return all(
-        transitions.get((source, symbol)) == target
+        type(symbol) is int
+        and type(target) is int
+        and transitions.get((source, symbol)) == target
         for (source, target), symbol in zip(pairwise(trace), word, strict=True)
     )
 

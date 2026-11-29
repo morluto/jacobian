@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
 from functools import partial
 from typing import Annotated, Literal, Self
@@ -215,6 +216,15 @@ class CyclicPerfectDifferenceSetRequest(StrictModel):
         return self
 
 
+def _difference_counts(residues: tuple[int, ...], modulus: int) -> Counter[int]:
+    return Counter(
+        (left - right) % modulus
+        for left in residues
+        for right in residues
+        if left != right
+    )
+
+
 class CyclicDifferenceMultiplicity(StrictModel):
     residue: StrictInt = Field(ge=1, lt=MAX_CYCLIC_DIFFERENCE_SET_MODULUS)
     multiplicity: StrictInt = Field(ge=0, le=MAX_CYCLIC_DIFFERENCE_SET_MODULUS)
@@ -240,7 +250,7 @@ class CyclicPerfectDifferenceSetResult(StrictModel):
     is_perfect: StrictBool
 
     @model_validator(mode="after")
-    def require_canonical_profile_shape(self) -> Self:
+    def bind_cyclic_difference_profile(self) -> Self:
         residues = self.normalized_residues
         if residues != tuple(sorted(set(residues))):
             raise _difference_set_validation_error(
@@ -266,6 +276,12 @@ class CyclicPerfectDifferenceSetResult(StrictModel):
             raise _difference_set_validation_error(
                 "combinatorics.difference_set_invariant",
                 "cyclic difference profile must cover every nonzero residue",
+            )
+        counts = _difference_counts(residues, self.modulus)
+        if any(item.multiplicity != counts[item.residue] for item in profile):
+            raise _difference_set_validation_error(
+                "combinatorics.difference_set_invariant",
+                "cyclic difference multiplicities must match the source residues",
             )
         expected_missing = tuple(
             item.residue for item in profile if item.multiplicity == 0
@@ -389,6 +405,16 @@ class CyclicDifferenceSetExtensionResult(StrictModel):
                 raise _difference_set_validation_error(
                     "combinatorics.extension_invariant",
                     "extension witness must be canonical and retain the base residues",
+                )
+            # A set of order k has k(k-1) ordered distinct-element pairs.
+            # Here the modulus has exactly that many nonzero residues.
+            if (
+                len(_difference_counts(self.extension, self.modulus))
+                != self.modulus - 1
+            ):
+                raise _difference_set_validation_error(
+                    "combinatorics.extension_invariant",
+                    "extension witness must have perfect differences",
                 )
         elif self.coverage != "ALL_CANDIDATES" or self.extension:
             raise _difference_set_validation_error(

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from collections import Counter
 
 from jacobian.catalog.models import (
     MathTool,
@@ -22,6 +21,7 @@ from jacobian.math.combinatorics._difference_set_models import (
     IntegerSidonRequest,
     IntegerSidonResult,
     OrderedIntegerDifference,
+    _difference_counts,
     _integer_sidon_profile,
     _IntegerSidonAdmissionPlan,
 )
@@ -50,15 +50,6 @@ def _require_integer_sidon_result_admission(
     """Build the bounded ordered-difference plan once."""
 
     return _integer_sidon_profile(elements)
-
-
-def _difference_counts(residues: tuple[int, ...], modulus: int) -> Counter[int]:
-    return Counter(
-        (left - right) % modulus
-        for left in residues
-        for right in residues
-        if left != right
-    )
 
 
 def decide_cyclic_perfect_difference_set(

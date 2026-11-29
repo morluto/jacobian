@@ -558,6 +558,34 @@ class TestDiscrepancyEval:
         assert not verify_discrepancy(type(result).model_validate(forged))
 
 
+@pytest.mark.parametrize(
+    ("sets", "expected"),
+    [
+        (((0, 1),), 0),
+        (((0,), (1, 2)), 1),
+        (((0, 1), (0, 2), (1, 2)), 2),
+    ],
+)
+def test_decoded_optimum_binds_coloring_score(
+    sets: tuple[tuple[int, ...], ...], expected: int
+) -> None:
+    system = FiniteSetSystem(ground_set_size=3, sets=sets)
+    result = compute_optimal_discrepancy(DiscrepancyOptimumRequest(set_system=system))
+    scores = [
+        max(abs(sum(coloring[index] for index in row)) for row in sets)
+        for coloring in itertools.product((-1, 1), repeat=3)
+    ]
+    assert result.optimal_discrepancy == expected == min(scores)
+    assert (
+        DiscrepancyOptimumResult.model_validate_json(result.model_dump_json()) == result
+    )
+
+    wrong = result.model_dump(mode="json")
+    wrong["optimal_discrepancy"] = (expected + 1) % 3
+    with _validation_code("discrepancy_theory.optimal_coloring_score"):
+        DiscrepancyOptimumResult.model_validate_json(json.dumps(wrong))
+
+
 class TestDiscrepancyOptimum:
     @pytest.fixture(autouse=True)
     def _keep_backend_contract_tests_on_solver_path(
@@ -794,14 +822,14 @@ class TestDiscrepancyOptimum:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         payload = {
-            "set_system": {"ground_set_size": 2, "sets": [[0, 1]]},
+            "set_system": {"ground_set_size": 3, "sets": [[0, 1], [0, 2], [1, 2]]},
             "status": "OPTIMAL",
-            "optimal_coloring": [1, 1],
-            "optimal_discrepancy": 0,
+            "optimal_coloring": [1, 1, -1],
+            "optimal_discrepancy": 2,
         }
 
         def solver_must_not_run(_system: object, _allowed: int) -> str:
-            raise AssertionError("result deserialization must remain structural")
+            raise AssertionError("result deserialization must not solve for optimality")
 
         monkeypatch.setattr(
             discrepancy_models, "_feasibility_outcome", solver_must_not_run
@@ -809,7 +837,7 @@ class TestDiscrepancyOptimum:
 
         result = DiscrepancyOptimumResult.model_validate_json(json.dumps(payload))
 
-        assert result.optimal_discrepancy == 0
+        assert result.optimal_discrepancy == 2
 
     def test_zero_optimum_validates_without_a_lower_bound_solve(
         self, monkeypatch: pytest.MonkeyPatch

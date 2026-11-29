@@ -19,6 +19,10 @@ from jacobian._execution import (
 from jacobian.canonical import format_canonical_integer
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics.discrepancy import _models as discrepancy_models
+from jacobian.math.combinatorics.discrepancy._coloring import (
+    maximum_imbalance,
+    signed_set_sums,
+)
 from jacobian.math.combinatorics.discrepancy._models import (
     MAX_OPTIMUM_SOLVER_MILLISECONDS,
     MAX_OPTIMUM_SOLVER_NODES,
@@ -30,7 +34,6 @@ from jacobian.math.combinatorics.discrepancy._models import (
     HardConstraintRoundingSource,
     HardConstraintRowLedger,
     MonitoredColumnLedger,
-    _proven_optimal_result,
 )
 
 __all__ = [
@@ -208,14 +211,6 @@ def compute_hard_constraint_rounding(
     )
 
 
-def _max_absolute_imbalance(
-    signed_sums: tuple[int, ...],
-) -> int:
-    """Return the maximum absolute value among signed sums (0 for empty)."""
-
-    return max((abs(value) for value in signed_sums), default=0)
-
-
 def _exact_enumeration_work(set_system: FiniteSetSystem) -> int:
     """Bound coloring scans, set checks, incidences, and result construction."""
     n = set_system.ground_set_size
@@ -246,13 +241,7 @@ def _compute_by_exact_enumeration(
     for coloring_index, coloring in enumerate(itertools.product((-1, 1), repeat=n)):
         if coloring_index % 256 == 0:
             request_checkpoint("during exact discrepancy enumeration")
-        discrepancy = max(
-            (
-                abs(sum(coloring[element] for element in subset))
-                for subset in set_system.sets
-            ),
-            default=0,
-        )
+        discrepancy = maximum_imbalance(signed_set_sums(set_system.sets, coloring))
         if discrepancy < best_discrepancy:
             best_coloring = coloring
             best_discrepancy = discrepancy
@@ -261,7 +250,11 @@ def _compute_by_exact_enumeration(
 
     if best_coloring is None:
         raise RuntimeError("exact discrepancy enumeration found no coloring")
-    return _proven_optimal_result(set_system, best_coloring, best_discrepancy)
+    return DiscrepancyOptimumResult._from_kernel(
+        set_system=set_system,
+        optimal_coloring=best_coloring,
+        optimal_discrepancy=best_discrepancy,
+    )
 
 
 def compute_discrepancy(
@@ -286,14 +279,12 @@ def compute_discrepancy(
             code="discrepancy_theory.coloring_not_signed_binary",
             message="coloring values must be +1 or -1",
         )
-    signed_sums = tuple(
-        sum(coloring[element] for element in subset) for subset in set_system.sets
-    )
+    signed_sums = tuple(signed_set_sums(set_system.sets, coloring))
     return DiscrepancyEvalResult._from_kernel(
         set_system=set_system,
         coloring=coloring,
         signed_sums=signed_sums,
-        max_absolute_imbalance=_max_absolute_imbalance(signed_sums),
+        max_absolute_imbalance=maximum_imbalance(signed_sums),
     )
 
 
@@ -322,10 +313,10 @@ def compute_optimal_discrepancy(
     n = set_system.ground_set_size
     sets = set_system.sets
 
-    if n == 0:
-        return _proven_optimal_result(set_system, (), 0)
-    if not any(set_system.sets):
-        return _proven_optimal_result(set_system, (-1,) * n, 0)
+    if n == 0 or not any(set_system.sets):
+        return DiscrepancyOptimumResult._from_kernel(
+            set_system=set_system, optimal_coloring=(-1,) * n, optimal_discrepancy=0
+        )
 
     exact_result = _compute_by_exact_enumeration(set_system)
     if exact_result is not None:
@@ -435,10 +426,7 @@ def _incumbent_outcome(
 
         # Bind the claimed optimum to an exact integer recomputation so no
         # floating-point objective value reaches the public contract.
-        recomputed = max(
-            (abs(sum(coloring[element] for element in subset)) for subset in sets),
-            default=0,
-        )
+        recomputed = maximum_imbalance(signed_set_sums(sets, coloring))
         solved_bound = float(raw_result[-1])
     except (AttributeError, IndexError, TypeError, ValueError, OverflowError):
         # A status-zero result is only an incumbent candidate.  If its vector
@@ -450,7 +438,11 @@ def _incumbent_outcome(
     if abs(solved_bound - recomputed) > 1e-6:
         raise RuntimeError("discrepancy optimizer objective does not match its witness")
     if recomputed == 0:
-        return _proven_optimal_result(set_system, coloring, recomputed)
+        return DiscrepancyOptimumResult._from_kernel(
+            set_system=set_system,
+            optimal_coloring=coloring,
+            optimal_discrepancy=recomputed,
+        )
     try:
         outcome = discrepancy_models._feasibility_outcome(set_system, recomputed - 1)
     except (ImportError, OSError, RuntimeError, TypeError, ValueError):
@@ -458,7 +450,11 @@ def _incumbent_outcome(
         # the claim-free outcome instead of escaping the kernel.
         raise RuntimeError("exact discrepancy proof backend failed") from None
     if outcome == "unsat":
-        return _proven_optimal_result(set_system, coloring, recomputed)
+        return DiscrepancyOptimumResult._from_kernel(
+            set_system=set_system,
+            optimal_coloring=coloring,
+            optimal_discrepancy=recomputed,
+        )
     if outcome == "sat":
         raise RuntimeError("exact discrepancy proof contradicted the incumbent")
     raise OperationExecutionTimeoutError(

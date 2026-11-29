@@ -90,3 +90,55 @@ def test_release_consistency_accepts_explicit_expected(tmp_path: Path) -> None:
         check=True,
     )
     assert "All present release surfaces agree." in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("suffix", "pep"),
+    [("", ""), ("-alpha.1", "a1"), ("-beta.2", "b2"), ("-rc.3", "rc3")],
+)
+def test_release_reads_only_the_editable_project_and_its_declared_version(
+    tmp_path: Path, suffix: str, pep: str
+) -> None:
+    npm = tmp_path / "npm"
+    npm.mkdir()
+    expected = "1.2.3" + suffix
+    python = "1.2.3" + pep
+    (npm / "package.json").write_text(json.dumps({"version": expected}))
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        f"[tool.build]\nversion = '9.9.9'\n[project]\nversion = '{python}'\n"
+    )
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
+        f"[[package]]\nname='jacobian'\nversion='0.1.0'\nsource={{registry='x'}}\n[[package]]\nversion='{python}'\nsource={{editable='.'}}\nname='jacobian'\n"
+    )
+    result = run_ci_script("check-release-consistency", "--root", tmp_path, check=True)
+    assert "uv.lock" not in result.stderr
+    for path in (project, lock):
+        original = path.read_text()
+        path.write_text(original.replace(python, "7.8.9"))
+        failed = run_ci_script(
+            "check-release-consistency", "--root", tmp_path, check=False
+        )
+        assert failed.returncode == 1
+        assert path.name in failed.stderr
+        path.write_text(original)
+
+
+@pytest.mark.parametrize(
+    "content", ["[tool.other]\nversion='0.11.0'\n", "[project]\nversion=11\n"]
+)
+def test_existing_project_requires_its_own_version(
+    tmp_path: Path, content: str
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(content)
+    result = run_ci_script(
+        "check-release-consistency",
+        "--root",
+        tmp_path,
+        "--expected",
+        "0.11.0",
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "pyproject.toml" in result.stderr

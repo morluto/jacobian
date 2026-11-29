@@ -29,123 +29,72 @@ import argparse
 import json
 import re
 import sys
+import tomllib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 
-SURFACE_NAMES = (
-    ".release-please-manifest.json",
-    "pyproject.toml",
-    "uv.lock",
-    "npm/package.json",
-    "npm/package-lock.json",
-    "server.json",
-)
 
-
-def _read_text(path: Path) -> str:
+def _load_manifest(root: Path, name: str) -> dict[str, Any]:
+    path = root / name
     try:
-        return path.read_text(encoding="utf-8")
+        with path.open("rb") as stream:
+            return (
+                tomllib.load(stream)
+                if name in ("pyproject.toml", "uv.lock")
+                else json.load(stream)
+            )
     except FileNotFoundError:
-        return ""
-
-
-def _npm_package_version(root: Path) -> str | None:
-    text = _read_text(root / "npm" / "package.json")
-    if not text:
-        return None
-    data: dict[str, Any] = json.loads(text)
-    version = data.get("version")
-    return version if isinstance(version, str) else None
-
-
-def _release_please_manifest_version(root: Path) -> str | None:
-    text = _read_text(root / ".release-please-manifest.json")
-    if not text:
-        return None
-    data: dict[str, Any] = json.loads(text)
-    version = data.get(".")
-    return version if isinstance(version, str) else None
-
-
-def _pyproject_version(root: Path) -> str | None:
-    text = _read_text(root / "pyproject.toml")
-    if not text:
-        return None
-    match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
-    return match.group(1) if match else None
-
-
-def _uv_lock_version(root: Path) -> str | None:
-    text = _read_text(root / "uv.lock")
-    if not text:
-        return None
-    # The editable jacobian row is a `[[package]]` block whose `name = "jacobian"`.
-    for block in re.finditer(
-        r'\[\[package\]\]\n(?:(?!\[\[package\]\]).)*?name\s*=\s*"jacobian"\n(?:(?!\[\[package\]\]).)*?version\s*=\s*"([^"]+)"',
-        text,
-        re.DOTALL,
-    ):
-        return block.group(1)
-    # Fall back to the first version field following the jacobian name match.
-    name_match = re.search(r'name\s*=\s*"jacobian"', text)
-    if not name_match:
-        return None
-    version_match = re.search(r'version\s*=\s*"([^"]+)"', text[name_match.end() :])
-    return version_match.group(1) if version_match else None
-
-
-def _npm_lock_top_version(root: Path) -> str | None:
-    text = _read_text(root / "npm" / "package-lock.json")
-    if not text:
-        return None
-    data: dict[str, Any] = json.loads(text)
-    version = data.get("version")
-    return version if isinstance(version, str) else None
-
-
-def _npm_lock_root_package_version(root: Path) -> str | None:
-    text = _read_text(root / "npm" / "package-lock.json")
-    if not text:
-        return None
-    data: dict[str, Any] = json.loads(text)
-    packages = data.get("packages", {})
-    if not isinstance(packages, dict):
-        return None
-    root_entry = packages.get("", {})
-    if not isinstance(root_entry, dict):
-        return None
-    version = root_entry.get("version")
-    return version if isinstance(version, str) else None
-
-
-def _server_json_version(root: Path) -> str | None:
-    text = _read_text(root / "server.json")
-    if not text:
-        return None
-    data: dict[str, Any] = json.loads(text)
-    version = data.get("version")
-    return version if isinstance(version, str) else None
+        return {}
 
 
 def collect_versions(root: Path) -> dict[str, str | None]:
-    return {
-        "npm/package.json": _npm_package_version(root),
-        ".release-please-manifest.json": _release_please_manifest_version(root),
-        "pyproject.toml": _pyproject_version(root),
-        "uv.lock": _uv_lock_version(root),
-        "npm/package-lock.json (top-level)": _npm_lock_top_version(root),
-        'npm/package-lock.json (packages[""])': _npm_lock_root_package_version(root),
-        "server.json": _server_json_version(root),
+    project = _load_manifest(root, "pyproject.toml")
+    lock = _load_manifest(root, "uv.lock")
+    editable = [
+        row
+        for row in lock.get("package", [])
+        if row.get("name") == "jacobian"
+        and row.get("source", {}).get("editable") == "."
+    ]
+    if lock and len(editable) != 1:
+        raise ValueError("uv.lock must contain one editable jacobian package at '.'")
+    npm_lock = _load_manifest(root, "npm/package-lock.json")
+    versions = {
+        "npm/package.json": _load_manifest(root, "npm/package.json").get("version"),
+        ".release-please-manifest.json": _load_manifest(
+            root, ".release-please-manifest.json"
+        ).get("."),
+        "pyproject.toml": project.get("project", {}).get("version"),
+        "uv.lock": editable[0].get("version") if editable else None,
+        "npm/package-lock.json (top-level)": npm_lock.get("version"),
+        'npm/package-lock.json (packages[""])': npm_lock.get("packages", {})
+        .get("", {})
+        .get("version"),
+        "server.json": _load_manifest(root, "server.json").get("version"),
     }
+    for surface, value in versions.items():
+        filename = surface.split(" (", 1)[0]
+        if (root / filename).is_file() and (not isinstance(value, str) or not value):
+            raise ValueError(f"{surface} must contain its version string")
+    return versions
 
 
-def _format_table(versions: dict[str, str | None], expected: str | None) -> str:
+def _expected_version(surface: str, expected: str) -> str:
+    if surface in ("pyproject.toml", "uv.lock"):
+        match = re.fullmatch(r"(\d+\.\d+\.\d+)-(alpha|beta|rc)\.(\d+)", expected)
+        if match:
+            marker = {"alpha": "a", "beta": "b", "rc": "rc"}[match[2]]
+            return f"{match[1]}{marker}{match[3]}"
+    return expected
+
+
+def _format_table(versions: dict[str, str | None], expected: str) -> str:
     width = max(len(name) for name in versions)
     lines = [
-        f"  {name:<{width}}  {value!s:<20}  {'OK' if value == expected else 'DRIFT'}"
+        f"  {name:<{width}}  {value!s:<20}  {'OK' if value in (expected, _expected_version(name, expected)) else 'DRIFT'}"
         for name, value in versions.items()
     ]
     return "\n".join(lines)
@@ -166,7 +115,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root: Path = args.root.resolve()
-    versions = collect_versions(root)
+    try:
+        versions = collect_versions(root)
+    except (ValueError, TypeError, AttributeError) as exc:
+        print(f"invalid release manifest: {exc}", file=sys.stderr)
+        return 1
 
     expected: str | None = args.expected or versions["npm/package.json"]
     if expected is None:
@@ -183,7 +136,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     drift = {
         name: value
         for name, value in versions.items()
-        if value is not None and value != expected
+        if value is not None
+        and value not in (expected, _expected_version(name, expected))
     }
 
     print(f"Expected release version: {expected}")

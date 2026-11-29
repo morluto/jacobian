@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import io
 import json
-import math
 import os
 import re
 import sys
@@ -112,10 +111,9 @@ def validate_durations(value: Any, source: str, suite: str) -> dict[str, float]:
             raise ValueError(f"{source} contains an invalid test node id: {nodeid!r}")
         if isinstance(duration, bool) or not isinstance(duration, (int, float)):
             raise ValueError(f"{source} contains a non-numeric duration for {nodeid}")
-        seconds = float(duration)
-        if not math.isfinite(seconds) or seconds < 0:
+        if not 0 <= duration <= sys.float_info.max:
             raise ValueError(f"{source} contains an invalid duration for {nodeid}")
-        durations[nodeid] = seconds
+        durations[nodeid] = float(duration)
     return durations
 
 
@@ -301,16 +299,12 @@ def merge(
         duplicates = merged.keys() & durations.keys()
         if len(merged) + len(durations) - len(duplicates) > MAX_ENTRIES:
             raise ValueError(f"{output} exceeds {MAX_ENTRIES} timing entries")
-        for nodeid in sorted(duplicates):
-            previous = merged[nodeid]
-            incoming = durations[nodeid]
-            if incoming > previous:
-                merged[nodeid] = incoming
+        if duplicates:
             warning(
-                f"duplicate timing entry across shards for {nodeid}; "
-                f"keeping max({previous}, {incoming})"
+                f"{path}: using maximum durations for {len(duplicates)} overlapping timing entries"
             )
-        merged.update({k: v for k, v in durations.items() if k not in duplicates})
+        for nodeid, seconds in durations.items():
+            merged[nodeid] = max(seconds, merged.get(nodeid, seconds))
 
     envelope = {
         "version": 1,

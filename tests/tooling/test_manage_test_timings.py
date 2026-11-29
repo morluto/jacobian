@@ -8,6 +8,7 @@ import json
 import zipfile
 from datetime import UTC, datetime, timedelta
 from importlib.machinery import SourceFileLoader
+from itertools import permutations
 from pathlib import Path
 from types import ModuleType
 
@@ -24,7 +25,7 @@ def _script() -> ModuleType:
     return module
 
 
-def _artifact_payload(*, generated_at: datetime) -> bytes:
+def _artifact_payload(*, generated_at: datetime, duration: int | float = 1.25) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr(
@@ -39,7 +40,7 @@ def _artifact_payload(*, generated_at: datetime) -> bytes:
                     "shard_count": 4,
                     "pytest_split_version": "0.11.0",
                     "durations": {
-                        "benchmarks/validation/test_example.py::test_case": 1.25
+                        "benchmarks/validation/test_example.py::test_case": duration
                     },
                 }
             ),
@@ -110,6 +111,40 @@ def test_fresh_main_timing_artifact_is_accepted(
         suite="benchmark",
         now=now,
     ) == {"benchmarks/validation/test_example.py::test_case": 1.25}
+
+
+@pytest.mark.parametrize("seconds", [10**309, 10**400, -1, float("inf"), float("nan")])
+def test_prepare_recovers_older_history_after_an_invalid_duration(
+    seconds: int | float, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _script()
+    now = datetime.now(UTC)
+    nodeid = "benchmarks/validation/test_example.py::test_case"
+
+    def candidate(key: str, days: int) -> dict[str, object]:
+        return {
+            "id": key,
+            "workflow_run": {"id": 1},
+            "expired": False,
+            "created_at": (now - timedelta(days=days)).isoformat(),
+            "archive_download_url": key,
+        }
+
+    listing = {"artifacts": [candidate("older", 2), candidate("newer", 1)]}
+    run = {"head_branch": "main", "conclusion": "success", "head_sha": "a" * 40}
+    monkeypatch.setenv("GH_TOKEN", "unused")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/repository")
+    monkeypatch.setattr(
+        module, "api_json", lambda url, token: listing if "/artifacts?" in url else run
+    )
+    downloads = {
+        key: _artifact_payload(generated_at=now, duration=duration)
+        for key, duration in (("newer", seconds), ("older", 2.5))
+    }
+    monkeypatch.setattr(module, "download", lambda url, token: downloads[url])
+    output = tmp_path / "durations.json"
+    module.prepare(output, "benchmark")
+    assert json.loads(output.read_text()) == {nodeid: 2.5}
 
 
 def test_recent_timing_artifact_requires_recent_generation_timestamp(
@@ -203,48 +238,26 @@ def test_math_timing_history_admits_more_than_ten_thousand_cases() -> None:
     assert len(module.validate_durations(durations, "timings.json", "math")) == 10_100
 
 
-def test_math_timing_history_merges_four_shards(tmp_path: Path) -> None:
+@pytest.mark.parametrize("suite", ["math", "benchmark"])
+def test_merge_is_the_pointwise_maximum_in_every_shard_order(
+    tmp_path: Path, suite: str
+) -> None:
     module = _script()
-    first = tmp_path / "first.json"
-    second = tmp_path / "second.json"
-    third = tmp_path / "third.json"
-    fourth = tmp_path / "fourth.json"
-    output = tmp_path / "math-test-durations.json"
-    first.write_text(
-        json.dumps({"tests/math/logic/test_cnf.py::test_case": 1.25}),
-        encoding="utf-8",
+    prefix = "tests/math" if suite == "math" else "benchmarks/validation"
+    shared, first, second = (
+        f"{prefix}/test_clock.py::test_{name}" for name in ("shared", "first", "second")
     )
-    second.write_text(
-        json.dumps({"tests/math/topology/test_graph.py::test_case": 2.5}),
-        encoding="utf-8",
+    shards = _merge_inputs(
+        tmp_path,
+        [{shared: 3.0, first: 0.0}, {shared: 7.0}, {shared: 1.0, second: 2.0}, {}],
     )
-    third.write_text(
-        json.dumps({"tests/math/logic/test_sat.py::test_case": 3.75}),
-        encoding="utf-8",
-    )
-    fourth.write_text(
-        json.dumps({"tests/math/topology/test_hypergraph.py::test_case": 5.0}),
-        encoding="utf-8",
-    )
-
-    module.merge(
-        [first, second, third, fourth],
-        output,
-        "a" * 40,
-        "3.12",
-        "0.11.0",
-        "math",
-    )
-
-    payload = json.loads(output.read_text(encoding="utf-8"))
-    assert payload["suite"] == "math"
-    assert payload["shard_count"] == 4
-    assert payload["durations"] == {
-        "tests/math/logic/test_cnf.py::test_case": 1.25,
-        "tests/math/logic/test_sat.py::test_case": 3.75,
-        "tests/math/topology/test_graph.py::test_case": 2.5,
-        "tests/math/topology/test_hypergraph.py::test_case": 5.0,
-    }
+    output = tmp_path / f"{suite}-test-durations.json"
+    for inputs in permutations(shards):
+        module.merge(list(inputs), output, "a" * 40, "3.12", "0.11.0", suite)
+        payload = json.loads(output.read_text())
+        assert payload["suite"] == suite
+        assert payload["shard_count"] == 4
+        assert payload["durations"] == {shared: 7.0, first: 0.0, second: 2.0}
 
 
 def _merge_inputs(tmp_path: Path, shards: list[dict[str, float]]) -> list[Path]:

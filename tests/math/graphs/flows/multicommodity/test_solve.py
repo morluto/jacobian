@@ -10,6 +10,12 @@ import pytest
 from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
+from jacobian._execution import (
+    ExecutionResource,
+    OperationExecutionCancelledError,
+    OperationExecutionTimeoutError,
+    OperationResourceExhaustedError,
+)
 from jacobian.catalog.models import (
     MathTool,
     OperationDomainValidationError,
@@ -718,3 +724,30 @@ def test_boolean_aliases_cannot_change_claim_sources_and_objectives() -> None:
     assert not verify_minimum_congestion(
         optimum.model_copy(update={"congestion": q(1).model_copy(update={"num": True})})
     )
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [
+        OperationExecutionTimeoutError("deadline"),
+        OperationExecutionCancelledError("cancelled"),
+        OperationResourceExhaustedError(ExecutionResource.WORK),
+    ],
+)
+def test_optimality_replay_preserves_the_original_operational_stop(
+    stop: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claim = solve_minimum_congestion(_bottleneck(), _demands())
+
+    def stopped(_program: object) -> None:
+        raise stop
+
+    monkeypatch.setattr(
+        "jacobian.math.graphs.flows.multicommodity.operations.general_linear_program",
+        stopped,
+    )
+    with pytest.raises(type(stop)) as error:
+        verify_minimum_congestion(claim)
+    assert error.value is stop
+    receipt = solve_minimum_congestion(_bottleneck(), _demands())
+    assert receipt.status == "UNKNOWN" and verify_minimum_congestion(receipt)

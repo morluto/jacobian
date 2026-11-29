@@ -8,6 +8,11 @@ from itertools import pairwise, product
 from pydantic_core import PydanticCustomError
 
 from jacobian._exact import CanonicalRational
+from jacobian._execution import (
+    OperationExecutionCancelledError,
+    OperationExecutionTimeoutError,
+    OperationResourceExhaustedError,
+)
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
@@ -21,13 +26,11 @@ from jacobian.math.graphs.flows.multicommodity._admission import (
 from jacobian.math.graphs.flows.multicommodity._decomposition import decompose_flow
 from jacobian.math.graphs.flows.multicommodity._kernel import profile_components
 from jacobian.math.graphs.flows.multicommodity._lp_solve import (
-    LPExecutionExceededError,
     admit_lp_envelope,
     congestion_program,
     feasibility_program,
     network_farkas_certificate,
     network_farkas_value,
-    solve_flow_program,
     tensor_from_primal,
 )
 from jacobian.math.graphs.flows.multicommodity._models import (
@@ -51,6 +54,7 @@ from jacobian.math.graphs.flows.multicommodity._models import (
     UnsplittableRoutingFindResult,
     measured_profile_components,
 )
+from jacobian.math.optimization._general_linear_program import general_linear_program
 
 
 def decompose_multicommodity_flow(
@@ -272,14 +276,18 @@ def solve_multicommodity_feasibility(
         )
     program = feasibility_program(network, commodities)
     try:
-        outcome = solve_flow_program(program)
-    except LPExecutionExceededError as exc:
+        outcome = general_linear_program(program)
+    except (
+        OperationResourceExhaustedError,
+        OperationExecutionTimeoutError,
+        OperationExecutionCancelledError,
+    ) as exc:
         return MulticommodityFeasibilityResult._from_kernel(
             network,
             commodities,
             "UNKNOWN",
             unknown_reason="LP_EXECUTION_BOUND_EXCEEDED",
-            unknown_detail=exc.detail,
+            unknown_detail=str(exc),
         )
     if outcome.status == "OPTIMAL":
         if outcome.primal_candidate is None:
@@ -358,14 +366,18 @@ def solve_minimum_congestion(
     admit_flow_contract(network, commodities)
     program = congestion_program(network, commodities)
     try:
-        outcome = solve_flow_program(program)
-    except LPExecutionExceededError as exc:
+        outcome = general_linear_program(program)
+    except (
+        OperationResourceExhaustedError,
+        OperationExecutionTimeoutError,
+        OperationExecutionCancelledError,
+    ) as exc:
         return MinimumCongestionResult._from_kernel(
             network,
             commodities,
             "UNKNOWN",
             unknown_reason="LP_EXECUTION_BOUND_EXCEEDED",
-            unknown_detail=exc.detail,
+            unknown_detail=str(exc),
         )
     if outcome.status == "OPTIMAL":
         if outcome.primal_candidate is None or outcome.primal_objective is None:
@@ -412,12 +424,14 @@ def verify_minimum_congestion(claim: MinimumCongestionResult) -> bool:
         ) and _farkas_balance_matches(
             claim.network, claim.commodities, claim.certificate
         )
-    replay = solve_minimum_congestion(claim.network, claim.commodities)
-    if replay.status == "UNKNOWN" and claim.status != "UNKNOWN":
-        raise LPExecutionExceededError(str(replay.unknown_detail))
-    if claim.status == "FEASIBLE":
-        return replay.status == "FEASIBLE" and replay.congestion == claim.congestion
-    return replay == claim
+    if claim.flow is not None:
+        optimum = general_linear_program(
+            congestion_program(claim.network, claim.commodities)
+        )
+        return (
+            optimum.status == "OPTIMAL" and optimum.primal_objective == claim.congestion
+        )
+    return solve_minimum_congestion(claim.network, claim.commodities) == claim
 
 
 def check_unsplittable_routing(

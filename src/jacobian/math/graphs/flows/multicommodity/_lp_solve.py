@@ -19,11 +19,6 @@ from jacobian._exact import (
     CanonicalRational,
     canonical_rational_component_digits,
 )
-from jacobian._execution import (
-    OperationExecutionCancelledError,
-    OperationExecutionTimeoutError,
-    OperationResourceExhaustedError,
-)
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.graphs.flows._models import FlowGraph
 from jacobian.math.graphs.flows.multicommodity._models import (
@@ -32,11 +27,9 @@ from jacobian.math.graphs.flows.multicommodity._models import (
     MulticommodityFlow,
     NetworkFarkasCertificate,
 )
-from jacobian.math.optimization._general_linear_program import general_linear_program
 from jacobian.math.optimization._general_models import (
     MAX_GENERAL_RATIONAL_INPUT_DIGITS,
     GeneralFormRationalLinearProgram,
-    GeneralRationalLinearProgramResult,
     RationalLinearConstraint,
     RationalLinearObjective,
     RationalLinearProgramVariable,
@@ -47,20 +40,10 @@ from jacobian.math.optimization._models import (
 )
 
 __all__ = [
-    "LPExecutionExceededError",
     "admit_lp_envelope",
     "congestion_program",
     "feasibility_program",
-    "solve_flow_program",
 ]
-
-
-class LPExecutionExceededError(Exception):
-    """The exact LP backend stopped within its operational envelope."""
-
-    def __init__(self, detail: str) -> None:
-        super().__init__(detail)
-        self.detail = detail
 
 
 def _rational(value: int) -> CanonicalRational:
@@ -241,21 +224,6 @@ def congestion_program(
         ),
         constraints=tuple(constraints),
     )
-
-
-def solve_flow_program(
-    program: GeneralFormRationalLinearProgram,
-) -> GeneralRationalLinearProgramResult:
-    """Run the exact backend, mapping operational failures to UNKNOWN data."""
-
-    try:
-        return general_linear_program(program)
-    except (
-        OperationResourceExhaustedError,
-        OperationExecutionTimeoutError,
-        OperationExecutionCancelledError,
-    ) as exc:
-        raise LPExecutionExceededError(str(exc)) from exc
 
 
 def tensor_from_primal(

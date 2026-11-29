@@ -3,7 +3,10 @@
 import pytest
 from pydantic import ValidationError
 
-from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
+)
 from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
     EdgeIntersectionGraphRequest,
     EdgeIntersectionGraphResult,
@@ -235,15 +238,29 @@ class TestEdgeIntersectionGraphDefiningProperty:
 class TestEdgeIntersectionGraphCarrierBound:
     """The edge-intersection graph must fit the SimpleUndirectedGraph carrier."""
 
-    def test_too_many_edges_rejected(self) -> None:
-        """More than 256 hyperedges produce too many graph vertices."""
+    @pytest.mark.parametrize("overlap", [221, 222, 223])
+    def test_exact_intersection_output_boundary(self, overlap: int) -> None:
+        edges = [[f"e{i}", ["a", "b"] if i < overlap else ["a"]] for i in range(268)]
+        edges.append(["last", ["b"]])
+        source = {"vertices": ["a", "b"], "edges": edges}
+        size = 268 * 267 // 2 + overlap
+        if size > 36_000:
+            with pytest.raises(OperationResourceAdmissionError, match="distinct edges"):
+                _graph(source)
+        else:
+            assert len(_graph(source).graph.edges) == size
 
-        too_many = [
-            {"vertices": ["v0"], "edges": [[f"e{i}", ["v0"]] for i in range(257)]}
-        ]
-        with pytest.raises(OperationDomainValidationError) as exc:
-            _graph(too_many[0])
-        assert "carrier_vertex_bound" in exc.value.errors()[0]["type"]
+    def test_native_source_bounds_apply_before_indexing(self) -> None:
+        source = EdgeIntersectionGraphRequest.model_validate(
+            {"hypergraph": {"vertices": ["v"], "edges": [["a", ["v"]]]}}
+        ).hypergraph
+        for changes in (
+            {"edges": (("a", ()),) * 12_001},
+            {"edges": (("a", ("v",) * 36_001),)},
+            {"vertices": ()},
+        ):
+            with pytest.raises(OperationDomainValidationError):
+                edge_intersection_graph(source.model_copy(update=changes))
 
     def test_edge_id_too_long_rejected(self) -> None:
         """Edge IDs exceeding 64 characters cannot fit the graph carrier."""
@@ -264,7 +281,9 @@ class TestEdgeIntersectionGraphCarrierBound:
 
     def test_sparse_graph_is_admitted_by_its_actual_output_size(self) -> None:
         """A large sparse graph is not charged for absent complete-graph edges."""
-        edges = [[f"e{i:03}", [f"v{i}"]] for i in range(256)]
-        edges[1][1] = ["v0"]
-        result = _graph({"vertices": [f"v{i}" for i in range(256)], "edges": edges})
-        assert result.graph.edges == (("e000", "e001"),)
+        edges = [[f"e{i}", []] for i in range(12_000)]
+        edges[0][1] = ["v"]
+        edges[-1][1] = ["v"]
+        result = _graph({"vertices": ["v"], "edges": edges})
+        assert len(result.graph.vertices) == len(edges)
+        assert result.graph.edges == (("e0", "e11999"),)

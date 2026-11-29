@@ -2,6 +2,7 @@
 
 import unicodedata
 from fractions import Fraction
+from itertools import combinations
 from math import lcm
 
 from jacobian._exact import CanonicalRational
@@ -10,10 +11,12 @@ from jacobian.catalog.models import (
     OperationResourceAdmissionError,
 )
 from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
+    MAX_EDGES,
     MAX_HYPERGRAPH_INDEPENDENCE_INCIDENCES,
     MAX_HYPERGRAPH_INDEPENDENCE_VERTICES,
     MAX_MATCHING_EDGES,
     MAX_MATCHING_SEARCH_WORK,
+    MAX_TOTAL_INCIDENCES,
     MAX_TRANSVERSAL_SEARCH_WORK,
     MAX_VERTICES,
     MAX_WEIGHTED_PACKING_SEARCH_WORK,
@@ -41,8 +44,8 @@ from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
     _TransversalSearchPlan,
 )
 from jacobian.math.graphs.values import (
+    MAX_ENCODED_SIMPLE_GRAPH_EDGES,
     MAX_GRAPH_LABEL_BYTES,
-    MAX_SIMPLE_GRAPH_VERTICES,
     SimpleUndirectedGraph,
 )
 
@@ -128,68 +131,6 @@ def _admit_clique_expansion(hypergraph: FiniteHypergraph) -> None:
             code="hypergraph.clique_expansion.nfc_vertices",
             message="clique expansion requires NFC-normalized vertex labels",
         )
-
-
-def _admit_edge_intersection_graph(
-    hypergraph: FiniteHypergraph,
-) -> tuple[tuple[str, str], ...]:
-    if any(
-        not unicodedata.is_normalized("NFC", edge_id) for edge_id, _ in hypergraph.edges
-    ):
-        raise OperationDomainValidationError(
-            location=("hypergraph",),
-            code="hypergraph.edge_intersection_graph.nfc_edge_ids",
-            message=("edge-intersection graph requires NFC-normalized edge IDs"),
-        )
-    # Reject empty edge IDs: they would produce empty graph vertex labels
-    # that are incompatible with downstream consumers (e.g. GraphVertexLabel
-    # enforces min_length=1).
-    for edge_id, _ in hypergraph.edges:
-        if not edge_id:
-            raise OperationDomainValidationError(
-                location=("hypergraph",),
-                code="hypergraph.edge_intersection_graph.nonempty_edge_ids",
-                message="edge-intersection graph edge IDs must be nonempty",
-            )
-    # The edge-intersection graph maps each hyperedge to a graph vertex, so
-    # the number of hyperedges must fit the SimpleUndirectedGraph carrier.
-    if len(hypergraph.edges) > MAX_SIMPLE_GRAPH_VERTICES:
-        raise OperationDomainValidationError(
-            location=("hypergraph",),
-            code="hypergraph.edge_intersection_graph.carrier_vertex_bound",
-            message=(
-                "edge-intersection graph exceeds the "
-                f"{MAX_SIMPLE_GRAPH_VERTICES}-vertex graph carrier bound"
-            ),
-        )
-    # Vertex labels of the target graph are the edge IDs of the source
-    # hypergraph; they must fit the graph label length to compose with
-    # downstream graph operations.
-    for edge_id, _ in hypergraph.edges:
-        if len(edge_id) == 0 or len(edge_id.encode("utf-8")) > MAX_GRAPH_LABEL_BYTES:
-            raise OperationDomainValidationError(
-                location=("hypergraph",),
-                code="hypergraph.edge_intersection_graph.label_length",
-                message=(
-                    "edge-intersection graph edge IDs must be nonempty "
-                    f"and at most {MAX_GRAPH_LABEL_BYTES} UTF-8 bytes "
-                    "to fit the graph carrier"
-                ),
-            )
-    # Build the exact graph edge set once for admission and reuse it for the
-    # result.  Charging every admitted input as a complete graph rejects sparse
-    # graphs that are well within the retained edge-cardinality boundary.
-    edge_ids = tuple(edge_id for edge_id, _ in hypergraph.edges)
-    member_sets = tuple(frozenset(members) for _, members in hypergraph.edges)
-    graph_edges = tuple(
-        (edge_ids[left], edge_ids[right])
-        if edge_ids[left] <= edge_ids[right]
-        else (edge_ids[right], edge_ids[left])
-        for left in range(len(edge_ids))
-        for right in range(left + 1, len(edge_ids))
-        if member_sets[left] & member_sets[right]
-    )
-    return graph_edges
 
 
 def _conflict_components(
@@ -525,18 +466,14 @@ def _clique_expansion_graph(hypergraph: FiniteHypergraph) -> SimpleUndirectedGra
     hypergraph's declared vertex ordering.
     """
 
-    adjacent: dict[str, set[str]] = {vertex: set() for vertex in hypergraph.vertices}
-    for _, members in _canonical_edges(hypergraph):
-        for i, u in enumerate(members):
-            for v in members[i + 1 :]:
-                adjacent[u].add(v)
-                adjacent[v].add(u)
-    graph_edges = tuple(
-        sorted(
-            (u, v) for u, neighbours in adjacent.items() for v in neighbours if u < v
-        )
+    pairs = {
+        pair
+        for _, members in hypergraph.edges
+        for pair in combinations(sorted(members), 2)
+    }
+    return SimpleUndirectedGraph(
+        vertices=hypergraph.vertices, edges=tuple(sorted(pairs))
     )
-    return SimpleUndirectedGraph(vertices=hypergraph.vertices, edges=graph_edges)
 
 
 def parameters(hypergraph: FiniteHypergraph) -> ParametersResult:
@@ -648,32 +585,83 @@ def clique_expansion(hypergraph: FiniteHypergraph) -> CliqueExpansionResult:
     )
 
 
-def _edge_intersection_graph_data(
-    hypergraph: FiniteHypergraph,
-    graph_edges: tuple[tuple[str, str], ...],
-) -> SimpleUndirectedGraph:
-    """Compute the canonical edge-intersection graph.
-
-    The graph's vertices are the hypergraph's edge IDs in declared order.
-    Two vertices are adjacent if and only if the corresponding hyperedges
-    have nonempty intersection.  Each undirected adjacency pair is emitted
-    in lexical order, following the ``SimpleUndirectedGraph`` convention
-    independently of the source hypergraph's declared edge ordering.
-    """
-
-    edge_ids = tuple(edge_id for edge_id, _ in _canonical_edges(hypergraph))
-    return SimpleUndirectedGraph(vertices=edge_ids, edges=graph_edges)
-
-
 def edge_intersection_graph(
     hypergraph: FiniteHypergraph,
 ) -> EdgeIntersectionGraphResult:
-    """Compute the edge-intersection graph of a finite hypergraph."""
-
-    graph_edges = _admit_edge_intersection_graph(hypergraph)
+    """Join edge IDs at shared vertices, preserving the source order of pairs."""
+    if (
+        len(hypergraph.edges) > MAX_EDGES
+        or len(hypergraph.vertices) > MAX_VERTICES
+        or sum(len(members) for _, members in hypergraph.edges) > MAX_TOTAL_INCIDENCES
+    ):
+        raise OperationDomainValidationError(
+            location=("hypergraph",),
+            code="hypergraph.edge_intersection_graph.source_bound",
+            message="edge-intersection graph exceeds the finite hypergraph source bounds",
+        )
+    if any(
+        not unicodedata.is_normalized("NFC", edge_id) for edge_id, _ in hypergraph.edges
+    ):
+        raise OperationDomainValidationError(
+            location=("hypergraph",),
+            code="hypergraph.edge_intersection_graph.nfc_edge_ids",
+            message=("edge-intersection graph requires NFC-normalized edge IDs"),
+        )
+    # Reject empty edge IDs: they would produce empty graph vertex labels
+    # that are incompatible with downstream consumers (e.g. GraphVertexLabel
+    # enforces min_length=1).
+    for edge_id, _ in hypergraph.edges:
+        if not edge_id:
+            raise OperationDomainValidationError(
+                location=("hypergraph",),
+                code="hypergraph.edge_intersection_graph.nonempty_edge_ids",
+                message="edge-intersection graph edge IDs must be nonempty",
+            )
+    for edge_id, _ in hypergraph.edges:
+        if len(edge_id.encode("utf-8")) > MAX_GRAPH_LABEL_BYTES:
+            raise OperationDomainValidationError(
+                location=("hypergraph",),
+                code="hypergraph.edge_intersection_graph.label_length",
+                message=(
+                    "edge-intersection graph edge IDs must be nonempty "
+                    f"and at most {MAX_GRAPH_LABEL_BYTES} UTF-8 bytes "
+                    "to fit the graph carrier"
+                ),
+            )
+    # Each bit represents a source edge position. A member's mask contains
+    # exactly the edges incident at that vertex.
+    incident = dict.fromkeys(hypergraph.vertices, 0)
+    for index, (_, members) in enumerate(hypergraph.edges):
+        bit = 1 << index
+        for vertex in members:
+            if vertex not in incident:
+                raise OperationDomainValidationError(
+                    location=("hypergraph",),
+                    code="hypergraph.edge_intersection_graph.unknown_vertex",
+                    message="every edge member must belong to the declared vertex set",
+                )
+            incident[vertex] |= bit
+    ids = tuple(edge_id for edge_id, _ in hypergraph.edges)
+    graph_edges: list[tuple[str, str]] = []
+    for left, (a, members) in enumerate(hypergraph.edges):
+        neighbors = 0
+        for vertex in members:
+            neighbors |= incident[vertex]
+        neighbors &= ~((1 << (left + 1)) - 1)
+        if len(graph_edges) + neighbors.bit_count() > MAX_ENCODED_SIMPLE_GRAPH_EDGES:
+            raise OperationResourceAdmissionError(
+                location=("hypergraph",),
+                code="hypergraph.edge_intersection_graph.output_bound",
+                message=f"edge-intersection graph exceeds {MAX_ENCODED_SIMPLE_GRAPH_EDGES} distinct edges",
+            )
+        while neighbors:
+            lowest = neighbors & -neighbors
+            b = ids[lowest.bit_length() - 1]
+            graph_edges.append((a, b) if a < b else (b, a))
+            neighbors ^= lowest
     return EdgeIntersectionGraphResult(
         hypergraph=hypergraph,
-        graph=_edge_intersection_graph_data(hypergraph, graph_edges),
+        graph=SimpleUndirectedGraph(vertices=ids, edges=tuple(graph_edges)),
     )
 
 

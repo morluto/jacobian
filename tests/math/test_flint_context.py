@@ -9,9 +9,12 @@ from flint import arb, ctx
 
 from jacobian._execution import (
     OperationExecutionCancelledError,
+    OperationExecutionStage,
     OperationExecutionTimeoutError,
+    TimeoutOwner,
     bind_request_deadline,
     request_execution,
+    request_stage,
 )
 from jacobian._flint import flint_workprec
 from jacobian.process import bounded_process_cancellation
@@ -275,3 +278,36 @@ def test_flint_workprec_rechecks_cancellation_after_lock_acquisition() -> None:
         assert not waiter_entered.is_set()
 
     assert ctx.prec == original_precision
+
+
+def test_precision_lock_observes_earliest_cutoff_and_current_stage() -> None:
+    now = monotonic()
+    original = ctx.prec
+    for owner in TimeoutOwner:
+        for local_offset, bound_offset, expected_owner in (
+            (None, None, owner),
+            (0, None, owner),
+            (1, None, owner),
+            (-1, None, TimeoutOwner.OPERATION_WALL),
+            (1, -1, TimeoutOwner.OPERATION_WALL),
+        ):
+            for stage in OperationExecutionStage:
+                with (
+                    request_execution(
+                        now - 10, outer_deadline=now - 2, timeout_owner=owner
+                    ),
+                    request_stage(stage),
+                ):
+                    if bound_offset is not None:
+                        bind_request_deadline(now - 2 + bound_offset)
+                    deadline = (
+                        now - 2 + local_offset if local_offset is not None else None
+                    )
+                    with (
+                        pytest.raises(OperationExecutionTimeoutError) as caught,
+                        flint_workprec(128, deadline=deadline),
+                    ):
+                        pytest.fail("expired wait changed precision")
+                assert caught.value.timeout_owner is expected_owner
+                assert caught.value.stage is stage
+                assert ctx.prec == original

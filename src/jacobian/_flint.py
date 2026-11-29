@@ -9,8 +9,11 @@ from time import monotonic
 
 from jacobian._execution import (
     OperationExecutionCancelledError,
+    OperationExecutionStage,
     OperationExecutionTimeoutError,
+    TimeoutOwner,
     current_request_execution,
+    current_request_stage,
     request_cancelled,
 )
 
@@ -31,26 +34,38 @@ def flint_workprec(
     """
 
     execution = current_request_execution()
-    request_deadline = execution.deadline if execution is not None else None
-    if deadline is not None and request_deadline is not None:
-        wait_deadline = min(deadline, request_deadline)
-    elif deadline is not None:
-        wait_deadline = deadline
-    elif request_deadline is not None:
-        wait_deadline = request_deadline
-    else:
-        wait_deadline = None
+    wait_deadline = deadline
+    owner = TimeoutOwner.OPERATION_WALL
+    if execution is not None:
+        enclosing = execution.deadline
+        if enclosing is not None and (deadline is None or enclosing <= deadline):
+            wait_deadline = enclosing
+            owner = execution.owner_of(enclosing)
 
-    while True:
+    def remaining_wait() -> float | None:
+        stage = current_request_stage() or OperationExecutionStage.OPERATION_EXECUTION
         if request_cancelled():
             raise OperationExecutionCancelledError(
-                "operation cancelled waiting for the python-flint precision context"
+                "operation cancelled waiting for the python-flint precision context",
+                stage=stage,
             )
-        remaining = wait_deadline - monotonic() if wait_deadline is not None else None
-        if remaining is not None and remaining <= 0.0:
+        if wait_deadline is None:
+            return None
+        now = monotonic()
+        remaining = wait_deadline - now
+        if remaining <= 0.0:
             raise OperationExecutionTimeoutError(
-                "execution deadline expired waiting for the python-flint precision context"
+                "execution deadline expired waiting for the python-flint precision context",
+                stage=stage,
+                timeout_owner=owner,
+                elapsed_seconds=max(0.0, now - execution.started_at)
+                if execution is not None
+                else None,
             )
+        return remaining
+
+    while True:
+        remaining = remaining_wait()
         poll_seconds = (
             min(_CONTEXT_LOCK_POLL_SECONDS, remaining)
             if remaining is not None
@@ -59,16 +74,9 @@ def flint_workprec(
         if _CONTEXT_LOCK.acquire(timeout=poll_seconds):
             break
     try:
-        if request_cancelled():
-            raise OperationExecutionCancelledError(
-                "operation cancelled waiting for the python-flint precision context"
-            )
         from flint import ctx
 
-        if wait_deadline is not None and monotonic() >= wait_deadline:
-            raise OperationExecutionTimeoutError(
-                "execution deadline expired waiting for the python-flint precision context"
-            )
+        remaining_wait()
         with ctx.workprec(precision_bits):
             yield
     finally:

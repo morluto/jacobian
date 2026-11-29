@@ -1,4 +1,4 @@
-"""Both real SDK entry points retain an adapter's enclosing timing context."""
+"""Both real SDK entry points retain the serving context's enclosing deadline."""
 
 from __future__ import annotations
 

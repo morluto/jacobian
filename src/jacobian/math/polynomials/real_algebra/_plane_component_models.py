@@ -195,7 +195,17 @@ def _plane_component_semialgebraic_set_schema() -> dict[str, Any]:
     polynomial["properties"]["variables"]["maxItems"] = 2
 
     sparse = definitions["SparseRationalPolynomial"]
-    sparse["properties"]["terms"]["maxItems"] = MAX_PLANE_COMPONENT_TERMS_PER_POLYNOMIAL
+    terms = sparse["properties"]["terms"]
+    terms.update(
+        maxItems=MAX_PLANE_COMPONENT_TERMS_PER_POLYNOMIAL,
+        description="Nonzero bivariate terms in descending lexicographic order of (x-degree, y-degree).",
+        examples=[
+            [
+                {"coefficient": {"num": "1", "den": "1"}, "exponents": [2, 0]},
+                {"coefficient": {"num": "-1", "den": "1"}, "exponents": [0, 0]},
+            ]
+        ],
+    )
     sparse["description"] = (
         "At most 15 nonzero monomials in descending lexicographic order; "
         "each exponent is between zero and four and the complete family "

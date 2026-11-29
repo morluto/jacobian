@@ -19,6 +19,7 @@ from jacobian.math.graphs.optimization._coloring_models import (
     GraphChromaticNumberOutput,
 )
 from jacobian.math.graphs.values import SimpleUndirectedGraph
+from jacobian.math.logic._rup import read_rup_additions
 
 MAX_CHROMATIC_REFUTATION_BYTES = 128 * 1024
 CHROMATIC_PROOF_FILE_BYTES = 1024 * 1024
@@ -101,23 +102,6 @@ class ChromaticSearchResult:
     refutation: str = ""
 
 
-def _read_refutation(path: Path) -> str | None:
-    # Ignore the solver's input and deletion records. Each retained addition
-    # must be implied by the parent's own clauses and earlier additions.
-    with path.open("rb") as stream:
-        raw = stream.read(CHROMATIC_PROOF_FILE_BYTES + 1)
-    if len(raw) >= CHROMATIC_PROOF_FILE_BYTES:
-        return None
-    additions = b"\n".join(
-        line for line in raw.splitlines() if not line.startswith((b"i ", b"d "))
-    )
-    if len(additions) > MAX_CHROMATIC_REFUTATION_BYTES:
-        return None
-    if not additions:
-        raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
-    return additions.decode("ascii")
-
-
 @dataclass(frozen=True, slots=True)
 class _Colorable:
     coloring: dict[str, int]
@@ -176,11 +160,17 @@ def _test_colorability(
         if proof_path is None:
             return _Uncolorable("")
         del solver  # Close the proof log before consuming its final record.
-        proof = _read_refutation(proof_path)
+        proof = read_rup_additions(
+            proof_path,
+            file_limit=CHROMATIC_PROOF_FILE_BYTES,
+            addition_limit=MAX_CHROMATIC_REFUTATION_BYTES,
+        )
         if proof is None:
             return _Undecided(
                 "the k-colorability refutation exceeded the proof size budget"
             )
+        if not proof:
+            raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
         return _Uncolorable(proof)
 
     model = solver.model()

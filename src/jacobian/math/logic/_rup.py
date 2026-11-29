@@ -2,8 +2,26 @@
 
 from collections import defaultdict, deque
 from collections.abc import Callable
+from pathlib import Path
 
 from jacobian._execution import OperationWorkLedger
+
+
+def read_rup_additions(
+    path: Path, *, file_limit: int, addition_limit: int
+) -> str | None:
+    """Read bounded DRAT additions for independent source-bound replay."""
+    with path.open("rb") as stream:
+        raw = stream.read(file_limit)
+    if len(raw) >= file_limit:
+        return None
+    # The parent supplies the source clauses and retains proved consequences.
+    additions = b"\n".join(
+        line for line in raw.splitlines() if not line.startswith((b"i ", b"d "))
+    )
+    if len(additions) > addition_limit:
+        return None
+    return additions.decode("ascii")
 
 
 class _Propagation:

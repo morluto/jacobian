@@ -34,7 +34,8 @@ POLYNOMIAL_EXPRESSION_NORMALIZE_OPERATION = MathTool(
     request_type=PolynomialExpressionNormalizeRequest,
     result_type=PolynomialExpressionNormalizeResult,
     run=_run,
-    tags=("polynomial", "expression", "normalization", "exact"),
+    tags=("polynomial", "expression", "normalization", "exact", "product", "power"),
+    discovery_terms=("polynomial expansion",),
     examples=(
         OperationExample(
             name="square_binomial",

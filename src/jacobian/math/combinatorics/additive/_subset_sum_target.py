@@ -328,11 +328,6 @@ def solve_subset_sum_target(
                 f"{MAX_SUBSET_SUM_REACHABLE_STATES:,}-reachable-state bound"
             ),
         ) from error
-    if indices is None:
-        return SubsetSumTargetResult._from_kernel(
-            source, target, allow_empty_subset, None
-        )
-
     return SubsetSumTargetResult._from_kernel(
         source, target, allow_empty_subset, indices
     )

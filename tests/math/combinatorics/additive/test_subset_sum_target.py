@@ -294,8 +294,24 @@ def test_request_rejects_immediately_above_each_search_bound() -> None:
             )
         )
 
-    with pytest.raises(ValueError):
-        _operation().run(_request((2,) * 1000, 3, allow_empty_subset=True))
+    # The final odd item leaves the lattice unrestricted, yet cannot attain 3.
+    with pytest.raises(ValueError, match="transition"):
+        _operation().run(_request((2,) * 999 + (2001,), 3, allow_empty_subset=True))
+
+
+@pytest.mark.parametrize("factor", (-7, 2, 5))
+@pytest.mark.parametrize("allow_empty_subset", (False, True))
+def test_nonmultiples_of_the_source_gcd_are_decided_before_expansion(
+    factor: int, allow_empty_subset: bool
+) -> None:
+    # Alternating signs put both signs of every target inside the sum interval.
+    values = (factor, -factor) * 500
+    for target in (2 * factor - 1, 2 * factor + 1):
+        result = _operation().run(
+            _request(values, target, allow_empty_subset=allow_empty_subset)
+        )
+        assert result.status == "NOT_ATTAINED"
+        assert result.witness is None
 
 
 def test_zero_targets_resolve_before_expansion_without_the_empty_subset() -> None:
@@ -374,7 +390,7 @@ def test_out_of_range_targets_resolve_before_state_expansion() -> None:
 def test_kernel_enforces_the_transition_bound_in_one_pass() -> None:
     # An in-range exhausting request whose pass scans 499,500 states stays
     # admitted under the advertised kernel budget.
-    dense = (2,) * 999
+    dense = (2,) * 998 + (2001,)
     unattained = _operation().run(_request(dense, 3, allow_empty_subset=True))
     assert unattained.status == "NOT_ATTAINED"
     assert unattained.witness is None

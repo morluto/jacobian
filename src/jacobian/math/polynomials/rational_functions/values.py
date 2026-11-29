@@ -5,9 +5,11 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from jacobian._models import StrictModel, canonicalize_json_containers
+from jacobian.canonical import parse_canonical_integer
 from jacobian.math.polynomials.values import (
     MAX_POLYNOMIAL_TERMS,
     MAX_POLYNOMIAL_VARIABLES,
+    MAX_RATIONAL_FUNCTION_COEFFICIENT_DIGITS,
     PolynomialVariable,
     RationalFunction,
 )
@@ -23,12 +25,14 @@ def _raw_coefficient_bits(coefficient: object) -> int:
         for key in ("num", "den"):
             component = coefficient.get(key)
             if isinstance(component, str):
-                digits = component.lstrip("-") or "0"
-                if not digits.isdigit():
-                    return 0
-                if len(digits) > MAX_RATIONAL_MAP_SOURCE_BITS:
-                    return MAX_RATIONAL_MAP_SOURCE_BITS + 1
-                bits += max(1, int(digits).bit_length())
+                if (
+                    len(component.removeprefix("-"))
+                    > MAX_RATIONAL_FUNCTION_COEFFICIENT_DIGITS
+                ):
+                    raise ValueError(
+                        "rational-map coefficient exceeds the exact decimal digit bound"
+                    )
+                bits += abs(parse_canonical_integer(component)).bit_length() or 1
             elif type(component) is int:
                 bits += max(1, abs(component).bit_length())
         return bits
@@ -80,6 +84,8 @@ def _reject_oversize_aggregate_terms(total: int) -> None:
 def _reject_oversize_map_components(components: object) -> None:
     if not isinstance(components, (list, tuple)):
         return
+    if len(components) > MAX_RATIONAL_MAP_COMPONENTS:
+        raise ValueError("rational map exceeds the component limit")
     total = 0
     bits = 0
     for component in components:

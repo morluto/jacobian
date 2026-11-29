@@ -1157,20 +1157,28 @@ def test_symbolic_native_api_exports_matrix_value_and_product() -> None:
     )
 
 
-def test_rational_function_matrix_preserves_empty_shapes_and_axes() -> None:
+def test_rational_function_matrix_wire_preserves_axes_and_strict_nested_entries() -> (
+    None
+):
     from jacobian.math.matrices.symbolic import RationalFunctionMatrix
 
-    for rows, columns, entries in ((0, 3, ()), (3, 0, ((), (), ())), (0, 0, ())):
-        matrix = RationalFunctionMatrix(
-            variables=("t",),
-            row_count=rows,
-            column_count=columns,
-            entries=entries,
-        )
-        payload = matrix.model_dump(mode="json")
-        assert (payload["row_count"], payload["column_count"]) == (rows, columns)
-        restored = RationalFunctionMatrix.model_validate_json(json.dumps(payload))
-        assert restored == matrix
+    for rows in range(4):
+        for columns in range(4):
+            entries = tuple(
+                tuple(_rf(("t",), (row + col + 1, 1, (1,))) for col in range(columns))
+                for row in range(rows)
+            )
+            matrix = RationalFunctionMatrix(
+                variables=("t",), row_count=rows, column_count=columns, entries=entries
+            )
+            restored = RationalFunctionMatrix.model_validate_json(
+                matrix.model_dump_json(), strict=True
+            )
+            assert (restored.row_count, restored.column_count, restored.entries) == (
+                rows,
+                columns,
+                entries,
+            )
 
 
 def test_rational_function_matrix_rejects_forged_axes() -> None:
@@ -1426,7 +1434,6 @@ def test_symbolic_eigenvalue_forgery_reaches_consumer_verifier() -> None:
     payload["characteristic_polynomial"][0]["numerator"]["terms"][0]["coefficient"][
         "num"
     ] = "2"
-    import json
 
     forged = SymbolicEigenvaluesResult.model_validate_json(json.dumps(payload))
     assert not verify_symbolic_eigenvalues(forged)

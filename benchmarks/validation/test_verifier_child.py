@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import socket
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -132,6 +134,48 @@ def test_verifier_output_schema_rejects_a_nonobject_reward_without_a_child(
 
     with pytest.raises(VerifierExecutionError, match="JSON object"):
         _read_verifier_output(logs)
+
+
+def test_overlapping_runs_cannot_mix_reward_records(tmp_path: Path) -> None:
+    task, app, logs = _workspace(tmp_path)
+    verifier = task / "tests" / "verifier.py"
+    with socket.socket() as ready, ThreadPoolExecutor(max_workers=1) as pool:
+        ready.bind(("127.0.0.1", 0))
+        ready.listen()
+        ready.settimeout(10)
+        verifier.write_text(
+            "import socket\n"
+            f"with socket.create_connection({ready.getsockname()!r}, timeout=10) as peer:\n"
+            "    peer.recv(1)\n" + verifier.read_text()
+        )
+        running = pool.submit(run_verifier_in_child, task, app, logs)
+        connection, _ = ready.accept()
+        with connection:
+            try:
+                with pytest.raises(
+                    VerifierExecutionError, match="using this log directory"
+                ):
+                    run_verifier_in_child(task, app, logs)
+            finally:
+                connection.sendall(b"1")
+        assert running.result(timeout=10).reward == 1.0
+
+
+@pytest.mark.parametrize("artifact", [None, "reward.json", "reward-details.json"])
+def test_retry_reads_only_records_from_the_current_execution(
+    tmp_path: Path, artifact: str | None
+) -> None:
+    task, app, logs = _workspace(tmp_path)
+    assert run_verifier_in_child(task, app, logs).reward == 1.0
+    script = ""
+    if artifact:
+        payload = (
+            '{"reward": 1.0}' if artifact == "reward.json" else '{"correctness": 1.0}'
+        )
+        script = f"from pathlib import Path\nPath('/logs/verifier/{artifact}').write_text({payload!r})\n"
+    (task / "tests" / "verifier.py").write_text(script)
+    with pytest.raises(VerifierExecutionError, match="did not produce"):
+        run_verifier_in_child(task, app, logs)
 
 
 def test_child_execution_failure_remains_a_process_boundary(tmp_path: Path) -> None:

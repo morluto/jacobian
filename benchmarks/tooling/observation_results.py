@@ -28,6 +28,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable
+from enum import Enum, auto
 from pathlib import Path
 from typing import Any
 
@@ -100,37 +101,42 @@ def _object(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _completed_job_stats(job_stats: dict[str, Any], observed_trial_count: int) -> bool:
-    if (
-        not isinstance(observed_trial_count, int)
-        or isinstance(observed_trial_count, bool)
-        or observed_trial_count <= 0
-    ):
-        return False
-    completed = job_stats.get("n_completed_trials")
-    total = job_stats.get("n_total_trials")
-    if (
-        not isinstance(completed, int)
-        or isinstance(completed, bool)
-        or completed <= 0
-        or not isinstance(total, int)
-        or isinstance(total, bool)
-        or total <= 0
-        or completed != total
-        or total != observed_trial_count
-    ):
-        return False
-    return all(
-        isinstance(job_stats.get(key), int)
-        and not isinstance(job_stats.get(key), bool)
-        and job_stats[key] == 0
-        for key in (
-            "n_errored_trials",
-            "n_running_trials",
-            "n_pending_trials",
-            "n_cancelled_trials",
-        )
-    )
+class _JobCompletion(Enum):
+    UNCONFIRMED = auto()
+    UNFINISHED = auto()
+    COMPLETE = auto()
+
+    @classmethod
+    def from_result(cls, payload: dict[str, Any], observed: int) -> _JobCompletion:
+        stats = _object(payload.get("stats"))
+        pending = [
+            stats.get(key)
+            for key in (
+                "n_errored_trials",
+                "n_running_trials",
+                "n_pending_trials",
+                "n_cancelled_trials",
+            )
+        ]
+        if any(type(n) is not int or n < 0 for n in pending):
+            return cls.UNCONFIRMED
+        if any(pending):
+            return cls.UNFINISHED
+        totals = [
+            source["n_total_trials"]
+            for source in (payload, stats)
+            if "n_total_trials" in source
+        ]
+        if (
+            observed > 0
+            and totals
+            and all(
+                type(n) is int and n == observed
+                for n in [*totals, stats.get("n_completed_trials")]
+            )
+        ):
+            return cls.COMPLETE
+        return cls.UNCONFIRMED
 
 
 def _timing_seconds(value: Any) -> float | None:
@@ -172,8 +178,7 @@ def _trial_status(
     trial: dict[str, Any],
     exception: Any,
     *,
-    job_stats: dict[str, Any] | None = None,
-    observed_trial_count: int | None = None,
+    completion: _JobCompletion = _JobCompletion.UNCONFIRMED,
 ) -> str:
     raw = trial.get("status")
     if exception is not None:
@@ -187,20 +192,12 @@ def _trial_status(
     if error is not None:
         return error
     if isinstance(verifier_status, str) and verifier_status in _VALID_STATUSES:
-        if verifier_status == "COMPLETED" and (
-            job_stats is None
-            or observed_trial_count is None
-            or not _completed_job_stats(job_stats, observed_trial_count)
-        ):
+        if verifier_status == "COMPLETED" and completion is not _JobCompletion.COMPLETE:
             return "ERROR"
         return verifier_status
     if verifier_status is not None:
         return "ERROR"
-    if (
-        job_stats is not None
-        and observed_trial_count is not None
-        and _completed_job_stats(job_stats, observed_trial_count)
-    ):
+    if completion is _JobCompletion.COMPLETE:
         return "COMPLETED"
     return "ERROR"
 
@@ -214,8 +211,7 @@ def _normalize_trial(
     runtime: dict[str, Any] | None,
     source_prefix: str | None = None,
     configured_artifacts: set[tuple[str, str | None]] | None = None,
-    job_stats: dict[str, Any] | None = None,
-    observed_trial_count: int | None = None,
+    completion: _JobCompletion = _JobCompletion.UNCONFIRMED,
 ) -> tuple[dict[str, Any], list[str]]:
     agent_result = _object(trial.get("agent_result"))
     agent_info = _object(trial.get("agent_info"))
@@ -253,8 +249,7 @@ def _normalize_trial(
         "status": _trial_status(
             trial,
             exception,
-            job_stats=job_stats,
-            observed_trial_count=observed_trial_count,
+            completion=completion,
         ),
         "exception_type": exception.get("exception_type")
         if isinstance(exception, dict)
@@ -320,7 +315,7 @@ def _observation_failures(
     attempts: int,
     expected_digests: dict[str, str],
     trials: list[dict[str, Any]],
-    payload: dict[str, Any],
+    completion: _JobCompletion,
 ) -> list[str]:
     failures: list[str] = []
     if set(counters) != expected_tasks:
@@ -340,23 +335,13 @@ def _observation_failures(
         if expected_digests.get(trial["task"]) is not None
         and trial["task_digest"] != expected_digests[trial["task"]]
     )
-    stats = dict(_object(payload.get("stats")))
-    if "n_total_trials" not in stats:
-        stats["n_total_trials"] = payload.get("n_total_trials")
-    if not _completed_job_stats(stats, len(trials)):
+    if completion is not _JobCompletion.COMPLETE:
         failures.append(
             "execution completion counts are missing, malformed, or disagree with observed trials"
         )
-    incomplete = any(
-        stats.get(key, 0)
-        for key in (
-            "n_errored_trials",
-            "n_running_trials",
-            "n_pending_trials",
-            "n_cancelled_trials",
-        )
-    )
-    if incomplete or any(trial["status"] != "COMPLETED" for trial in trials):
+    if completion is _JobCompletion.UNFINISHED or any(
+        trial["status"] != "COMPLETED" for trial in trials
+    ):
         failures.append("execution is incomplete or contains errors")
     return failures
 
@@ -522,9 +507,7 @@ def build_observation_evidence(
     )
 
     raw_trials = list(harbor_result.trials)
-    job_stats = dict(_object(payload.get("stats")))
-    if "n_total_trials" not in job_stats:
-        job_stats["n_total_trials"] = payload.get("n_total_trials")
+    completion = _JobCompletion.from_result(payload, len(raw_trials))
     raw_trials.sort(
         key=lambda pair: (
             _task_id(pair[1].get("task_name")),
@@ -553,8 +536,7 @@ def build_observation_evidence(
             runtime=runtime_snapshot,
             source_prefix=source_prefix,
             configured_artifacts=configured_artifacts,
-            job_stats=job_stats,
-            observed_trial_count=len(raw_trials),
+            completion=completion,
         )
         artifact_failures.extend(trial_artifact_failures)
         trials.append(normalized)
@@ -571,7 +553,7 @@ def build_observation_evidence(
             attempts=attempts,
             expected_digests=expected_digests,
             trials=trials,
-            payload=payload,
+            completion=completion,
         )
     )
     failures.extend(artifact_failures)

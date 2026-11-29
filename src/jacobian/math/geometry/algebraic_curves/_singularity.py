@@ -54,8 +54,7 @@ from jacobian.math.polynomials._conversions import (
 )
 from jacobian.math.polynomials.ideals._models import IdealComputationBudget
 from jacobian.math.polynomials.ideals._singular import (
-    SingularIdealResult,
-    SingularMinimalPrimesResult,
+    SingularFailure,
     run_singular_ideal_operation,
     run_singular_minimal_primes,
 )
@@ -304,9 +303,9 @@ def _ideal_projection_limit_failure(
 
 def _failure(
     stage: FailureStage,
-    backend: SingularIdealResult | SingularMinimalPrimesResult,
+    backend: SingularFailure,
 ) -> NoReturn:
-    detail = backend.detail or "the exact backend did not produce a complete result"
+    detail = backend.detail
     if backend.outcome == "UNAVAILABLE":
         raise BackendUnavailableError("singular", detail=detail)
     if backend.outcome == "TIMEOUT":
@@ -462,9 +461,9 @@ def _complete_zero_dimensional_points(
         budget,
         wall_seconds=_remaining(deadline),
     )
-    if chart_zero_primes.outcome != "COMPUTED":
+    if isinstance(chart_zero_primes, SingularFailure):
         _failure("CHART_ZERO_COMPONENTS", chart_zero_primes)
-    chart_zero_components = chart_zero_primes.components or ()
+    chart_zero_components = chart_zero_primes.value
     _ideal_projection_limit_failure(
         "CHART_ZERO_COMPONENTS",
         chart_zero_components,
@@ -482,9 +481,9 @@ def _complete_zero_dimensional_points(
         budget,
         wall_seconds=_remaining(deadline),
     )
-    if chart_one_primes.outcome != "COMPUTED":
+    if isinstance(chart_one_primes, SingularFailure):
         _failure("CHART_ONE_COMPONENTS", chart_one_primes)
-    chart_one_components = chart_one_primes.components or ()
+    chart_one_components = chart_one_primes.value
     _ideal_projection_limit_failure(
         "CHART_ONE_COMPONENTS",
         chart_one_components,
@@ -535,9 +534,9 @@ def _positive_dimensional_outcome(
         budget,
         wall_seconds=_remaining(deadline),
     )
-    if components_backend.outcome != "COMPUTED":
+    if isinstance(components_backend, SingularFailure):
         _failure("PROJECTIVE_COMPONENTS", components_backend)
-    components = components_backend.components or ()
+    components = components_backend.value
     _ideal_projection_limit_failure(
         "PROJECTIVE_COMPONENTS",
         components,
@@ -640,9 +639,9 @@ def _singularity_profile_request(
         budget,
         wall_seconds=_remaining(deadline),
     )
-    if saturation_backend.outcome != "COMPUTED" or saturation_backend.ideal is None:
+    if isinstance(saturation_backend, SingularFailure):
         _failure("SATURATION", saturation_backend)
-    saturation = saturation_backend.ideal
+    saturation = saturation_backend.value
     _ideal_projection_limit_failure(
         "SATURATION",
         (saturation,),

@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import math
 import re
-import shutil
-import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
-from pathlib import Path
 from typing import Literal
 
 from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS, CanonicalRational
 from jacobian.canonical import parse_canonical_integer
 from jacobian.math._singular import (
-    SINGULAR_ARGUMENTS,
     SingularProtocolReader,
     UnsupportedSingularVersionError,
     format_singular_version,
@@ -35,23 +32,13 @@ from jacobian.math.polynomials.values import (
     RationalPolynomialTerm,
     SparseRationalPolynomial,
 )
-from jacobian.process import (
-    ProcessPlatformTools,
-    ProcessResourceLimits,
-    run_bounded_process,
-    worker_environment,
-)
 
 _PROTOCOL_HEADER = "JACOBIAN_SINGULAR_IDEAL_V1"
 _COEFFICIENT = re.compile(r"^(0|-?[1-9][0-9]*)(?:/([1-9][0-9]*))?$")
 _STDOUT_LIMIT = 512 * 1024
-_STDERR_LIMIT = 64 * 1024
-_SINGULAR_ADDRESS_SPACE_BYTES = 1024 * 1024 * 1024
-_WORKER_FILE_SIZE_BYTES = 1024 * 1024
 
 SingularOperation = Literal["radical", "quotient", "saturation"]
-SingularOutcome = Literal[
-    "COMPUTED",
+SingularFailureReason = Literal[
     "UNAVAILABLE",
     "TIMEOUT",
     "CANCELLED",
@@ -65,21 +52,15 @@ class _ResultLimitExceededError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
-class SingularIdealResult:
-    outcome: SingularOutcome
-    ideal: RationalPolynomialIdeal | None = None
-    backend_version: str | None = None
-    detail: str | None = None
+class SingularComputed[ValueT]:
+    value: ValueT
+    backend_version: str
 
 
 @dataclass(frozen=True, slots=True)
-class SingularMinimalPrimesResult:
-    """One complete minimal-prime family returned by Singular."""
-
-    outcome: SingularOutcome
-    components: tuple[RationalPolynomialIdeal, ...] | None = None
-    backend_version: str | None = None
-    detail: str | None = None
+class SingularFailure:
+    outcome: SingularFailureReason
+    detail: str
 
 
 def _singular_polynomial(polynomial: RationalPolynomial) -> str:
@@ -485,6 +466,69 @@ def _parse_minimal_primes_output(
     return tuple(sorted(components, key=_ideal_key)), _format_version(version_number)
 
 
+def _run_singular_job[ValueT](
+    budget: IdealComputationBudget,
+    wall_seconds: float | None,
+    *,
+    build_script: Callable[[], bytes],
+    parse: Callable[[bytes], tuple[ValueT, str]],
+    stdout_limit: int,
+    result_name: str,
+    encoding_name: str,
+) -> SingularComputed[ValueT] | SingularFailure:
+    requested = float(budget.wall_seconds if wall_seconds is None else wall_seconds)
+    if not math.isfinite(requested) or requested <= 0:
+        return SingularFailure(
+            "TIMEOUT", "Singular exceeded the declared wall-time limit."
+        )
+    allowance = min(float(budget.wall_seconds), requested)
+    completed = run_bounded_singular(
+        build_script(), wall_seconds=allowance, stdout_limit=stdout_limit
+    )
+    if completed is None:
+        return SingularFailure(
+            "UNAVAILABLE", "The supported Singular 4.4 backend is not installed."
+        )
+    if completed.timed_out:
+        return SingularFailure(
+            "TIMEOUT", "Singular exceeded the declared wall-time limit."
+        )
+    if completed.cancelled:
+        return SingularFailure(
+            "CANCELLED", "Singular execution was cancelled before producing a result."
+        )
+    if completed.stdout_exceeded:
+        return SingularFailure(
+            "LIMIT_EXCEEDED",
+            f"The exact Singular {result_name} exceeds the declared result bound.",
+        )
+    if completed.stderr_exceeded:
+        return SingularFailure(
+            "ERROR", "Singular exceeded the diagnostic-output limit."
+        )
+    if completed.returncode != 0 or completed.stderr:
+        return SingularFailure(
+            "ERROR", f"Singular failed without producing an exact {result_name}."
+        )
+    try:
+        value, version = parse(completed.stdout)
+    except UnsupportedSingularVersionError:
+        return SingularFailure(
+            "UNAVAILABLE", "The installed Singular release is unsupported."
+        )
+    except _ResultLimitExceededError:
+        return SingularFailure(
+            "LIMIT_EXCEEDED",
+            f"The exact Singular {result_name} exceeds the declared result bound.",
+        )
+    except ValueError:
+        return SingularFailure(
+            "ERROR",
+            f"Singular returned an invalid or unsupported {encoding_name} encoding.",
+        )
+    return SingularComputed(value, version)
+
+
 def run_singular_ideal_operation(
     operation: SingularOperation,
     left: RationalPolynomialIdeal,
@@ -492,81 +536,18 @@ def run_singular_ideal_operation(
     budget: IdealComputationBudget,
     *,
     wall_seconds: float | None = None,
-) -> SingularIdealResult:
-    """Run one exact ideal operation in a bounded, request-scoped process.
-
-    ``wall_seconds`` lets an owner charge this call to a shared absolute
-    deadline without widening the declared ideal-computation budget.
-    """
-
-    allowance = min(
-        float(budget.wall_seconds),
-        float(budget.wall_seconds if wall_seconds is None else wall_seconds),
-    )
-    if not math.isfinite(allowance) or allowance <= 0:
-        return SingularIdealResult(
-            outcome="TIMEOUT",
-            detail="Singular exceeded the declared wall-time limit.",
-        )
-
-    completed = run_bounded_singular(
-        _script(operation, left, right),
-        wall_seconds=allowance,
-    )
-    if completed is None:
-        return SingularIdealResult(
-            outcome="UNAVAILABLE",
-            detail="The supported Singular 4.4 backend is not installed.",
-        )
-    if completed.timed_out:
-        return SingularIdealResult(
-            outcome="TIMEOUT",
-            detail="Singular exceeded the declared wall-time limit.",
-        )
-    if completed.cancelled:
-        return SingularIdealResult(
-            outcome="CANCELLED",
-            detail="Singular execution was cancelled before producing a result.",
-        )
-    if completed.stdout_exceeded or completed.stderr_exceeded:
-        return SingularIdealResult(
-            outcome="LIMIT_EXCEEDED" if completed.stdout_exceeded else "ERROR",
-            detail=(
-                "The exact Singular ideal exceeds the declared result bound."
-                if completed.stdout_exceeded
-                else "Singular exceeded the diagnostic-output limit."
-            ),
-        )
-    if completed.returncode != 0 or completed.stderr:
-        return SingularIdealResult(
-            outcome="ERROR",
-            detail="Singular failed without producing an exact ideal.",
-        )
-    try:
-        ideal, version = _parse_output(
-            completed.stdout,
-            variables=left.variables,
-            budget=budget,
-        )
-    except UnsupportedSingularVersionError:
-        return SingularIdealResult(
-            outcome="UNAVAILABLE",
-            detail="The installed Singular release is unsupported.",
-        )
-    except _ResultLimitExceededError:
-        return SingularIdealResult(
-            outcome="LIMIT_EXCEEDED",
-            detail="The exact Singular ideal exceeds the declared result bound.",
-        )
-    except ValueError:
-        return SingularIdealResult(
-            outcome="ERROR",
-            detail="Singular returned an invalid or unsupported result encoding.",
-        )
-    return SingularIdealResult(
-        outcome="COMPUTED",
-        ideal=ideal,
-        backend_version=version,
+) -> SingularComputed[RationalPolynomialIdeal] | SingularFailure:
+    """Run one exact ideal operation within the narrower of the two allowances."""
+    return _run_singular_job(
+        budget,
+        wall_seconds,
+        build_script=lambda: _script(operation, left, right),
+        parse=lambda stdout: _parse_output(
+            stdout, variables=left.variables, budget=budget
+        ),
+        stdout_limit=_STDOUT_LIMIT,
+        result_name="ideal",
+        encoding_name="result",
     )
 
 
@@ -575,111 +556,24 @@ def run_singular_minimal_primes(
     budget: IdealComputationBudget,
     *,
     wall_seconds: float | None = None,
-) -> SingularMinimalPrimesResult:
-    """Compute minimal primes over ``QQ`` in one bounded Singular process.
-
-    ``wall_seconds`` charges this call to a caller-owned operation deadline
-    by narrowing the enforced allowance below ``budget.wall_seconds``; an
-    exhausted or nonpositive allowance returns the typed TIMEOUT outcome
-    without launching Singular.
-    """
-
-    allowance = (
-        float(budget.wall_seconds) if wall_seconds is None else float(wall_seconds)
-    )
-    if not math.isfinite(allowance) or allowance <= 0:
-        return SingularMinimalPrimesResult(
-            outcome="TIMEOUT",
-            detail="Singular exceeded the declared wall-time limit.",
-        )
-    resolved = shutil.which("Singular")
-    if resolved is None:
-        return SingularMinimalPrimesResult(
-            outcome="UNAVAILABLE",
-            detail="The supported Singular 4.4 backend is not installed.",
-        )
-    resolved = str(Path(resolved).resolve())
-    prlimit = shutil.which("prlimit")
-    if prlimit is not None:
-        prlimit = str(Path(prlimit).resolve())
-    try:
-        with tempfile.TemporaryDirectory(prefix="jacobian-singular-") as directory:
-            completed = run_bounded_process(
-                [resolved, *SINGULAR_ARGUMENTS],
-                input_bytes=_minimal_primes_script(source_ideal),
-                timeout_seconds=allowance,
-                environment=worker_environment(locale="C.UTF-8"),
-                stdout_limit=_minimal_primes_stdout_limit(source_ideal, budget),
-                stderr_limit=_STDERR_LIMIT,
-                resource_limits=ProcessResourceLimits(
-                    cpu_seconds=math.ceil(allowance),
-                    address_space_bytes=_SINGULAR_ADDRESS_SPACE_BYTES,
-                    file_size_bytes=_WORKER_FILE_SIZE_BYTES,
-                ),
-                platform_tools=ProcessPlatformTools(prlimit_executable=prlimit),
-                cwd=directory,
-            )
-    except OSError:
-        return SingularMinimalPrimesResult(
-            outcome="UNAVAILABLE",
-            detail="The supported Singular backend could not be started.",
-        )
-    if completed.timed_out:
-        return SingularMinimalPrimesResult(
-            outcome="TIMEOUT",
-            detail="Singular exceeded the declared wall-time limit.",
-        )
-    if completed.cancelled:
-        return SingularMinimalPrimesResult(
-            outcome="CANCELLED",
-            detail="Singular execution was cancelled before producing a result.",
-        )
-    if completed.stdout_exceeded or completed.stderr_exceeded:
-        return SingularMinimalPrimesResult(
-            outcome="LIMIT_EXCEEDED" if completed.stdout_exceeded else "ERROR",
-            detail=(
-                "The exact Singular minimal-prime family exceeds the declared "
-                "result bound."
-                if completed.stdout_exceeded
-                else "Singular exceeded the diagnostic-output limit."
-            ),
-        )
-    if completed.returncode != 0 or completed.stderr:
-        return SingularMinimalPrimesResult(
-            outcome="ERROR",
-            detail="Singular failed without producing an exact minimal-prime family.",
-        )
-    try:
-        components, version = _parse_minimal_primes_output(
-            completed.stdout,
-            variables=source_ideal.variables,
-            budget=budget,
-        )
-    except UnsupportedSingularVersionError:
-        return SingularMinimalPrimesResult(
-            outcome="UNAVAILABLE",
-            detail="The installed Singular release is unsupported.",
-        )
-    except _ResultLimitExceededError:
-        return SingularMinimalPrimesResult(
-            outcome="LIMIT_EXCEEDED",
-            detail="The exact Singular minimal-prime family exceeds the declared result bound.",
-        )
-    except ValueError:
-        return SingularMinimalPrimesResult(
-            outcome="ERROR",
-            detail="Singular returned an invalid or unsupported minimal-prime encoding.",
-        )
-    return SingularMinimalPrimesResult(
-        outcome="COMPUTED",
-        components=components,
-        backend_version=version,
+) -> SingularComputed[tuple[RationalPolynomialIdeal, ...]] | SingularFailure:
+    """Compute minimal primes over QQ within the narrower of the two allowances."""
+    return _run_singular_job(
+        budget,
+        wall_seconds,
+        build_script=lambda: _minimal_primes_script(source_ideal),
+        parse=lambda stdout: _parse_minimal_primes_output(
+            stdout, variables=source_ideal.variables, budget=budget
+        ),
+        stdout_limit=_minimal_primes_stdout_limit(source_ideal, budget),
+        result_name="minimal-prime family",
+        encoding_name="minimal-prime",
     )
 
 
 __all__ = [
-    "SingularIdealResult",
-    "SingularMinimalPrimesResult",
+    "SingularComputed",
+    "SingularFailure",
     "run_singular_ideal_operation",
     "run_singular_minimal_primes",
 ]

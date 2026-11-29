@@ -106,6 +106,7 @@ def run_bounded_singular(
     source: bytes,
     *,
     wall_seconds: float,
+    stdout_limit: int = _STDOUT_LIMIT,
 ) -> BoundedProcessResult | None:
     """Run one request-scoped Singular program, or return ``None`` if unavailable."""
 
@@ -123,7 +124,7 @@ def run_bounded_singular(
                 input_bytes=source,
                 timeout_seconds=float(wall_seconds),
                 environment=worker_environment(locale="C.UTF-8"),
-                stdout_limit=_STDOUT_LIMIT,
+                stdout_limit=stdout_limit,
                 stderr_limit=_STDERR_LIMIT,
                 resource_limits=ProcessResourceLimits(
                     cpu_seconds=max(1, math.ceil(wall_seconds)),

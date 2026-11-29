@@ -535,9 +535,16 @@ def nth_root(value: IntegerValue, degree: int) -> tuple[IntegerValue, bool]:
 def _as_rational(value: Fraction | int | IntegerValue) -> Fraction:
     """Return one admitted rational input as its exact Python fraction."""
 
-    if isinstance(value, IntegerValue):
-        return Fraction(value.value)
-    return Fraction(value)
+    if isinstance(value, Fraction):
+        return value
+    integer = value.value if isinstance(value, IntegerValue) else value
+    if not isinstance(integer, int) or isinstance(integer, bool):
+        raise OperationDomainValidationError(
+            location=("value",),
+            code="arithmetic.invalid_rational",
+            message="expected a Fraction, integer, or IntegerValue",
+        )
+    return Fraction(integer)
 
 
 def reciprocal(value: Fraction | int | IntegerValue) -> Fraction:
@@ -630,7 +637,7 @@ def verify_continued_fraction(claim: RationalContinuedFractionResult) -> bool:
     numerator = claim.value.num
     denominator = claim.value.den
     for term in claim.terms:
-        if denominator == 0:
+        if type(term) is not int or denominator == 0:
             return False
         quotient, remainder = divmod(numerator, denominator)
         if quotient != term:
@@ -646,16 +653,13 @@ def continued_fraction(
 ) -> tuple[int, ...]:
     """Return the canonical finite simple continued fraction of a rational."""
 
-    return _continued_fraction_terms(_as_rational(value), max_terms=max_terms)
-
-
-def _continued_fraction_terms(
-    rational: Fraction,
-    *,
-    max_terms: int | None = None,
-) -> tuple[int, ...]:
-    """Expand one rational, stopping before a bounded result would overflow."""
-
+    if max_terms is not None and (type(max_terms) is not int or max_terms < 0):
+        raise OperationDomainValidationError(
+            location=("max_terms",),
+            code="arithmetic.invalid_continued_fraction_limit",
+            message="max_terms must be a nonnegative integer",
+        )
+    rational = _as_rational(value)
     numerator = rational.numerator
     denominator = rational.denominator
     terms: list[int] = []

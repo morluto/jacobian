@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
+from math import factorial
 from typing import Literal
 
 from jacobian.canonical import format_canonical_integer
@@ -39,14 +40,12 @@ class KrawczykKernelData(MidpointKernelData):
 
 @dataclass(frozen=True, slots=True)
 class ComponentExclusionKernelResult:
-    status: Literal["NO_ROOT_COMPONENT"]
     component_index: int
     enclosure: FractionInterval
 
 
 @dataclass(frozen=True, slots=True)
 class SingularMidpointKernelResult:
-    status: Literal["UNKNOWN_SINGULAR_MIDPOINT"]
     data: MidpointKernelData
 
 
@@ -158,6 +157,21 @@ def _invert_matrix(matrix: FractionMatrix) -> FractionMatrix | None:
     from flint import fmpq, fmpq_mat
 
     order = len(matrix)
+    entry_digits = max(_component_digits(value) for row in matrix for value in row)
+    # Clear denominators row by row. Each determinant term then has at most
+    # order squared entry digits; multiplying a cofactor by its row denominator
+    # has the same bound. The factorial term accounts for determinant sums.
+    inverse_digits = (
+        order * (order + 1) * entry_digits
+        + len(format_canonical_integer(factorial(order)))
+        + 1
+    )
+    if inverse_digits > MAX_ROOT_BOX_RESULT_COMPONENT_DIGITS:
+        raise RootBoxKernelBudgetError(
+            "exact midpoint-Jacobian inverse exceeds the "
+            f"{MAX_ROOT_BOX_RESULT_COMPONENT_DIGITS:,}-digit result bound"
+        )
+
     backend = fmpq_mat(
         [[fmpq(value.numerator, value.denominator) for value in row] for row in matrix]
     )
@@ -243,11 +257,113 @@ def _matrix_vector_product(
     return tuple(result)
 
 
+def _sum_height_bound(count: int, term_digits: int) -> int:
+    # The extra digit also covers the checked-add guard before cancellation.
+    return max(1, count * term_digits + len(str(count)) + 1)
+
+
+def _require_stage_height(bound: int, *, label: str) -> None:
+    if bound > MAX_ROOT_BOX_INTERMEDIATE_DIGITS:
+        raise RootBoxKernelBudgetError(
+            f"source-derived {label} exceeds the "
+            f"{MAX_ROOT_BOX_INTERMEDIATE_DIGITS:,}-digit intermediate bound"
+        )
+
+
+def _require_image_envelope(
+    data: MidpointKernelData,
+    box: RationalBox,
+    preconditioner: FractionMatrix,
+) -> None:
+    """Bound the interval image using the entries of the admitted exact inverse."""
+    order = len(preconditioner)
+    inverse_digits = max(_component_digits(x) for row in preconditioner for x in row)
+    zero_value = all(value == 0 for value in data.value_at_center)
+    constant_jacobian = all(
+        enclosure == (data.jacobian_at_center[row][column],) * 2
+        for row, entries in enumerate(data.jacobian_enclosure)
+        for column, enclosure in enumerate(entries)
+    )
+    center_digits = max(_component_digits(value) for value in data.center)
+
+    if zero_value:
+        residual_digits = center_digits
+    else:
+        value_digits = max(_component_digits(value) for value in data.value_at_center)
+        correction_product_digits = inverse_digits + value_digits
+        _require_stage_height(
+            correction_product_digits,
+            label="preconditioner-value product",
+        )
+        correction_digits = _sum_height_bound(
+            order,
+            correction_product_digits,
+        )
+        _require_stage_height(
+            correction_digits,
+            label="preconditioner-value sum",
+        )
+        residual_digits = center_digits + correction_digits + 1
+        _require_stage_height(residual_digits, label="Krawczyk residual center")
+
+    if constant_jacobian:
+        image_digits = residual_digits
+    else:
+        enclosure_digits = max(
+            _component_digits(endpoint)
+            for row in data.jacobian_enclosure
+            for enclosure in row
+            for endpoint in enclosure
+        )
+        matrix_product_term_digits = inverse_digits + enclosure_digits
+        _require_stage_height(
+            matrix_product_term_digits,
+            label="preconditioner-Jacobian product",
+        )
+        matrix_product_digits = _sum_height_bound(
+            order,
+            matrix_product_term_digits,
+        )
+        _require_stage_height(
+            matrix_product_digits,
+            label="preconditioner-Jacobian sum",
+        )
+        remainder_matrix_digits = matrix_product_digits + 2
+        _require_stage_height(
+            remainder_matrix_digits,
+            label="Krawczyk remainder matrix",
+        )
+        centered_box_digits = max(
+            _component_digits(endpoint.as_fraction() - center)
+            for interval, center in zip(box.intervals, data.center, strict=True)
+            for endpoint in (interval.lower, interval.upper)
+        )
+        remainder_product_digits = remainder_matrix_digits + centered_box_digits
+        _require_stage_height(
+            remainder_product_digits,
+            label="remainder-matrix box product",
+        )
+        remainder_digits = _sum_height_bound(
+            order,
+            remainder_product_digits,
+        )
+        _require_stage_height(remainder_digits, label="Krawczyk remainder sum")
+        image_digits = residual_digits + remainder_digits + 1
+        _require_stage_height(image_digits, label="Krawczyk image")
+
+    if image_digits > MAX_ROOT_BOX_RESULT_COMPONENT_DIGITS:
+        raise RootBoxKernelBudgetError(
+            "source-derived Krawczyk image exceeds the "
+            f"{MAX_ROOT_BOX_RESULT_COMPONENT_DIGITS:,}-digit result bound"
+        )
+
+
 def _krawczyk_image(
     box: RationalBox,
     data: MidpointKernelData,
     preconditioner: FractionMatrix,
 ) -> tuple[FractionInterval, ...]:
+    _require_image_envelope(data, box, preconditioner)
     centered_box = tuple(
         (
             interval.lower.as_fraction() - center,
@@ -330,10 +446,7 @@ def certify_root_box_kernel(
 
     preconditioner = _invert_matrix(prepared.jacobian_at_center)
     if preconditioner is None:
-        return SingularMidpointKernelResult(
-            status="UNKNOWN_SINGULAR_MIDPOINT",
-            data=prepared,
-        )
+        return SingularMidpointKernelResult(data=prepared)
 
     image = _krawczyk_image(box, prepared, preconditioner)
     evidence = KrawczykKernelData(

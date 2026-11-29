@@ -11,12 +11,18 @@ import sympy
 from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
-from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
+)
 from jacobian.math._root_isolation import strict_root_count
 from jacobian.math.analysis.intervals import ClosedRationalInterval, RationalBox
 from jacobian.math.matrices.operations import determinant_result
 from jacobian.math.polynomials.maps.values import RationalPolynomialMap
-from jacobian.math.polynomials.root_boxes import certify_real_root_box
+from jacobian.math.polynomials.root_boxes import (
+    certify_real_root_box,
+    verify_real_root_box,
+)
 from jacobian.math.polynomials.root_boxes._models import (
     MAX_ROOT_BOX_COMPONENT_TERMS,
     MAX_ROOT_BOX_DIMENSION,
@@ -31,10 +37,7 @@ from jacobian.math.polynomials.root_boxes._models import (
     RootBoxSingularMidpointAttempt,
     RootBoxUnknown,
 )
-from jacobian.math.polynomials.root_boxes._tools import (
-    TOOLS,
-    compute_polynomial_system_root_box,
-)
+from jacobian.math.polynomials.root_boxes._tools import TOOLS
 from jacobian.math.polynomials.values import (
     RationalPolynomial,
     RationalPolynomialTerm,
@@ -92,15 +95,6 @@ def _map(
     )
 
 
-def _certify(
-    polynomial_map: RationalPolynomialMap,
-    box: RationalBox,
-) -> PolynomialSystemRootBoxResult:
-    return compute_polynomial_system_root_box(
-        PolynomialSystemRootBoxRequest(polynomial_map=polynomial_map, box=box)
-    )
-
-
 def _fraction(value: CanonicalRational) -> Fraction:
     return value.as_fraction()
 
@@ -128,7 +122,7 @@ def test_square_root_two_has_exact_replayable_krawczyk_certificate() -> None:
     polynomial_map = _map(("x",), ({(2,): 1, (0,): -2},))
     box = _box(("x",), ((1, 2),))
 
-    result = _certify(polynomial_map, box)
+    result = certify_real_root_box(polynomial_map, box)
 
     assert isinstance(result.conclusion, RootBoxCertifiedUniqueNonsingular)
     evidence = result.conclusion.evidence
@@ -151,15 +145,8 @@ def test_square_root_two_has_exact_replayable_krawczyk_certificate() -> None:
     assert determinant_result(evidence.jacobian_at_center).determinant == _q(3)
 
 
-def test_native_operation_matches_catalog_projection() -> None:
-    polynomial_map = _map(("x",), ({(2,): 1, (0,): -2},))
-    box = _box(("x",), ((1, 2),))
-
-    assert certify_real_root_box(polynomial_map, box) == _certify(polynomial_map, box)
-
-
 def test_component_interval_exclusion_proves_no_root_on_complete_box() -> None:
-    result = _certify(
+    result = certify_real_root_box(
         _map(("x",), ({(2,): 1, (0,): 1},)),
         _box(("x",), ((-1, 1),)),
     )
@@ -240,7 +227,7 @@ def test_component_exclusion_skips_an_unneeded_expensive_system_range() -> None:
         {(0, 0): 1},
         expensive_component,
     )
-    result = _certify(
+    result = certify_real_root_box(
         _map(("x", "y"), components),
         _box(("x", "y"), ((0, 1), (0, 1))),
     )
@@ -252,7 +239,7 @@ def test_component_exclusion_skips_an_unneeded_expensive_system_range() -> None:
 
 
 def test_disjoint_krawczyk_image_proves_no_root_when_component_range_does_not() -> None:
-    result = _certify(
+    result = certify_real_root_box(
         _map(("x",), ({(2,): 1, (1,): -3, (0,): 3},)),
         _box(("x",), ((2, 3),)),
     )
@@ -267,7 +254,7 @@ def test_disjoint_krawczyk_image_proves_no_root_when_component_range_does_not() 
 
 
 def test_singular_midpoint_is_an_explicit_non_conclusion() -> None:
-    result = _certify(
+    result = certify_real_root_box(
         _map(("x",), ({(2,): 1},)),
         _box(("x",), ((-1, 1),)),
     )
@@ -282,7 +269,7 @@ def test_singular_midpoint_is_an_explicit_non_conclusion() -> None:
 
 def test_tiny_residual_on_positive_dimensional_locus_is_not_a_root_claim() -> None:
     epsilon = Fraction(1, 10**20)
-    result = _certify(
+    result = certify_real_root_box(
         _map(
             ("x", "y"),
             (
@@ -305,7 +292,7 @@ def test_tiny_residual_on_positive_dimensional_locus_is_not_a_root_claim() -> No
 def test_boundary_and_point_roots_remain_unknown(
     endpoints: tuple[tuple[int, int], ...],
 ) -> None:
-    result = _certify(
+    result = certify_real_root_box(
         _map(("x",), ({(1,): 1},)),
         _box(("x",), endpoints),
     )
@@ -333,7 +320,7 @@ def test_five_variable_tiny_box_regression_certifies_a_coupled_system() -> None:
         components.append(terms)
     radius = Fraction(1, 10**55)
 
-    result = _certify(
+    result = certify_real_root_box(
         _map(variables, tuple(components)),
         _box(variables, tuple((-radius, radius) for _ in variables)),
     )
@@ -366,7 +353,7 @@ def test_five_variable_shifted_tiny_boxes_retain_shared_denominators() -> None:
         for output, root in enumerate(roots)
     )
 
-    result = _certify(
+    result = certify_real_root_box(
         _map(variables, components),
         _box(
             variables,
@@ -384,7 +371,7 @@ def test_five_variable_shifted_tiny_boxes_retain_shared_denominators() -> None:
 
 
 def test_permuting_the_complete_axis_preserves_the_geometric_root() -> None:
-    source = _certify(
+    source = certify_real_root_box(
         _map(
             ("x", "y"),
             (
@@ -397,7 +384,7 @@ def test_permuting_the_complete_axis_preserves_the_geometric_root() -> None:
             ((Fraction(3, 2), Fraction(5, 2)), (Fraction(1, 2), Fraction(3, 2))),
         ),
     )
-    transported = _certify(
+    transported = certify_real_root_box(
         _map(
             ("y", "x"),
             (
@@ -413,14 +400,14 @@ def test_permuting_the_complete_axis_preserves_the_geometric_root() -> None:
 
     assert isinstance(source.conclusion, RootBoxCertifiedUniqueNonsingular)
     assert isinstance(transported.conclusion, RootBoxCertifiedUniqueNonsingular)
-    assert tuple(
-        interval.lower.as_fraction()
-        for interval in source.conclusion.evidence.krawczyk_image.intervals
-    ) == (Fraction(2), Fraction(1))
-    assert tuple(
-        interval.lower.as_fraction()
-        for interval in transported.conclusion.evidence.krawczyk_image.intervals
-    ) == (Fraction(1), Fraction(2))
+    assert source.conclusion.evidence.krawczyk_image.intervals == (
+        _interval(2, 2),
+        _interval(1, 1),
+    )
+    assert transported.conclusion.evidence.krawczyk_image.intervals == (
+        _interval(1, 1),
+        _interval(2, 2),
+    )
 
 
 def test_non_square_system_and_mismatched_axis_are_domain_rejections() -> None:
@@ -434,6 +421,23 @@ def test_non_square_system_and_mismatched_axis_are_domain_rejections() -> None:
     square = RationalPolynomialMap(input_variables=("x",), output_polynomials=(x,))
     with pytest.raises(OperationDomainValidationError, match="complete ordered axis"):
         certify_real_root_box(square, _box(("y",), ((-1, 1),)))
+
+
+@pytest.mark.parametrize("foreign_index", (0, 1))
+def test_component_exclusion_requires_a_common_ring_for_every_equation(
+    foreign_index: int,
+) -> None:
+    system = _map(("x", "y"), ({(0, 0): 1}, {(0, 0): 1}))
+    components = list(system.output_polynomials)
+    components[foreign_index] = _polynomial(("foreign",), {(1,): 1})
+    malformed = system.model_copy(update={"output_polynomials": tuple(components)})
+    box = _box(("x", "y"), ((-1, 1), (-1, 1)))
+    with pytest.raises(OperationDomainValidationError, match="all system components"):
+        certify_real_root_box(malformed, box)
+    supplied = certify_real_root_box(system, box).model_copy(
+        update={"polynomial_map": malformed}
+    )
+    assert not verify_real_root_box(supplied)
 
 
 def test_dimension_and_component_term_boundaries_are_rejected() -> None:
@@ -462,19 +466,19 @@ def test_dimension_and_component_term_boundaries_are_rejected() -> None:
 
 def test_endpoint_digit_budget_is_owned_by_operation_admission() -> None:
     endpoint = Fraction(10**MAX_ROOT_BOX_ENDPOINT_DIGITS, 1)
-    with pytest.raises(
-        OperationDomainValidationError,
-    ) as exc_info:
-        certify_real_root_box(
-            _map(("x",), ({(1,): 1},)),
-            _box(("x",), ((endpoint, endpoint + 1),)),
-        )
+    system = _map(("x",), ({(1,): 1},))
+    outside = _box(("x",), ((endpoint, endpoint + 1),))
+    with pytest.raises(OperationResourceAdmissionError) as exc_info:
+        certify_real_root_box(system, outside)
+    claim = certify_real_root_box(system, _box(("x",), ((-1, 1),)))
+    with pytest.raises(OperationResourceAdmissionError):
+        verify_real_root_box(claim.model_copy(update={"box": outside}))
 
     assert exc_info.value.errors()[0]["type"] == "polynomial.root_box_admission"
 
 
 def test_produced_result_round_trips_and_schema_discriminates_every_branch() -> None:
-    result = _certify(
+    result = certify_real_root_box(
         _map(("x",), ({(2,): 1, (0,): -2},)),
         _box(("x",), ((1, 2),)),
     )
@@ -493,7 +497,7 @@ def test_produced_result_round_trips_and_schema_discriminates_every_branch() -> 
 
 
 def test_conclusion_union_rejects_cross_branch_field_combinations() -> None:
-    certified = _certify(
+    certified = certify_real_root_box(
         _map(("x",), ({(2,): 1, (0,): -2},)),
         _box(("x",), ((1, 2),)),
     ).model_dump(mode="json")
@@ -501,7 +505,7 @@ def test_conclusion_union_rejects_cross_branch_field_combinations() -> None:
     with pytest.raises(ValidationError):
         PolynomialSystemRootBoxResult.model_validate_json(json.dumps(certified))
 
-    unknown = _certify(
+    unknown = certify_real_root_box(
         _map(("x",), ({(2,): 1},)),
         _box(("x",), ((-1, 1),)),
     ).model_dump(mode="json")
@@ -519,32 +523,7 @@ def test_public_example_certifies_a_square_system() -> None:
     request = tool.request_type.model_validate_json(json.dumps(tool.examples[0].input))
     result = tool.run(request)
     assert isinstance(result.conclusion, RootBoxCertifiedUniqueNonsingular)
-
-
-def test_linear_system_krawczyk_image_is_the_exact_known_root() -> None:
-    polynomial_map = _map(
-        ("x", "y"),
-        (
-            {(1, 0): 1, (0, 1): 1, (0, 0): -3},
-            {(1, 0): 1, (0, 1): -1, (0, 0): -1},
-        ),
-    )
-    box = _box(
-        ("x", "y"),
-        (
-            (Fraction(3, 2), Fraction(5, 2)),
-            (Fraction(1, 2), Fraction(3, 2)),
-        ),
-    )
-    result = _certify(polynomial_map, box)
-
-    assert isinstance(result.conclusion, RootBoxCertifiedUniqueNonsingular)
-    image = result.conclusion.evidence.krawczyk_image
-    assert image.intervals == (_interval(2, 2), _interval(1, 1))
-    assert tuple(interval.lower.as_fraction() for interval in image.intervals) == (
-        Fraction(2),
-        Fraction(1),
-    )
+    assert result == certify_real_root_box(request.polynomial_map, request.box)
 
 
 def _sympy_univariate(coefficients: tuple[int, ...]) -> sympy.Poly:
@@ -557,8 +536,8 @@ def test_opposite_sign_sibling_boxes_each_isolate_exactly_one_root() -> None:
     positive_box = _box(("x",), ((1, 2),))
     negative_box = _box(("x",), ((-2, -1),))
 
-    positive = _certify(polynomial_map, positive_box)
-    negative = _certify(polynomial_map, negative_box)
+    positive = certify_real_root_box(polynomial_map, positive_box)
+    negative = certify_real_root_box(polynomial_map, negative_box)
 
     assert isinstance(positive.conclusion, RootBoxCertifiedUniqueNonsingular)
     assert isinstance(negative.conclusion, RootBoxCertifiedUniqueNonsingular)
@@ -572,7 +551,7 @@ def test_opposite_sign_sibling_boxes_each_isolate_exactly_one_root() -> None:
 
 
 def test_repeated_root_box_stays_unknown_despite_a_strict_unit_count() -> None:
-    result = _certify(
+    result = certify_real_root_box(
         _map(("x",), ({(2,): 1},)),
         _box(("x",), ((-1, 1),)),
     )
@@ -587,7 +566,7 @@ def test_repeated_root_box_stays_unknown_despite_a_strict_unit_count() -> None:
 
 
 def test_forged_certified_conclusion_with_a_foreign_axis_is_rejected() -> None:
-    result = _certify(
+    result = certify_real_root_box(
         _map(("x",), ({(2,): 1, (0,): -2},)),
         _box(("x",), ((1, 2),)),
     )
@@ -597,3 +576,43 @@ def test_forged_certified_conclusion_with_a_foreign_axis_is_rejected() -> None:
     forged["conclusion"]["evidence"]["krawczyk_image"]["variables"] = ["y"]
     with pytest.raises(ValidationError):
         PolynomialSystemRootBoxResult.model_validate_json(json.dumps(forged))
+
+
+@pytest.mark.parametrize("order", (1, 3, MAX_ROOT_BOX_DIMENSION))
+@pytest.mark.parametrize("slope", (-(10**127), 3, 10**127))
+def test_separable_quadratics_bind_exact_root_box_evidence(
+    order: int, slope: int
+) -> None:
+    # F_i=x_i(x_i+s) has exactly the simple zero 0 in [-1,1]^n.
+    # The midpoint inverse is I/s, so its Krawczyk image has radius 2/|s|.
+    variables = tuple(f"x{i}" for i in range(order))
+    system = _map(
+        variables,
+        tuple(
+            {
+                tuple(degree * int(i == j) for j in range(order)): coefficient
+                for degree, coefficient in ((2, 1), (1, slope))
+            }
+            for i in range(order)
+        ),
+    )
+    box = _box(variables, ((-1, 1),) * order)
+    result = certify_real_root_box(system, box)
+    assert isinstance(result.conclusion, RootBoxCertifiedUniqueNonsingular)
+    radius = Fraction(2, abs(slope))
+    assert (
+        result.conclusion.evidence.krawczyk_image.intervals
+        == (_interval(-radius, radius),) * order
+    )
+    wire = json.loads(result.model_dump_json())
+    assert verify_real_root_box(
+        PolynomialSystemRootBoxResult.model_validate_json(json.dumps(wire), strict=True)
+    )
+    wire["conclusion"]["evidence"]["preconditioner"]["entries"][0][0] = {
+        "num": "0",
+        "den": "1",
+    }
+    forged = PolynomialSystemRootBoxResult.model_validate_json(
+        json.dumps(wire), strict=True
+    )
+    assert not verify_real_root_box(forged)

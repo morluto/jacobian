@@ -1490,83 +1490,45 @@ class TestNativeAdmission:
         with pytest.raises(ValueError, match="conservative"):
             operations.orthogonal_polynomials(prefix, max_degree=1)
 
-    def test_native_recurrence_rejects_zero_norm_family(self) -> None:
-        """The reviewer's counterexample: the canonical non-quasi-definite
-        family p_0=1,h_0=0; p_1=x,h_1=0 is authorable as a value, and the
-        native recurrence wrapper must reject it with the shared admission
-        error instead of leaking ZeroDivisionError from the norm division."""
+    def test_recurrence_on_shifted_legendre_families_with_one_zero_norm(self) -> None:
         from jacobian.math.analysis.orthogonal_polynomials import operations
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-            OrthogonalPolynomialTerm,
-        )
 
-        def term(deg: int, coeffs: tuple[int, ...], h: int) -> OrthogonalPolynomialTerm:
-            return OrthogonalPolynomialTerm(
-                degree=deg,
-                coefficients=tuple(
-                    CanonicalRational.from_fraction(Fraction(c)) for c in coeffs
-                ),
-                squared_norm=CanonicalRational.from_fraction(Fraction(h)),
+        for degree in range(7):
+            family = operations.orthogonal_polynomials(
+                _prefix(_moments_unit_interval(2 * degree + 1)), degree
             )
+            for zero_at in (*range(degree + 1), None):
+                candidate = family
+                if zero_at is not None:
+                    terms = list(family.polynomials)
+                    terms[zero_at] = terms[zero_at].model_copy(
+                        update={"squared_norm": CanonicalRational(num=0, den=1)}
+                    )
+                    candidate = OrthogonalPolynomialFamily(
+                        variable=family.variable,
+                        polynomials=tuple(terms),
+                        is_quasi_definite=False,
+                        is_positive_definite=False,
+                    )
+                request = RecurrenceRequest(family=candidate)
+                if zero_at is not None and zero_at < degree:
+                    with pytest.raises(ValueError, match="non-terminal"):
+                        operations.recurrence_coefficients(candidate)
+                    with pytest.raises(ValueError, match="non-terminal"):
+                        compute_recurrence(request)
+                    continue
 
-        family = OrthogonalPolynomialFamily(
-            polynomials=(term(0, (1,), 0), term(1, (0, 1), 0)),
-            variable="x",
-            is_quasi_definite=False,
-            is_positive_definite=False,
-        )
-        with pytest.raises(ValueError, match="non-terminal"):
-            operations.recurrence_coefficients(family)
-
-    def test_native_recurrence_admits_terminal_zero_norm(self) -> None:
-        """The reviewer's follow-up: with h_0 = 2, h_1 = 0 the recurrence
-        stays exactly defined (alpha_0 from p_0,p_1; beta_1 = h_1/h_0 = 0;
-        nothing divides by the terminal norm), so the native surface must
-        return the typed value instead of rejecting a valid computation."""
-        from jacobian.math.analysis.orthogonal_polynomials import operations
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-            OrthogonalPolynomialTerm,
-        )
-
-        family = OrthogonalPolynomialFamily(
-            polynomials=(
-                OrthogonalPolynomialTerm(
-                    degree=0,
-                    coefficients=(CanonicalRational(num=1, den=1),),
-                    squared_norm=CanonicalRational(num=2, den=1),
-                ),
-                OrthogonalPolynomialTerm(
-                    degree=1,
-                    coefficients=(
-                        CanonicalRational(num=0, den=1),
-                        CanonicalRational(num=1, den=1),
-                    ),
-                    squared_norm=CanonicalRational(num=0, den=1),
-                ),
-            ),
-            variable="x",
-            is_quasi_definite=False,
-            is_positive_definite=False,
-        )
-        result = operations.recurrence_coefficients(family)
-        assert [a.as_fraction() for a in result.alpha] == [Fraction(0)]
-        assert [b.as_fraction() for b in result.beta] == [Fraction(0), Fraction(0)]
-        wire = compute_recurrence(RecurrenceRequest(family=family))
-        assert wire == result
-
-    def test_native_recurrence_matches_wire_result(self) -> None:
-        """For an admitted quasi-definite family the direct native call and
-        the wire request produce identical typed recurrence values."""
-        from jacobian.math.analysis.orthogonal_polynomials import operations
-
-        family = operations.orthogonal_polynomials(_prefix(_moments_uniform(7)), 3)
-        rec_native = operations.recurrence_coefficients(family)
-        rec_wire = compute_recurrence(RecurrenceRequest(family=family))
-        assert rec_native == rec_wire
-        assert int(rec_wire.beta[1].num) == 1
-        assert int(rec_wire.beta[1].den) == 3
+                native = operations.recurrence_coefficients(candidate)
+                assert compute_recurrence(request) == native
+                assert [a.as_fraction() for a in native.alpha] == [
+                    Fraction(1, 2)
+                ] * degree
+                expected = [Fraction(0)] + [
+                    Fraction(k * k, 4 * (4 * k * k - 1)) for k in range(1, degree + 1)
+                ]
+                if zero_at == degree:
+                    expected[-1] = Fraction(0)
+                assert [b.as_fraction() for b in native.beta] == expected
 
 
 @pytest.mark.parametrize(

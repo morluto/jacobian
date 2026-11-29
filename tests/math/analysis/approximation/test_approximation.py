@@ -312,11 +312,14 @@ class TestLagrangeBasisSourceBinding:
     def _nodes(self, *values: str) -> RationalNodeSet:
         return _node_set(*(_node(value) for value in values))
 
-    def test_genuine_result_round_trips(self) -> None:
-        request = LagrangeBasisRequest(nodes=self._nodes("0", "1", "2"))
-        result = compute_lagrange_basis(request)
-        assert result.nodes.nodes == request.nodes.nodes
-        LagrangeBasisResult.model_validate_json(result.model_dump_json())
+    @pytest.mark.parametrize("count", [1, 2, 3, 5])
+    def test_genuine_result_round_trips(self, count: int) -> None:
+        nodes = self._nodes(*(str(i) for i in range(count)))
+        result = compute_lagrange_basis(LagrangeBasisRequest(nodes=nodes))
+        assert result.nodes.nodes == nodes.nodes and result.node_count == count
+        encoded = result.model_dump_json()
+        assert json.loads(encoded)["node_count"] == str(count)
+        assert LagrangeBasisResult.model_validate_json(encoded) == result
 
     def test_duplicate_index_rejected(self) -> None:
         request = LagrangeBasisRequest(nodes=self._nodes("0", "1"))

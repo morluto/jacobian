@@ -31,14 +31,22 @@ def _group_error(code: str) -> Iterator[None]:
 class TestSubgroupLattice:
     """Test for ``group.subgroup_lattice.compute``."""
 
-    def test_c4_subgroups(self) -> None:
-        """C4 has 3 subgroups: trivial, C2, C4."""
-        req = GroupSubgroupLatticeRequest(
-            degree=4,
-            generators=((1, 2, 3, 0),),
+    @pytest.mark.parametrize("degree", range(1, 7))
+    def test_cyclic_subgroup_counts_and_orders_have_exact_wire_values(
+        self, degree: int
+    ) -> None:
+        generator = tuple((i + 1) % degree for i in range(degree))
+        result = compute_subgroup_lattice(
+            GroupSubgroupLatticeRequest(degree=degree, generators=(generator,))
         )
-        result = compute_subgroup_lattice(req)
-        assert result.subgroup_count == 3
+        divisors = [k for k in range(1, degree + 1) if degree % k == 0]
+        assert result.subgroup_count == len(divisors)
+        assert sorted(entry.order for entry in result.subgroups) == divisors
+        payload = json.loads(result.model_dump_json())
+        assert payload["subgroup_count"] == str(len(divisors))
+        assert sorted(entry["order"] for entry in payload["subgroups"]) == sorted(
+            map(str, divisors)
+        )
 
     def test_s3_subgroups(self) -> None:
         """S3 has 6 subgroups."""
@@ -48,26 +56,6 @@ class TestSubgroupLattice:
         )
         result = compute_subgroup_lattice(req)
         assert result.subgroup_count == 6
-
-    def test_trivial_group_subgroups(self) -> None:
-        """The trivial group has 1 subgroup (itself)."""
-        req = GroupSubgroupLatticeRequest(
-            degree=1,
-            generators=((0,),),
-        )
-        result = compute_subgroup_lattice(req)
-        assert result.subgroup_count == 1
-
-    def test_subgroup_orders(self) -> None:
-        """Subgroup orders should include 1 and the group order."""
-        req = GroupSubgroupLatticeRequest(
-            degree=4,
-            generators=((1, 2, 3, 0),),
-        )
-        result = compute_subgroup_lattice(req)
-        assert result.subgroups is not None
-        orders = sorted(sg.order for sg in result.subgroups)
-        assert orders == [1, 2, 4]
 
 
 class TestNativeSubgroupLattice:

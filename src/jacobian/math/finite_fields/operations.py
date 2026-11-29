@@ -8,6 +8,8 @@ from collections.abc import Callable
 from itertools import combinations
 from typing import Any, Literal
 
+from pydantic import ValidationError
+
 from jacobian._execution import (
     OperationExecutionTimeoutError,
     bind_request_deadline,
@@ -1023,6 +1025,17 @@ def _admit_polynomial_point_evaluation(
 def _admit_map_evaluation(
     polynomial_map: FinitePolynomialMap, *, location: tuple[str, ...]
 ) -> None:
+    try:
+        FiniteFieldPresentation.model_validate(polynomial_map.domain)
+        FinitePolynomialMap.model_validate(polynomial_map)
+        FinitePolynomial.model_validate(polynomial_map.polynomial)
+        for coefficient in polynomial_map.polynomial.coefficients:
+            FiniteFieldElement.model_validate(coefficient)
+    except ValidationError as exc:
+        detail = exc.errors(include_input=False, include_url=False)[0]
+        raise OperationDomainValidationError(
+            location=location, code=detail["type"], message=detail["msg"]
+        ) from exc
     work = (
         polynomial_map.domain.order
         * len(polynomial_map.polynomial.coefficients)
@@ -1075,6 +1088,13 @@ def _authenticate_map_table(table: FiniteMapTable) -> None:
     construction and deserialization never invoke this recognition step.
     """
     _admit_map_evaluation(table.map, location=("table", "map"))
+    try:
+        FiniteMapTable.model_validate(table)
+    except ValidationError as exc:
+        detail = exc.errors(include_input=False, include_url=False)[0]
+        raise OperationDomainValidationError(
+            location=("table", "entries"), code=detail["type"], message=detail["msg"]
+        ) from exc
     from jacobian.math.finite_fields import _flint
 
     expected = _flint.evaluate_polynomial_values(

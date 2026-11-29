@@ -1320,14 +1320,16 @@ class FiniteMapTable(StrictModel):
                 "finite_field.finite_map_table_inputs_domain",
                 "finite map table inputs must use the exact domain",
             )
-        if len({value.digest for value in inputs}) != len(inputs):
+        for source, target in self.entries:
+            FiniteFieldElement.model_validate(source)
+            FiniteFieldElement.model_validate(target)
+        encoded_inputs = tuple(map(_encoded_coordinates, inputs))
+        if len(set(encoded_inputs)) != len(inputs):
             raise _validation_error(
                 "finite_field.finite_map_table_repeat_domain_element",
                 "finite map table cannot repeat a domain element",
             )
-        if tuple(map(_encoded_coordinates, inputs)) != tuple(
-            range(self.map.domain.order)
-        ):
+        if encoded_inputs != tuple(range(self.map.domain.order)):
             raise _validation_error(
                 "finite_field.finite_map_table_inputs_canonical_domain_order",
                 "finite map table inputs must use canonical domain order",

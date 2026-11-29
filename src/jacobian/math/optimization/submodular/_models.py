@@ -37,6 +37,10 @@ def _require_source_subset(
 ) -> None:
     """Require a canonical subset of a retained finite ground set."""
 
+    if any(type(element) is not int for element in subset):
+        raise _validation_error(
+            f"{field}_element_type", f"{field} elements must be integers"
+        )
     if len(subset) != len(set(subset)):
         raise _validation_error(
             f"{field}_elements_not_unique", f"{field} elements must be unique"
@@ -46,6 +50,10 @@ def _require_source_subset(
             f"{field}_element_out_of_range",
             f"{field} elements must be in 0..ground_set_size-1",
         )
+
+
+def _subset_mask(subset: tuple[int, ...]) -> int:
+    return sum(1 << element for element in subset)
 
 
 class SetFunctionEntry(StrictModel):
@@ -106,9 +114,17 @@ class SetFunction(StrictModel):
             ) from error
         return self
 
-    def _require_complete_entries(self) -> None:
+    def _require_complete_entries(self) -> dict[int, int]:
         entries = self.entries
         ground_set_size = self.ground_set_size
+        if (
+            type(ground_set_size) is not int
+            or not 0 <= ground_set_size <= MAX_GROUND_SET
+        ):
+            raise _validation_error(
+                "ground_set_size_out_of_range",
+                "ground set size must be within the admitted range",
+            )
         expected = 1 << ground_set_size
         if len(entries) != expected:
             raise _validation_error(
@@ -119,6 +135,15 @@ class SetFunction(StrictModel):
         seen: dict[int, int] = {}
         duplicate: tuple[int, int] | None = None
         for index, entry in enumerate(entries):
+            if not isinstance(entry, SetFunctionEntry):
+                raise _validation_error(
+                    "table_entry_type", f"entries[{index}] must be a set-function entry"
+                )
+            if any(type(element) is not int for element in entry.subset):
+                raise _validation_error(
+                    "subset_element_type",
+                    f"entries[{index}].subset elements must be integers",
+                )
             if len(entry.subset) != len(set(entry.subset)):
                 raise _validation_error(
                     "subset_elements_not_unique",
@@ -129,7 +154,7 @@ class SetFunction(StrictModel):
                     "subset_element_out_of_range",
                     f"entries[{index}].subset elements must be in 0..ground_set_size-1",
                 )
-            mask = sum(1 << elem for elem in entry.subset)
+            mask = _subset_mask(entry.subset)
             if mask in seen:
                 if duplicate is None:
                     duplicate = (seen[mask], index)
@@ -150,6 +175,38 @@ class SetFunction(StrictModel):
                 "Every subset must appear exactly once",
             )
 
+        return seen
+
+    def _validated_entry_value(self, index: int) -> CanonicalRational:
+        value = self.entries[index].value
+        try:
+            if (
+                not isinstance(value, CanonicalRational)
+                or type(value.num) is not int
+                or type(value.den) is not int
+            ):
+                raise ValueError("expected a canonical rational")
+            return CanonicalRational.model_validate(value)
+        except ValueError as error:
+            raise _validation_error(
+                "table_entry_value",
+                f"entries[{index}].value must be a canonical rational",
+            ) from error
+
+    def _values_at_masks(self, masks: tuple[int, ...]) -> tuple[CanonicalRational, ...]:
+        missing = set(masks)
+        values: dict[int, CanonicalRational] = {}
+        for index, entry in enumerate(self.entries):
+            mask = _subset_mask(entry.subset)
+            if mask in missing:
+                values[mask] = self._validated_entry_value(index)
+                missing.remove(mask)
+                if not missing:
+                    return tuple(values[mask] for mask in masks)
+        raise _validation_error(
+            "table_subset_missing", "source table is missing a queried subset"
+        )
+
 
 class SetFunctionEvalRequest(StrictModel):
     """Evaluate a set function at a given subset."""
@@ -159,16 +216,7 @@ class SetFunctionEvalRequest(StrictModel):
 
     @model_validator(mode="after")
     def require_valid_subset(self) -> Self:
-        if len(self.subset) != len(set(self.subset)):
-            raise _validation_error(
-                "subset_elements_not_unique", "subset elements must be unique"
-            )
-        for elem in self.subset:
-            if not (0 <= elem < self.function.ground_set_size):
-                raise _validation_error(
-                    "subset_element_out_of_range",
-                    "subset elements must be in 0..ground_set_size-1",
-                )
+        _require_source_subset(self.subset, self.function.ground_set_size)
         return self
 
 
@@ -182,6 +230,11 @@ class SetFunctionEvalResult(StrictModel):
     @model_validator(mode="after")
     def bind_subset_to_source(self) -> Self:
         _require_source_subset(self.subset, self.function.ground_set_size)
+        (expected,) = self.function._values_at_masks((_subset_mask(self.subset),))
+        if self.value != expected:
+            raise _validation_error(
+                "lookup_value_mismatch", "result must equal the source table value"
+            )
         return self
 
 
@@ -219,16 +272,31 @@ class MonotonicityCheckResult(StrictModel):
 
     @model_validator(mode="after")
     def bind_violation_to_source(self) -> Self:
-        if self.violation is not None:
-            _require_source_subset(self.violation.subset, self.function.ground_set_size)
-            if (
-                self.violation.added_element >= self.function.ground_set_size
-                or self.violation.added_element in self.violation.subset
-            ):
-                raise _validation_error(
-                    "monotonicity_witness_out_of_range",
-                    "the added element must be a new element of the source ground set",
-                )
+        witness = self.violation
+        if self.is_monotone != (witness is None):
+            raise _validation_error(
+                "monotonicity_decision_mismatch",
+                "a monotonicity violation is required exactly when the decision is false",
+            )
+        if witness is None:
+            return self
+        _require_source_subset(witness.subset, self.function.ground_set_size)
+        added = witness.added_element
+        if not 0 <= added < self.function.ground_set_size or added in witness.subset:
+            raise _validation_error(
+                "monotonicity_witness_out_of_range",
+                "the added element must be a new element of the source ground set",
+            )
+        mask = _subset_mask(witness.subset)
+        lower, upper = self.function._values_at_masks((mask, mask | (1 << added)))
+        if (lower, upper) != (
+            witness.lower_value,
+            witness.upper_value,
+        ) or lower.as_fraction() <= upper.as_fraction():
+            raise _validation_error(
+                "monotonicity_witness_value_mismatch",
+                "monotonicity witness must be a strict decrease in the source table",
+            )
         return self
 
 
@@ -247,21 +315,44 @@ class SubmodularityCheckResult(StrictModel):
 
     @model_validator(mode="after")
     def bind_violation_to_source(self) -> Self:
-        if self.violation is not None:
-            _require_source_subset(self.violation.subset, self.function.ground_set_size)
-            first = self.violation.first_element
-            second = self.violation.second_element
-            if (
-                first >= self.function.ground_set_size
-                or second >= self.function.ground_set_size
-                or first == second
-                or first in self.violation.subset
-                or second in self.violation.subset
-            ):
-                raise _validation_error(
-                    "submodularity_witness_out_of_range",
-                    "witness elements must be distinct new elements of the source ground set",
-                )
+        witness = self.violation
+        if self.is_submodular != (witness is None):
+            raise _validation_error(
+                "submodularity_decision_mismatch",
+                "a submodularity violation is required exactly when the decision is false",
+            )
+        if witness is None:
+            return self
+        _require_source_subset(witness.subset, self.function.ground_set_size)
+        first, second = witness.first_element, witness.second_element
+        size = self.function.ground_set_size
+        if (
+            not 0 <= first < size
+            or not 0 <= second < size
+            or first == second
+            or first in witness.subset
+            or second in witness.subset
+        ):
+            raise _validation_error(
+                "submodularity_witness_out_of_range",
+                "witness elements must be distinct new elements of the source ground set",
+            )
+        mask = _subset_mask(witness.subset)
+        first_bit, second_bit = 1 << first, 1 << second
+        base, left, right, union = self.function._values_at_masks(
+            (mask, mask | first_bit, mask | second_bit, mask | first_bit | second_bit)
+        )
+        left_sum = left.as_fraction() + right.as_fraction()
+        right_sum = base.as_fraction() + union.as_fraction()
+        if (
+            left_sum >= right_sum
+            or left_sum != witness.left_sum.as_fraction()
+            or right_sum != witness.right_sum.as_fraction()
+        ):
+            raise _validation_error(
+                "submodularity_witness_value_mismatch",
+                "submodularity witness must be a strict violation in the source table",
+            )
         return self
 
 

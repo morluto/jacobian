@@ -6,6 +6,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from jacobian._exact import CanonicalRational
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.optimization.submodular._models import (
     MonotonicityCheckRequest,
     MonotonicityCheckResult,
@@ -15,6 +16,11 @@ from jacobian.math.optimization.submodular._models import (
     SetFunctionEvalResult,
     SubmodularityCheckRequest,
     SubmodularityCheckResult,
+)
+from jacobian.math.optimization.submodular.operations import (
+    check_monotonicity,
+    check_submodularity,
+    evaluate_set_function,
 )
 
 
@@ -101,3 +107,25 @@ def test_nested_native_source_rechecks_complete_table(
     error = raised.value.errors()[0]
     assert error["loc"] == ("function", "entries")
     assert error["type"] == "submodular_opt.table_subsets_not_unique"
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        {"num": 1, "den": 1},
+        CanonicalRational(num=1, den=1).model_copy(update={"den": 0}),
+    ),
+)
+def test_copied_native_entries_cannot_supply_noncanonical_values(value: object) -> None:
+    entry = _entry(()).model_copy(update={"value": value})
+    function = SetFunction(ground_set_size=0, entries=(entry,))
+    for compute in (
+        lambda: evaluate_set_function(function, ()),
+        lambda: check_monotonicity(function),
+        lambda: check_submodularity(function),
+    ):
+        with pytest.raises(OperationDomainValidationError) as raised:
+            compute()
+        assert raised.value.errors()[0]["type"] == "submodular_opt.table_entry_value"
+    with pytest.raises(ValidationError, match="table_entry_value"):
+        SetFunctionEvalResult(function=function, subset=(), value=_entry(()).value)

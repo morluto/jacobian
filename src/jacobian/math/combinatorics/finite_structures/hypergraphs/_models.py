@@ -25,6 +25,10 @@ from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_che
     _is_independent,
     _ThresholdEvidence,
 )
+from jacobian.math.combinatorics.finite_structures.hypergraphs._packing_weights import (
+    _PackingWeightGrowthError,
+    _selected_weight_sum,
+)
 from jacobian.math.graphs.values import (
     MAX_ENCODED_SIMPLE_GRAPH_EDGES,
     MAX_GRAPH_LABEL_BYTES,
@@ -1261,8 +1265,7 @@ class MinimumTransversalResult(StrictModel):
     transversal: tuple[str, ...] = Field(max_length=MAX_TRANSVERSAL_RESULT_VERTICES)
     cardinality: StrictInt = Field(ge=0, le=MAX_TRANSVERSAL_RESULT_VERTICES)
 
-    @model_validator(mode="after")
-    def bind_transversal(self) -> Self:
+    def _require_feasible_witness(self) -> None:
         vertex_set = set(self.hypergraph.vertices)
         witness_set = set(self.transversal)
         if len(witness_set) != len(self.transversal):
@@ -1280,6 +1283,15 @@ class MinimumTransversalResult(StrictModel):
             )
         if self.cardinality != len(self.transversal):
             raise _validation_error("cardinality must equal the transversal size")
+        if any(
+            not any(vertex in witness_set for vertex in members)
+            for _, members in self.hypergraph.edges
+        ):
+            raise _validation_error("transversal must intersect every hyperedge")
+
+    @model_validator(mode="after")
+    def bind_transversal(self) -> Self:
+        self._require_feasible_witness()
         return self
 
 
@@ -1328,6 +1340,18 @@ class MaximumEdgeMatchingRequest(StrictModel):
     )
 
 
+def _selected_edges_are_disjoint(
+    hypergraph: FiniteHypergraph, selection: set[str]
+) -> bool:
+    occupied: set[str] = set()
+    for edge_id, members in hypergraph.edges:
+        if edge_id in selection:
+            if not occupied.isdisjoint(members):
+                return False
+            occupied.update(members)
+    return True
+
+
 class MaximumEdgeMatchingResult(StrictModel):
     """An exact maximum-cardinality edge matching of a finite hypergraph.
 
@@ -1340,8 +1364,7 @@ class MaximumEdgeMatchingResult(StrictModel):
     matching: tuple[str, ...] = Field(max_length=MAX_EDGES)
     count: StrictInt = Field(ge=0, le=MAX_EDGES)
 
-    @model_validator(mode="after")
-    def bind_matching(self) -> Self:
+    def _require_feasible_witness(self) -> None:
         edge_ids = tuple(edge_id for edge_id, _ in self.hypergraph.edges)
         edge_id_set = set(edge_ids)
         witness_set = set(self.matching)
@@ -1360,6 +1383,12 @@ class MaximumEdgeMatchingResult(StrictModel):
             )
         if self.count != len(self.matching):
             raise _validation_error("count must equal the matching size")
+        if not _selected_edges_are_disjoint(self.hypergraph, witness_set):
+            raise _validation_error("matching edges must be pairwise disjoint")
+
+    @model_validator(mode="after")
+    def bind_matching(self) -> Self:
+        self._require_feasible_witness()
         return self
 
 
@@ -1442,8 +1471,7 @@ class WeightedPackingResult(StrictModel):
     packing: tuple[str, ...] = Field(max_length=MAX_EDGES)
     total_weight: CanonicalRational
 
-    @model_validator(mode="after")
-    def bind_packing(self) -> Self:
+    def _require_feasible_witness(self) -> None:
         edge_ids = tuple(edge_id for edge_id, _ in self.hypergraph.edges)
         edge_id_set = set(edge_ids)
         witness_set = set(self.packing)
@@ -1463,6 +1491,24 @@ class WeightedPackingResult(StrictModel):
             raise _validation_error(
                 "packing weights must cover exactly the source hyperedge IDs"
             )
+        if not _selected_edges_are_disjoint(self.hypergraph, witness_set):
+            raise _validation_error("packing edges must be pairwise disjoint")
+        exact = _selected_weight_sum(
+            tuple(
+                entry.weight for entry in self.weights if entry.edge_id in witness_set
+            )
+        )
+        if self.total_weight.as_fraction() != exact:
+            raise _validation_error(
+                "packing total weight must equal the selected weights"
+            )
+
+    @model_validator(mode="after")
+    def bind_packing(self) -> Self:
+        try:
+            self._require_feasible_witness()
+        except _PackingWeightGrowthError as error:
+            raise _validation_error(str(error)) from error
         return self
 
     @classmethod

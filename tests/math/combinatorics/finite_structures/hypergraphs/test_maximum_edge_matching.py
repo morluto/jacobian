@@ -75,16 +75,17 @@ class TestMaximumEdgeMatching:
         assert result.count == 1
         assert result.matching == ("e1",)
 
-    def test_serialized_matching_claim_is_structural_and_verifiable(self) -> None:
+    def test_serialized_matching_claim_checks_witness_feasibility(self) -> None:
         result = _matching(HYPERGRAPH)
         decoded = type(result).model_validate_json(result.model_dump_json())
         assert verify_maximum_edge_matching(decoded)
 
-        forged = result.model_dump(mode="json")
-        forged["matching"] = ["e1", "e3"]
-        forged["count"] = 2
-        forged_decoded = type(result).model_validate_json(json.dumps(forged))
-        assert not verify_maximum_edge_matching(forged_decoded)
+        patch = {"matching": ("e1", "e3"), "count": 2}
+        with pytest.raises(ValidationError, match="pairwise disjoint"):
+            type(result).model_validate_json(
+                json.dumps({**result.model_dump(mode="json"), **patch})
+            )
+        assert not verify_maximum_edge_matching(result.model_copy(update=patch))
 
     def test_empty_edge_family_empty_matching(self) -> None:
         result = _matching({"vertices": ["a", "b"], "edges": []})

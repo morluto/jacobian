@@ -5,8 +5,13 @@ from __future__ import annotations
 import json
 from fractions import Fraction
 from itertools import combinations
+from math import lcm
+
+import pytest
+from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
+from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
     EdgeWeight,
     FiniteHypergraph,
@@ -198,7 +203,7 @@ class TestWeightedPacking:
             assert result.packing == expected_ids
             assert result.total_weight.as_fraction() == expected_weight
 
-    def test_serialized_packing_claim_is_structural_and_verifiable(self) -> None:
+    def test_serialized_packing_claim_checks_witness_and_exact_weight(self) -> None:
         result = _pack(
             ["a", "b", "c"],
             [("e1", ("a", "b")), ("e2", ("b", "c"))],
@@ -208,10 +213,20 @@ class TestWeightedPacking:
         assert decoded == result
         assert verify_weighted_packing(decoded)
 
-        forged = result.model_dump(mode="json")
-        forged["total_weight"] = {"num": "0", "den": "1"}
-        forged_decoded = type(result).model_validate_json(json.dumps(forged))
-        assert not verify_weighted_packing(forged_decoded)
+        for patch, diagnostic in (
+            ({"total_weight": CanonicalRational(num=0, den=1)}, "selected weights"),
+            (
+                {
+                    "packing": ("e1", "e2"),
+                    "total_weight": CanonicalRational(num=5, den=1),
+                },
+                "pairwise disjoint",
+            ),
+        ):
+            forged = result.model_copy(update=patch)
+            with pytest.raises(ValidationError, match=diagnostic):
+                type(result).model_validate_json(forged.model_dump_json())
+            assert not verify_weighted_packing(forged)
 
     def test_verifier_enforces_canonical_optimum_tie_break(self) -> None:
         result = _pack(
@@ -226,9 +241,6 @@ class TestWeightedPacking:
         assert not verify_weighted_packing(claim)
 
     def test_request_rejects_partial_and_duplicate_weights(self) -> None:
-        import pytest
-        from pydantic import ValidationError
-
         hypergraph = FiniteHypergraph(
             vertices=("a", "b"),
             edges=(("e1", ("a", "b")), ("e2", ("a",))),
@@ -281,3 +293,49 @@ def test_disconnected_zero_weight_ties_follow_component_contract() -> None:
     result = _pack(["u", "v"], [("a", ("u",)), ("b", ("v",))], {"a": 0, "b": 1})
     assert result.packing == ("b",)
     assert result.total_weight.as_fraction() == 1
+
+
+@pytest.mark.parametrize("size", (95, 160))
+def test_weight_replay_shares_the_native_exact_height_bound(size: int) -> None:
+    labels = tuple(f"v{index:03d}" for index in range(size))
+    graph = FiniteHypergraph(
+        vertices=labels, edges=tuple((label, (label,)) for label in labels)
+    )
+    multiple = lcm(*range(1, 161)) * 10**170
+    # Any pair's common divisor divides the difference of its two indexes
+    # and is coprime to the common multiple, so all denominators are coprime.
+    denominators = tuple((index + 1) * multiple + 1 for index in range(size))
+    weights = tuple(
+        EdgeWeight(edge_id=label, weight=CanonicalRational(num=1, den=denominator))
+        for label, denominator in zip(labels, denominators, strict=True)
+    )
+    if size == 95:
+        result = maximum_weight_packing(graph, weights)
+        assert result.packing == labels
+        expected = sum(
+            (Fraction(1, denominator) for denominator in denominators), Fraction()
+        )
+        assert result.total_weight.as_fraction() == expected
+        assert (
+            WeightedPackingResult.model_validate_json(result.model_dump_json())
+            == result
+        )
+    else:
+        with pytest.raises(
+            OperationResourceAdmissionError, match="exact height envelope"
+        ):
+            maximum_weight_packing(graph, weights)
+        with pytest.raises(ValidationError, match="exact height envelope"):
+            WeightedPackingResult(
+                hypergraph=graph,
+                weights=weights,
+                packing=labels,
+                total_weight=CanonicalRational(num=0, den=1),
+            )
+        valid = maximum_weight_packing(
+            graph, tuple(_weight(label, 1) for label in labels)
+        )
+        with pytest.raises(
+            OperationResourceAdmissionError, match="exact height envelope"
+        ):
+            verify_weighted_packing(valid.model_copy(update={"weights": weights}))

@@ -43,7 +43,7 @@ _MIN_MODULUS_COEFFICIENTS = 2
 _MAX_MODULUS_COEFFICIENTS = 17
 _MAX_VALUE_AXIS_LABELS = 256
 _MAX_ACTION_AXIS_LABELS = MAX_PRIME_FIELD_MATRIX_AXIS
-_MAX_DERIVATION_WORK = 1_000_000
+_MAX_DIRECTION_RANK_WORK = 1_000_000
 _MAX_ACTION_GENERATORS = MAX_PRIME_FIELD_MATRIX_AXIS
 # The matrix carrier and the fixed-subspace operation both cap the ambient
 # homogeneous basis at one matrix axis.  Work and output admission remain
@@ -1017,7 +1017,7 @@ class RankResult(StrictModel):
     subspace: FiniteDimensionalSubspace
     direction: ProjectivePoint
     linear_map: FiniteLinearMap
-    rank: int
+    rank: int = Field(strict=True)
 
     @model_validator(mode="after")
     def validate_rank(self) -> Self:
@@ -1076,17 +1076,25 @@ class RankResult(StrictModel):
         )
 
 
+def _restriction_work(subspace: FiniteDimensionalSubspace) -> int:
+    return (
+        len(subspace.basis)
+        * len(subspace.row_axis.labels)
+        * len(subspace.column_axis.labels)
+        * subspace.presentation.degree
+    )
+
+
 def _direction_rank_work(
     subspace: FiniteDimensionalSubspace,
     direction_count: int,
 ) -> int:
-    source_dimension = len(subspace.basis)
-    target_dimension = len(subspace.column_axis.labels) * subspace.presentation.degree
-    restriction = source_dimension * len(subspace.row_axis.labels) * target_dimension
-    rank_work = (
-        target_dimension * source_dimension * min(target_dimension, source_dimension)
-    )
-    return direction_count * (restriction + rank_work)
+    work = _restriction_work(subspace)
+    if len(subspace.row_axis.labels) != 1:
+        source = len(subspace.basis)
+        target = len(subspace.column_axis.labels) * subspace.presentation.degree
+        work += target * source * min(target, source)
+    return direction_count * work
 
 
 class DirectionRankLedger(StrictModel):
@@ -1142,7 +1150,7 @@ class DirectionRankLedger(StrictModel):
                 "ledger maps must use the subspace basis axis",
             )
         work = _direction_rank_work(self.subspace, len(self.entries))
-        if work > _MAX_DERIVATION_WORK:
+        if work > _MAX_DIRECTION_RANK_WORK:
             raise _validation_error(
                 "finite_field.direction_rank_ledger_exceeds_derivation_work_budget",
                 "direction-rank ledger exceeds its derivation work budget",

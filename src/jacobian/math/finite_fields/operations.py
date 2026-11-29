@@ -27,11 +27,9 @@ from jacobian.math.finite_fields._fixed_subspace_process import (
 )
 from jacobian.math.finite_fields._matrix_rank import compute_matrix_rank
 from jacobian.math.finite_fields._matrix_rank_models import MatrixRankResult
-from jacobian.math.finite_fields._models import (
-    _MAX_DIRECTION_RANK_WORK,
-    _MAX_PROJECTIVE_POINTS,
-)
+from jacobian.math.finite_fields._models import _MAX_PROJECTIVE_POINTS
 from jacobian.math.finite_fields.values import (
+    _MAX_DIRECTION_RANK_WORK,
     MAX_FINITE_FIELD_PRESENTATION_ORDER,
     MAX_FINITE_MAP_TABLE_ROWS,
     MAX_ORBIT_DISTRIBUTION_COUNT_DIGITS,
@@ -61,6 +59,7 @@ from jacobian.math.finite_fields.values import (
     _homogeneous_monomial_count,
     _orbit_counts,
     _orbit_counts_structurally_valid,
+    _restriction_work,
 )
 from jacobian.math.graphs.directed._models import (
     MAX_DIRECTED_GRAPH_PARSE_EDGES,
@@ -393,12 +392,18 @@ def _admit_restriction_shape(subspace: FiniteDimensionalSubspace) -> None:
         )
 
 
-def restrict_scalars(
-    subspace: FiniteDimensionalSubspace,
-    direction: ProjectivePoint,
-) -> FiniteLinearMap:
-    """Construct ``B -> B^T b`` over the exact prime-field coordinate basis."""
+def _restriction_context(subspace: FiniteDimensionalSubspace) -> Any:
+    from jacobian.math.finite_fields import _flint
 
+    _admit_restriction_shape(subspace)
+    active_context = _flint.context(subspace.presentation)
+    require_independent_basis(subspace)
+    return active_context
+
+
+def _require_restriction_direction(
+    subspace: FiniteDimensionalSubspace, direction: ProjectivePoint
+) -> None:
     if direction.presentation != subspace.presentation:
         raise OperationDomainValidationError(
             location=("direction", "presentation"),
@@ -411,18 +416,40 @@ def restrict_scalars(
             code="finite_field.direction_axis_mismatch",
             message="direction axis must match the subspace matrix row axis",
         )
-    if _direction_rank_work(subspace, 1) > _MAX_DIRECTION_RANK_WORK:
+
+
+def restrict_scalars(
+    subspace: FiniteDimensionalSubspace,
+    direction: ProjectivePoint,
+) -> FiniteLinearMap:
+    """Construct ``B -> B^T b`` over the exact prime-field coordinate basis."""
+
+    _require_restriction_direction(subspace, direction)
+    if _restriction_work(subspace) > _MAX_DIRECTION_RANK_WORK:
         raise OperationResourceAdmissionError(
             location=("subspace",),
             code="finite_field.restriction_exceeds_operation_work_budget",
             message="restriction exceeds the operation work budget",
         )
-    from jacobian.math.finite_fields import _flint
+    return _restrict_scalars_admitted(
+        subspace, direction, _restriction_context(subspace)
+    )
 
-    _admit_restriction_shape(subspace)
-    active_context = _flint.context(subspace.presentation)
-    require_independent_basis(subspace)
-    return _restrict_scalars_admitted(subspace, direction, active_context)
+
+def _restriction_target_axis(subspace: FiniteDimensionalSubspace) -> Axis:
+    columns = subspace.column_axis.labels
+    basis = subspace.presentation.ordered_basis
+    labels = tuple(f"{column}:{name}" for column in columns for name in basis)
+    if len(set(labels)) != len(labels):
+        # A column or generator can contain ':', and a generator can be named
+        # '1'. The column length delimits its name; the power identifies its
+        # coordinate even when two power-basis labels have the same spelling.
+        labels = tuple(
+            f"{len(column)}:{column}:{power}:{name}"
+            for column in columns
+            for power, name in enumerate(basis)
+        )
+    return Axis(name=f"Res({subspace.column_axis.name})", labels=labels)
 
 
 def _restrict_scalars_admitted(
@@ -432,6 +459,14 @@ def _restrict_scalars_admitted(
 ) -> FiniteLinearMap:
     from jacobian.math.finite_fields import _flint
 
+    if len(subspace.row_axis.labels) == 1 and (
+        len(direction.coordinates) != 1 or not direction.coordinates[0].is_one
+    ):
+        raise OperationDomainValidationError(
+            location=("direction",),
+            code="finite_field.projective_coordinates_normalized",
+            message="a one-coordinate projective direction must be (1,)",
+        )
     backend_direction = tuple(
         _flint.to_backend(value, active_context=active_context)
         for value in direction.coordinates
@@ -464,14 +499,7 @@ def _restrict_scalars_admitted(
                 )
             )
         )
-    target_axis = Axis(
-        name=f"Res({subspace.column_axis.name})",
-        labels=tuple(
-            f"{label}:{basis}"
-            for label in subspace.column_axis.labels
-            for basis in subspace.presentation.ordered_basis
-        ),
-    )
+    target_axis = _restriction_target_axis(subspace)
     return FiniteLinearMap(
         source_axis=subspace.basis_axis,
         target_axis=target_axis,
@@ -493,20 +521,15 @@ def linear_map_rank(
 ) -> RankResult:
     """Derive and rank the direction-bound prime-field map."""
 
+    _require_restriction_direction(subspace, direction)
     if _direction_rank_work(subspace, 1) > _MAX_DIRECTION_RANK_WORK:
-        raise OperationDomainValidationError(
+        raise OperationResourceAdmissionError(
             location=("subspace",),
             code="finite_field.rank_derivation_exceeds_operation_work_budget",
             message="rank derivation exceeds the operation work budget",
         )
-    from jacobian.math.finite_fields import _flint
-
-    linear_map = restrict_scalars(subspace, direction)
-    return RankResult._from_kernel(
-        subspace=subspace,
-        direction=direction,
-        linear_map=linear_map,
-        rank=_flint.matrix_rank(linear_map.matrix),
+    return _linear_map_rank_admitted(
+        subspace, direction, _restriction_context(subspace)
     )
 
 
@@ -516,11 +539,17 @@ def _linear_map_rank_admitted(
     from jacobian.math.finite_fields import _flint
 
     linear_map = _restrict_scalars_admitted(subspace, direction, active_context)
+    if len(subspace.row_axis.labels) == 1:
+        # The only normalized direction is (1,). Restriction flattens each
+        # independent basis matrix into its own prime-field coordinate column.
+        rank = len(subspace.basis)
+    else:
+        rank = _flint.matrix_rank(linear_map.matrix)
     return RankResult._from_kernel(
         subspace=subspace,
         direction=direction,
         linear_map=linear_map,
-        rank=_flint.matrix_rank(linear_map.matrix),
+        rank=rank,
     )
 
 
@@ -738,16 +767,12 @@ def direction_rank_ledger(
         _direction_rank_work(subspace, len(directions.points))
         > _MAX_DIRECTION_RANK_WORK
     ):
-        raise OperationDomainValidationError(
+        raise OperationResourceAdmissionError(
             location=("directions",),
             code="finite_field.direction_rank_ledger_exceeds_operation_work_budget",
             message="direction-rank ledger exceeds the operation work budget",
         )
-    from jacobian.math.finite_fields import _flint
-
-    _admit_restriction_shape(subspace)
-    active_context = _flint.context(subspace.presentation)
-    require_independent_basis(subspace)
+    active_context = _restriction_context(subspace)
     return DirectionRankLedger._from_kernel(
         subspace=subspace,
         entries=tuple(
@@ -881,19 +906,8 @@ def _require_orbit_ledger_structure(ledger: DirectionRankLedger) -> None:
 def _authenticate_orbit_ledger(ledger: DirectionRankLedger) -> None:
     """Check every supplied ledger entry against its retained source."""
 
-    from jacobian.math.finite_fields import _flint
-
-    _admit_restriction_shape(ledger.subspace)
-    active_context = _flint.context(ledger.subspace.presentation)
-    require_independent_basis(ledger.subspace)
-    expected_target_axis = Axis(
-        name=f"Res({ledger.subspace.column_axis.name})",
-        labels=tuple(
-            f"{label}:{basis}"
-            for label in ledger.subspace.column_axis.labels
-            for basis in ledger.subspace.presentation.ordered_basis
-        ),
-    )
+    active_context = _restriction_context(ledger.subspace)
+    expected_target_axis = _restriction_target_axis(ledger.subspace)
     for index, entry in enumerate(ledger.entries):
         request_checkpoint("before orbit ledger entry authentication")
         if (
@@ -913,7 +927,11 @@ def _authenticate_orbit_ledger(ledger: DirectionRankLedger) -> None:
         expected = _linear_map_rank_admitted(
             ledger.subspace, entry.direction, active_context
         )
-        if entry.linear_map != expected.linear_map or entry.rank != expected.rank:
+        if (
+            type(entry.rank) is not int
+            or entry.linear_map != expected.linear_map
+            or entry.rank != expected.rank
+        ):
             raise OperationDomainValidationError(
                 location=("ledger", "entries", index),
                 code="finite_field.ledger_entry_matches_source_restriction",

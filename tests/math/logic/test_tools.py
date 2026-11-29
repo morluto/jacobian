@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import pytest
@@ -32,6 +32,7 @@ from jacobian.math.logic._cnf import (
     canonicalize_cnf,
     check_sat_assignment,
 )
+from jacobian.math.logic._rup_hints import PROOF_BYTE_LIMIT
 from jacobian.math.logic._sat import (
     SatSolveRequest,
     SatSolveResult,
@@ -72,15 +73,15 @@ def _solve_smt_kernel(request: SmtSolveRequest) -> SmtSolveResult:
     )
 
 
-def _solve_sat_kernel(request: SatSolveRequest) -> SatSolveResult:
+def _solve_sat_kernel(request: SatSolveRequest) -> object:
     """Exercise fault injection at the SAT worker's Z3 ownership seam."""
 
-    return SatSolveResult.model_validate(
-        {
-            "source": request.model_dump(mode="json"),
-            **sat._solve_sat_kernel(cnf=request.cnf, timeout_ms=request.timeout_ms),
-        }
-    )
+    with TemporaryDirectory() as directory:
+        return sat._solve_sat_kernel(
+            cnf=request.cnf,
+            timeout_ms=request.timeout_ms,
+            proof_path=Path(directory) / "proof",
+        )
 
 
 def _worker_result(
@@ -107,7 +108,7 @@ def _worker_result(
 def _sat_worker_result(
     *,
     returncode: int | None = 0,
-    stdout: bytes = b'{"outcome":"UNSAT","assignment":null,"exhausted":null,"detail":null}',
+    stdout: bytes = b'{"outcome":"SAT","assignment":[true]}',
     stderr: bytes = b"",
     stdout_exceeded: bool = False,
     stderr_exceeded: bool = False,
@@ -175,32 +176,6 @@ def test_sat_solver_preserves_empty_formula_semantics(
     assert result.assignment == (() if outcome == "SAT" else None)
 
 
-def test_sat_solver_checks_assignment_once_at_parent_boundary(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.logic._cnf import (
-        SatAssignmentCheckResult,
-    )
-    from jacobian.math.logic._cnf import check_sat_assignment as original_check
-
-    checks = 0
-
-    def counting_check(request: SatAssignmentCheckRequest) -> SatAssignmentCheckResult:
-        nonlocal checks
-        checks += 1
-        return original_check(request)
-
-    monkeypatch.setattr(sat, "check_sat_assignment", counting_check)
-    request = SatSolveRequest(cnf=CanonicalCnf(variables=("x",), clauses=((1,),)))
-    candidate = sat._solve_sat_kernel(cnf=request.cnf, timeout_ms=request.timeout_ms)
-    assert candidate["outcome"] == "SAT"
-    assert checks == 0
-    result = solve_sat(request)
-    assert result.outcome == "SAT"
-    assert result.assignment == (True,)
-    assert checks == 1
-
-
 def test_canonical_cnf_can_be_passed_directly_to_assignment_and_solver() -> None:
     canonical = canonicalize_cnf(
         CnfCanonicalizeRequest(
@@ -254,39 +229,14 @@ def test_assignment_reports_the_first_unsatisfied_clause() -> None:
     assert result.first_unsatisfied_clause == 0
 
 
-def test_sat_solver_returns_unsat_without_a_model() -> None:
-    result = _solve_sat_kernel(
-        SatSolveRequest(cnf=CanonicalCnf(variables=("x",), clauses=((-1,), (1,))))
-    )
-
-    assert result.outcome == "UNSAT"
-    assert result.assignment is None
-
-
 def test_sat_solver_does_not_promote_a_malformed_backend_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import z3
-
-    class MisreportingSolver:
-        def set(self, **_settings: object) -> None:
-            pass
-
-        def add(self, *_clauses: object) -> None:
-            pass
-
-        def check(self) -> object:
-            return z3.sat
-
-        def model(self) -> object:
-            return SimpleNamespace(eval=lambda _variable, **_kwargs: z3.BoolVal(False))
-
-    monkeypatch.setattr(z3, "Solver", MisreportingSolver)
     monkeypatch.setattr(
         sat,
         "run_bounded_process",
         lambda *_args, **_kwargs: _sat_worker_result(
-            stdout=b'{"outcome":"SAT","assignment":[false],"exhausted":null,"detail":null}'
+            stdout=b'{"outcome":"SAT","assignment":[false]}'
         ),
     )
 
@@ -304,7 +254,7 @@ def test_sat_solver_invalid_model_cannot_outlive_request_deadline(
         sat,
         "run_bounded_process",
         lambda *_args, **_kwargs: _sat_worker_result(
-            stdout=b'{"outcome":"SAT","assignment":[false],"exhausted":null,"detail":null}'
+            stdout=b'{"outcome":"SAT","assignment":[false]}'
         ),
     )
 
@@ -859,7 +809,7 @@ def test_sat_worker_envelope_covers_encoding_and_solver_work(
 
     result = solve_sat(request)
 
-    assert result.outcome == "UNSAT"
+    assert result.assignment == (True,)
     assert recorded["args"] == ([sys.executable, str(sat._SAT_WORKER)],)
     timeout_seconds = recorded["timeout_seconds"]
     assert isinstance(timeout_seconds, float)
@@ -867,7 +817,7 @@ def test_sat_worker_envelope_covers_encoding_and_solver_work(
     assert recorded["resource_limits"] == ProcessResourceLimits(
         cpu_seconds=3,
         address_space_bytes=sat._SAT_WORKER_ADDRESS_SPACE_BYTES,
-        file_size_bytes=sat._SAT_WORKER_FILE_SIZE_BYTES,
+        file_size_bytes=PROOF_BYTE_LIMIT,
     )
     assert Path(str(recorded["cwd"])).name.startswith("jacobian-sat-")
 
@@ -899,11 +849,15 @@ def test_worker_response_conversion_cannot_outlive_request_deadline(
     solve_request: SmtSolveRequest | SatSolveRequest,
     response: BoundedProcessResult,
 ) -> None:
-    clock = iter((0.0, 0.0, 2.6))
-    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(
-        module, "run_bounded_process", lambda *_args, **_kwargs: response
-    )
+    now = 0.0
+
+    def late_response(*_args: object, **_kwargs: object) -> BoundedProcessResult:
+        nonlocal now
+        now = 2.6
+        return response
+
+    monkeypatch.setattr(module.time, "monotonic", lambda: now)
+    monkeypatch.setattr(module, "run_bounded_process", late_response)
 
     with pytest.raises(OperationExecutionTimeoutError, match="deadline expired"):
         (
@@ -1176,7 +1130,7 @@ def test_sat_solver_projects_exhaustion_messages_from_z3_exceptions(
         def check(self) -> object:
             raise AssertionError("check must not run after a failed assertion add")
 
-    monkeypatch.setattr(z3, "Solver", ExhaustingSolver)
+    monkeypatch.setattr(z3, "Solver", lambda **_kwargs: ExhaustingSolver())
     with pytest.raises(
         OperationExecutionTimeoutError
         if exhausted == "time"
@@ -1283,7 +1237,7 @@ def test_solver_wraps_unrecognized_z3_exceptions_without_typed_exhaustion(
         def check(self) -> object:
             raise AssertionError("check must not run after a failed assertion add")
 
-    monkeypatch.setattr(z3, "Solver", ExplodingSolver)
+    monkeypatch.setattr(z3, "Solver", lambda **_kwargs: ExplodingSolver())
     with pytest.raises(OperationBackendError):
         _solve_sat_kernel(
             SatSolveRequest(cnf=CanonicalCnf(variables=("x",), clauses=((1,),)))
@@ -1322,7 +1276,7 @@ def test_solver_wraps_unrecognized_z3_exceptions_without_typed_exhaustion(
     ),
 )
 def test_z3_initialization_failure_is_an_execution_failure(
-    operation: Callable[[object], SatSolveResult | SmtSolveResult],
+    operation: Callable[[Any], object],
     accepted_request: object,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -14,7 +15,7 @@ from jacobian.process import BoundedProcessResult
 
 @pytest.mark.parametrize("operation_id", ["sat.solve", "smt.solve", "smt.unsat_core"])
 def test_healthy_unknown_survives_worker_decoding(
-    monkeypatch: pytest.MonkeyPatch, operation_id: str
+    monkeypatch: pytest.MonkeyPatch, operation_id: str, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(z3.Solver, "check", lambda *args: z3.unknown)
     monkeypatch.setattr(z3.Solver, "reason_unknown", lambda *args: "incomplete theory")
@@ -29,8 +30,10 @@ def test_healthy_unknown_survives_worker_decoding(
         )
         solve = _sat.solve_sat
         response = _sat._solve_sat_kernel(
-            cnf=request.cnf, timeout_ms=request.timeout_ms
-        )
+            cnf=request.cnf,
+            timeout_ms=request.timeout_ms,
+            proof_path=tmp_path / "proof",
+        ).model_dump(mode="json")
     elif operation_id == "smt.solve":
         owner = _smt
         request = _smt.SmtSolveRequest(
@@ -70,6 +73,7 @@ def test_healthy_unknown_survives_worker_decoding(
 def test_solver_phase_preserves_parent_timeout(
     monkeypatch: pytest.MonkeyPatch,
     sat: bool,
+    tmp_path: Path,
 ) -> None:
     from jacobian._execution import OperationExecutionTimeoutError
 
@@ -84,6 +88,7 @@ def test_solver_phase_preserves_parent_timeout(
             _sat._solve_sat_kernel(
                 cnf=CanonicalCnf(variables=("x",), clauses=((1,),)),
                 timeout_ms=1000,
+                proof_path=tmp_path / "proof",
             )
         else:
             _smt._solve_smt_kernel(

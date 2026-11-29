@@ -382,20 +382,6 @@ def _enclosure_width(enclosure: DyadicClosedInterval) -> Fraction:
     return _dyadic_fraction(enclosure.upper) - _dyadic_fraction(enclosure.lower)
 
 
-def _enclosure_hull(
-    enclosures: tuple[DyadicClosedInterval, ...],
-) -> DyadicClosedInterval:
-    lower = min(
-        (enclosure.lower for enclosure in enclosures),
-        key=_dyadic_fraction,
-    )
-    upper = max(
-        (enclosure.upper for enclosure in enclosures),
-        key=_dyadic_fraction,
-    )
-    return DyadicClosedInterval(lower=lower, upper=upper)
-
-
 def _widest_coordinate(box: RationalIntervalBox) -> int | None:
     widest_index: int | None = None
     widest_width = Fraction(0)
@@ -593,6 +579,19 @@ class AdaptiveRangeEnclosureResult(AdaptiveRangeEnclosureRequest):
             raise _validation_error(
                 "adaptive used precision must lie in the requested precision range"
             )
+        # Each root precision costs one evaluation; each subsequent bisection
+        # adds one active leaf by evaluating exactly two children.
+        schedule = _precision_schedule(self.precision_bits, self.maximum_precision_bits)
+        splits = len(self.leaves) - 1
+        root_calls = self.evaluations_used - 2 * splits
+        if (
+            not 1 <= root_calls <= len(schedule)
+            or self.maximum_precision_bits_used != schedule[root_calls - 1]
+            or (splits and root_calls != len(schedule))
+        ):
+            raise _validation_error(
+                "adaptive leaf count, evaluations and precision must match the refinement schedule"
+            )
         unproven = tuple(
             leaf
             for leaf in self.leaves
@@ -679,39 +678,39 @@ class _AdaptiveRangeAdmission:
     target_width: Fraction
     deadline: float
 
-    @property
-    def precision_schedule(self) -> tuple[int, ...]:
-        return self.plan.precision_schedule
 
-    @property
-    def planned_evaluations(self) -> int:
-        return self.plan.planned_evaluations
+@dataclass(frozen=True, slots=True)
+class _AdaptiveLeafLocation:
+    path: tuple[int, ...]
+    box: RationalIntervalBox
+    split_coordinate: int | None = dataclass_field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "split_coordinate", _widest_coordinate(self.box))
 
 
 @dataclass(frozen=True, slots=True)
-class _EvaluatedAdaptiveRangeLeaf:
-    path: tuple[int, ...]
-    box: RationalIntervalBox
-    enclosure: DyadicClosedInterval | None = None
-    domain_failure: IntervalExpressionDomainFailure | None = None
-    split_coordinate: int | None = dataclass_field(init=False, repr=False)
-    enclosure_lower: Fraction | None = dataclass_field(init=False, repr=False)
-    enclosure_upper: Fraction | None = dataclass_field(init=False, repr=False)
-    enclosure_width: Fraction | None = dataclass_field(init=False, repr=False)
+class _EnclosedAdaptiveLeaf(_AdaptiveLeafLocation):
+    enclosure: DyadicClosedInterval
+    lower: Fraction = dataclass_field(init=False, repr=False)
+    upper: Fraction = dataclass_field(init=False, repr=False)
+    width: Fraction = dataclass_field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if (self.enclosure is None) == (self.domain_failure is None):
-            raise RuntimeError("one adaptive leaf must carry exactly one outcome")
-        object.__setattr__(self, "split_coordinate", _widest_coordinate(self.box))
-        if self.enclosure is None:
-            lower = upper = width = None
-        else:
-            lower = _dyadic_fraction(self.enclosure.lower)
-            upper = _dyadic_fraction(self.enclosure.upper)
-            width = upper - lower
-        object.__setattr__(self, "enclosure_lower", lower)
-        object.__setattr__(self, "enclosure_upper", upper)
-        object.__setattr__(self, "enclosure_width", width)
+        _AdaptiveLeafLocation.__post_init__(self)
+        lower = _dyadic_fraction(self.enclosure.lower)
+        upper = _dyadic_fraction(self.enclosure.upper)
+        object.__setattr__(self, "lower", lower)
+        object.__setattr__(self, "upper", upper)
+        object.__setattr__(self, "width", upper - lower)
+
+
+@dataclass(frozen=True, slots=True)
+class _UnprovenAdaptiveLeaf(_AdaptiveLeafLocation):
+    domain_failure: IntervalExpressionDomainFailure
+
+
+type _EvaluatedAdaptiveRangeLeaf = _EnclosedAdaptiveLeaf | _UnprovenAdaptiveLeaf
 
 
 def _plan_adaptive_range(problem: _AdaptiveRangeProblem) -> _AdaptiveRangeExecutionPlan:
@@ -980,7 +979,7 @@ def _evaluate_leaf(
         # The exact source-box preflight proved the real domain once. Arb's
         # fixed-precision interval extension can still be unable to prove a
         # domain-sensitive node, so retain that bounded leaf for refinement.
-        return _EvaluatedAdaptiveRangeLeaf(
+        return _UnprovenAdaptiveLeaf(
             path=path,
             box=box,
             domain_failure=domain_failure,
@@ -992,103 +991,10 @@ def _evaluate_leaf(
         raise RuntimeError(
             "pinned Arb produced an adaptive endpoint outside the admitted dyadic envelope"
         )
-    return _EvaluatedAdaptiveRangeLeaf(
+    return _EnclosedAdaptiveLeaf(
         path=path,
         box=box,
         enclosure=DyadicClosedInterval(lower=endpoints[0], upper=endpoints[1]),
-    )
-
-
-def _public_leaves(
-    leaves: tuple[_EvaluatedAdaptiveRangeLeaf, ...],
-) -> tuple[AdaptiveRangeFinalLeaf, ...]:
-    ordered = tuple(sorted(leaves, key=lambda leaf: leaf.path))
-    public: list[AdaptiveRangeFinalLeaf] = []
-    for leaf in ordered:
-        if leaf.domain_failure is not None:
-            public.append(
-                AdaptiveRangeDomainUnprovenLeaf(
-                    path=leaf.path,
-                    box=leaf.box,
-                    domain_failure=leaf.domain_failure,
-                )
-            )
-            continue
-        enclosure = leaf.enclosure
-        if enclosure is None:
-            raise RuntimeError("adaptive leaf has neither enclosure nor domain failure")
-        public.append(
-            AdaptiveRangeLeaf(
-                path=leaf.path,
-                box=leaf.box,
-                enclosure=enclosure,
-            )
-        )
-    return tuple(public)
-
-
-def _evaluated_hull(
-    leaves: tuple[_EvaluatedAdaptiveRangeLeaf, ...],
-) -> DyadicClosedInterval:
-    if any(leaf.enclosure is None for leaf in leaves):
-        raise RuntimeError("a global adaptive hull requires every leaf enclosure")
-    lower_leaf = min(
-        leaves,
-        key=lambda leaf: (
-            leaf.enclosure_lower if leaf.enclosure_lower is not None else Fraction()
-        ),
-    )
-    upper_leaf = max(
-        leaves,
-        key=lambda leaf: (
-            leaf.enclosure_upper if leaf.enclosure_upper is not None else Fraction()
-        ),
-    )
-    lower_enclosure = lower_leaf.enclosure
-    upper_enclosure = upper_leaf.enclosure
-    if lower_enclosure is None or upper_enclosure is None:
-        raise RuntimeError("adaptive hull extrema have no enclosure")
-    return DyadicClosedInterval(
-        lower=lower_enclosure.lower,
-        upper=upper_enclosure.upper,
-    )
-
-
-def _result(
-    problem: _AdaptiveRangeProblem,
-    leaves: tuple[_EvaluatedAdaptiveRangeLeaf, ...],
-    *,
-    target_width: Fraction,
-    evaluations_used: int,
-    maximum_precision_bits_used: int,
-    reason: AdaptiveRangeBudgetReason | None,
-) -> AdaptiveRangeEnclosureResult:
-    public_leaves = _public_leaves(leaves)
-    has_unproven = any(leaf.domain_failure is not None for leaf in leaves)
-    disposition: AdaptiveRangeDisposition
-    enclosure: DyadicClosedInterval | None
-    if has_unproven:
-        if reason is None:
-            raise RuntimeError("unproved adaptive range result has no budget reason")
-        enclosure = None
-        disposition = AdaptiveRangeDomainUnproven(reason=reason)
-    else:
-        enclosure = _evaluated_hull(leaves)
-        if _enclosure_width(enclosure) <= target_width:
-            disposition = AdaptiveRangeTargetMet()
-        else:
-            if reason is None:
-                raise RuntimeError(
-                    "unfinished adaptive range result has no budget reason"
-                )
-            disposition = AdaptiveRangeBudgetExhausted(reason=reason)
-    return AdaptiveRangeEnclosureResult._from_kernel(
-        problem,
-        enclosure=enclosure,
-        disposition=disposition,
-        leaves=public_leaves,
-        evaluations_used=evaluations_used,
-        maximum_precision_bits_used=maximum_precision_bits_used,
     )
 
 
@@ -1101,35 +1007,53 @@ def _finish_result(
     maximum_precision_bits_used: int,
     reason: AdaptiveRangeBudgetReason | None,
 ) -> AdaptiveRangeEnclosureResult:
-    result = _result(
+    ordered = sorted(leaves, key=lambda leaf: leaf.path)
+    public_leaves = tuple(
+        AdaptiveRangeLeaf(path=leaf.path, box=leaf.box, enclosure=leaf.enclosure)
+        if isinstance(leaf, _EnclosedAdaptiveLeaf)
+        else AdaptiveRangeDomainUnprovenLeaf(
+            path=leaf.path, box=leaf.box, domain_failure=leaf.domain_failure
+        )
+        for leaf in ordered
+    )
+    enclosed = tuple(
+        leaf for leaf in ordered if isinstance(leaf, _EnclosedAdaptiveLeaf)
+    )
+    disposition: AdaptiveRangeDisposition
+    if len(enclosed) < len(leaves):
+        if reason is None:
+            raise RuntimeError("unproved adaptive range result has no budget reason")
+        enclosure = None
+        disposition = AdaptiveRangeDomainUnproven(reason=reason)
+    else:
+        enclosure = DyadicClosedInterval(
+            lower=min(enclosed, key=lambda leaf: leaf.lower).enclosure.lower,
+            upper=max(enclosed, key=lambda leaf: leaf.upper).enclosure.upper,
+        )
+        if _enclosure_width(enclosure) <= admission.target_width:
+            disposition = AdaptiveRangeTargetMet()
+        elif reason is not None:
+            disposition = AdaptiveRangeBudgetExhausted(reason=reason)
+        else:
+            raise RuntimeError("unfinished adaptive range result has no budget reason")
+    result = AdaptiveRangeEnclosureResult._from_kernel(
         problem,
-        leaves,
-        target_width=admission.target_width,
+        enclosure=enclosure,
+        disposition=disposition,
+        leaves=public_leaves,
         evaluations_used=evaluations_used,
         maximum_precision_bits_used=maximum_precision_bits_used,
-        reason=reason,
     )
     _require_deadline(admission.deadline, "after result construction")
     return result
 
 
-def _evaluated_target_met(
-    leaves: tuple[_EvaluatedAdaptiveRangeLeaf, ...], target_width: Fraction
-) -> bool:
-    if any(leaf.enclosure is None for leaf in leaves):
-        return False
-    return _enclosure_width(_evaluated_hull(leaves)) <= target_width
-
-
 def _leaf_selection_key(
     leaf: _EvaluatedAdaptiveRangeLeaf,
 ) -> tuple[int, Fraction, tuple[int, ...]]:
-    if leaf.domain_failure is not None:
+    if isinstance(leaf, _UnprovenAdaptiveLeaf):
         return (0, Fraction(), leaf.path)
-    width = leaf.enclosure_width
-    if width is None:
-        raise RuntimeError("adaptive leaf has neither width nor domain failure")
-    return (1, -width, leaf.path)
+    return (1, -leaf.width, leaf.path)
 
 
 class _AdaptiveLeafFrontier:
@@ -1151,15 +1075,11 @@ class _AdaptiveLeafFrontier:
     def _push(self, leaf: _EvaluatedAdaptiveRangeLeaf) -> None:
         if len(leaf.path) < self._maximum_depth and leaf.split_coordinate is not None:
             heappush(self._selection, (_leaf_selection_key(leaf), leaf.path))
-        if leaf.domain_failure is not None:
+        if isinstance(leaf, _UnprovenAdaptiveLeaf):
             self._unproven_count += 1
             return
-        lower = leaf.enclosure_lower
-        upper = leaf.enclosure_upper
-        if lower is None or upper is None:
-            raise RuntimeError("adaptive leaf has no enclosure extrema")
-        heappush(self._lower, (lower, leaf.path))
-        heappush(self._upper, (-upper, leaf.path))
+        heappush(self._lower, (leaf.lower, leaf.path))
+        heappush(self._upper, (-leaf.upper, leaf.path))
 
     def replace(
         self,
@@ -1167,7 +1087,7 @@ class _AdaptiveLeafFrontier:
         children: tuple[_EvaluatedAdaptiveRangeLeaf, ...],
     ) -> None:
         del self._leaves[selected.path]
-        if selected.domain_failure is not None:
+        if isinstance(selected, _UnprovenAdaptiveLeaf):
             self._unproven_count -= 1
         for child in children:
             self._leaves[child.path] = child
@@ -1204,78 +1124,51 @@ def _run_adaptive_range_enclosure(
     problem: _AdaptiveRangeProblem, *, started_at: float
 ) -> AdaptiveRangeEnclosureResult:
     admission = _admit_adaptive_range(problem, started_at=started_at)
-    schedule = admission.precision_schedule
+    schedule = admission.plan.precision_schedule
+    best: _EnclosedAdaptiveLeaf | None = None
+    root: _EvaluatedAdaptiveRangeLeaf
     evaluations = 0
-
-    root = _evaluate_leaf(
-        problem.expression,
-        (),
-        problem.box,
-        schedule[0],
-        deadline=admission.deadline,
-    )
-    evaluations += 1
-    precision_used = schedule[0]
-    best = root if root.enclosure is not None else None
-    leaves: tuple[_EvaluatedAdaptiveRangeLeaf, ...] = (root,)
-    if _evaluated_target_met(leaves, admission.target_width):
-        return _finish_result(
-            problem,
-            leaves,
-            admission=admission,
-            evaluations_used=evaluations,
-            maximum_precision_bits_used=precision_used,
-            reason=None,
-        )
-
-    for precision in schedule[1:]:
-        if evaluations >= problem.max_evaluations:
-            return _finish_result(
-                problem,
-                leaves,
-                admission=admission,
-                evaluations_used=evaluations,
-                maximum_precision_bits_used=precision_used,
-                reason="MAX_EVALUATIONS",
-            )
+    for precision in schedule:
         candidate = _evaluate_leaf(
-            problem.expression,
-            (),
-            problem.box,
-            precision,
-            deadline=admission.deadline,
+            problem.expression, (), problem.box, precision, deadline=admission.deadline
         )
         evaluations += 1
-        precision_used = precision
-        if candidate.enclosure is not None and (
-            best is None
-            or (
-                best.enclosure is not None
-                and _enclosure_width(candidate.enclosure)
-                < _enclosure_width(best.enclosure)
-            )
+        if isinstance(candidate, _EnclosedAdaptiveLeaf) and (
+            best is None or candidate.width < best.width
         ):
             best = candidate
-        leaves = (best if best is not None else candidate,)
-        if _evaluated_target_met(leaves, admission.target_width):
+        root = best if best is not None else candidate
+        if best is not None and best.width <= admission.target_width:
             return _finish_result(
                 problem,
-                leaves,
+                (root,),
                 admission=admission,
                 evaluations_used=evaluations,
-                maximum_precision_bits_used=precision_used,
+                maximum_precision_bits_used=precision,
                 reason=None,
+            )
+        if (
+            evaluations == problem.max_evaluations
+            and precision < problem.maximum_precision_bits
+        ):
+            return _finish_result(
+                problem,
+                (root,),
+                admission=admission,
+                evaluations_used=evaluations,
+                maximum_precision_bits_used=precision,
+                reason="MAX_EVALUATIONS",
             )
 
     reason: AdaptiveRangeBudgetReason
-    frontier = _AdaptiveLeafFrontier(leaves[0], maximum_depth=problem.max_depth)
+    frontier = _AdaptiveLeafFrontier(root, maximum_depth=problem.max_depth)
     while True:
         _require_deadline(admission.deadline, "before partition refinement")
         blocked_unproven = (
             tuple(
                 leaf
                 for leaf in frontier.leaves()
-                if leaf.domain_failure is not None
+                if isinstance(leaf, _UnprovenAdaptiveLeaf)
                 and (
                     len(leaf.path) >= problem.max_depth or leaf.split_coordinate is None
                 )
@@ -1335,7 +1228,7 @@ def _run_adaptive_range_enclosure(
         frontier.leaves(),
         admission=admission,
         evaluations_used=evaluations,
-        maximum_precision_bits_used=precision_used,
+        maximum_precision_bits_used=problem.maximum_precision_bits,
         reason=reason,
     )
 

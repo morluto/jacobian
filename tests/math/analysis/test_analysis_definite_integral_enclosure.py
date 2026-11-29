@@ -186,25 +186,48 @@ def test_constant_one_has_the_exact_integral_singleton() -> None:
     assert leaf.contribution == result.outcome.enclosure
 
 
-def test_degenerate_interval_uses_the_explicit_zero_integral_convention() -> None:
-    expression = {
-        "op": "div",
-        "children": [_const(1), _const(0)],
-    }
-    result = _run(
-        expression,
-        lower=Fraction(7, 3),
-        upper=Fraction(7, 3),
-        target_mantissa=0,
-        target_exponent=0,
-        max_leaves=1,
-    )
-
-    assert isinstance(result.outcome, DefiniteIntegralTargetMet)
-    assert result.outcome.enclosure.lower.as_fraction() == 0
-    assert result.outcome.enclosure.upper.as_fraction() == 0
-    assert len(result.outcome.leaves) == 1
-    assert isinstance(result.outcome.leaves[0], DefiniteIntegralZeroMeasureLeaf)
+@pytest.mark.parametrize("point", [Fraction(-3), Fraction(0), Fraction(7, 3)])
+def test_degenerate_integral_is_zero_for_every_admitted_precision_and_leaf_budget(
+    point: Fraction,
+) -> None:
+    # A large undefined integrand cannot be evaluated on a positive-width
+    # source at these limits. The degenerate integral requires no evaluation.
+    expression = {"op": "div", "children": [_balanced_sum_expression(4), _const(0)]}
+    for precision, leaves in ((32, 1), (4096, MAX_DEFINITE_INTEGRAL_LEAVES)):
+        result = _run(
+            expression,
+            lower=point,
+            upper=point,
+            precision_bits=precision,
+            target_mantissa=0,
+            target_exponent=0,
+            max_leaves=leaves,
+        )
+        assert isinstance(result.outcome, DefiniteIntegralTargetMet)
+        assert result.outcome.enclosure.lower.as_fraction() == 0
+        assert result.outcome.enclosure.upper.as_fraction() == 0
+        (leaf,) = result.outcome.leaves
+        assert isinstance(leaf, DefiniteIntegralZeroMeasureLeaf)
+        assert leaf.path == () and leaf.contribution == result.outcome.enclosure
+        payload = result.model_dump(mode="json")
+        assert _validate_json(DefiniteIntegralEnclosureResult, payload) == result
+        for replacement in (
+            {"status": "BUDGET_EXHAUSTED"},
+            {
+                "enclosure": {
+                    "lower": {"mantissa": "1", "exponent": 0},
+                    "upper": {"mantissa": "1", "exponent": 0},
+                }
+            },
+        ):
+            with pytest.raises(ValidationError, match="zero-measure integral"):
+                _validate_json(
+                    DefiniteIntegralEnclosureResult,
+                    {
+                        **payload,
+                        "outcome": {**payload["outcome"], **replacement},
+                    },
+                )
 
 
 def test_linear_integral_contains_one_half_and_reconstructs_each_leaf() -> None:

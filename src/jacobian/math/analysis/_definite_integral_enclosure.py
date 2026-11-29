@@ -571,6 +571,12 @@ def _bind_partition(
             raise _validation_error(
                 "the zero-measure contribution must be exactly zero"
             )
+        if not isinstance(result.outcome, DefiniteIntegralTargetMet) or (
+            result.outcome.enclosure != zero
+        ):
+            raise _validation_error(
+                "a zero-measure integral requires TARGET_MET with enclosure [0, 0]"
+            )
     elif source_is_degenerate:
         raise _validation_error(
             "a degenerate source interval requires its exact zero-measure leaf"
@@ -699,6 +705,10 @@ def _admit_definite_integral(
     bind_request_deadline(deadline)
     _require_deadline(deadline, "before semantic preflight")
 
+    source = request.box.intervals[0]
+    if source.lower == source.upper:
+        return _DefiniteIntegralAdmission(deadline=deadline, root_preflight=None)
+
     nodes = _bounded_expression_nodes(request.expression)
     maximum_subproblems = 2 * request.max_leaves - 1
     node_work = 2 * len(nodes) * maximum_subproblems
@@ -747,19 +757,16 @@ def _admit_definite_integral(
         > 2 * MAX_RATIONAL_BOX_ENDPOINT_DIGITS + MAX_DEFINITE_INTEGRAL_DEPTH + 2
     ):
         raise RuntimeError("definite-integral midpoint accounting is inconsistent")
-    source = request.box.intervals[0]
-    root_preflight: _BoxPreflight | None = None
-    if _interval_width(source) > 0:
-        try:
-            root_preflight = _preflight_box_expression(
-                request.expression, _rational_box_bounds(request.box)
-            )
-        except ValueError as exc:
-            raise OperationDomainValidationError(
-                location=("expression",),
-                code="analysis.definite_integral.intermediate_bound",
-                message=str(exc),
-            ) from exc
+    try:
+        root_preflight = _preflight_box_expression(
+            request.expression, _rational_box_bounds(request.box)
+        )
+    except ValueError as exc:
+        raise OperationDomainValidationError(
+            location=("expression",),
+            code="analysis.definite_integral.intermediate_bound",
+            message=str(exc),
+        ) from exc
     _require_deadline(deadline, "after semantic preflight")
     return _DefiniteIntegralAdmission(
         deadline=deadline,
@@ -984,12 +991,9 @@ def _compute_definite_integral_enclosure(
     started_at = execution.started_at if execution is not None else monotonic()
     admission = _admit_definite_integral(request, started_at=started_at)
     source = request.box.intervals[0]
-    if _interval_width(source) == 0:
-        return _finish_zero_measure_result(request, deadline=admission.deadline)
-
     root_preflight = admission.root_preflight
     if root_preflight is None:
-        raise RuntimeError("positive-measure integral has no root preflight outcome")
+        return _finish_zero_measure_result(request, deadline=admission.deadline)
     root: _EvaluatedIntegralLeaf
     if isinstance(root_preflight, IntervalExpressionDomainFailure):
         root = _UnprovenIntegralLeaf((), source, root_preflight, "preflight")

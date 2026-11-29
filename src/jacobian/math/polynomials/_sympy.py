@@ -9,31 +9,35 @@ def polynomial_gcdex(left: Any, right: Any) -> tuple[Any, Any, Any]:
     return cast(tuple[Any, Any, Any], left.gcdex(right))
 
 
+def _in_elimination_order(polynomial: Any, generator: Any) -> Any:
+    """Put the eliminated variable first without changing the coefficient domain."""
+
+    if polynomial.gens[0] == generator:
+        return polynomial
+    from sympy import Poly
+
+    remaining = (g for g in polynomial.gens if g != generator)
+    return Poly(polynomial, generator, *remaining, domain=polynomial.domain)
+
+
 def polynomial_resultant(left: Any, right: Any, generator: Any) -> Any:
-    from sympy import resultant
-
-    value = resultant(left.as_expr(), right.as_expr(), generator)
-
-    # SymPy 1.14 internally puts the higher-degree operand first.  For unequal
-    # degrees that loses the sign belonging to the caller's source order.  Put
-    # it back so this helper always returns the Sylvester determinant
-    # ``Res_generator(left, right)``.
     left_degree = left.degree(generator)
     right_degree = right.degree(generator)
-    if (
-        isinstance(left_degree, int)
-        and isinstance(right_degree, int)
-        and left_degree < right_degree
-        and left_degree * right_degree % 2 == 1
-    ):
-        return -value
-    return value
+    left, right = left.unify(right)
+    left = _in_elimination_order(left, generator)
+    right = _in_elimination_order(right, generator)
+
+    if left_degree < right_degree:
+        # SymPy orders the inputs by degree. Restore the Sylvester determinant's
+        # sign within the coefficient field, including in characteristic two.
+        if isinstance(left_degree, int) and left_degree % 2 and right_degree % 2:
+            left = -left
+        left, right = right, left
+    return left.resultant(right).as_expr()
 
 
 def polynomial_discriminant(polynomial: Any, generator: Any) -> Any:
-    from sympy import discriminant
-
-    return discriminant(polynomial, generator)
+    return _in_elimination_order(polynomial, generator).discriminant().as_expr()
 
 
 def _monic_decomposition(

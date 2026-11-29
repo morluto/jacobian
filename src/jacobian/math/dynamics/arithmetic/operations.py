@@ -9,6 +9,7 @@ from fractions import Fraction
 from typing import Any, Literal
 
 from jacobian._exact import CanonicalRational
+from jacobian._execution import request_checkpoint
 from jacobian.canonical import format_canonical_integer
 from jacobian.math._rational_height import RationalHeight
 from jacobian.math.dynamics.arithmetic._models import (
@@ -48,16 +49,40 @@ from jacobian.math.polynomials.values import (
 class RepeatEvidence:
     first_seen_index: int
     repeated_at_index: int
-    preperiod: int
-    period: int
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.first_seen_index < self.repeated_at_index:
+            raise ValueError("the repeat index must follow the first-seen index")
+
+    @property
+    def preperiod(self) -> int:
+        return self.first_seen_index
+
+    @property
+    def period(self) -> int:
+        return self.repeated_at_index - self.first_seen_index
+
+
+type _OrbitBound = Literal["STEP_BOUND_REACHED", "OUTPUT_BOUND_REACHED"]
 
 
 @dataclass(frozen=True, slots=True)
 class OrbitComputation:
     orbit: tuple[Fraction, ...]
     requested_steps: int
-    termination: Literal["REPEAT_FOUND", "STEP_BOUND_REACHED", "OUTPUT_BOUND_REACHED"]
-    repeat: RepeatEvidence | None
+    outcome: RepeatEvidence | _OrbitBound
+
+    @property
+    def termination(self) -> Literal["REPEAT_FOUND"] | _OrbitBound:
+        if isinstance(self.outcome, RepeatEvidence):
+            return "REPEAT_FOUND"
+        return self.outcome
+
+    @property
+    def repeat(self) -> RepeatEvidence | None:
+        if isinstance(self.outcome, RepeatEvidence):
+            return self.outcome
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,13 +262,13 @@ def orbit_prefix(
     values = [initial]
     seen = {values[0]: 0}
     for step in range(1, max_steps + 1):
+        request_checkpoint("during exact orbit iteration")
         next_value = Fraction(source.eval(values[-1]))
         if _fraction_digits(next_value) > max_value_digits:
             return OrbitComputation(
                 orbit=tuple(values),
                 requested_steps=max_steps,
-                termination="OUTPUT_BOUND_REACHED",
-                repeat=None,
+                outcome="OUTPUT_BOUND_REACHED",
             )
         values.append(next_value)
         if next_value in seen:
@@ -251,20 +276,15 @@ def orbit_prefix(
             return OrbitComputation(
                 orbit=tuple(values),
                 requested_steps=max_steps,
-                termination="REPEAT_FOUND",
-                repeat=RepeatEvidence(
-                    first_seen_index=first_seen,
-                    repeated_at_index=step,
-                    preperiod=first_seen,
-                    period=step - first_seen,
+                outcome=RepeatEvidence(
+                    first_seen_index=first_seen, repeated_at_index=step
                 ),
             )
         seen[next_value] = step
     return OrbitComputation(
         orbit=tuple(values),
         requested_steps=max_steps,
-        termination="STEP_BOUND_REACHED",
-        repeat=None,
+        outcome="STEP_BOUND_REACHED",
     )
 
 

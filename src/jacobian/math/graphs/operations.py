@@ -64,7 +64,7 @@ def index_simple_undirected_graph(
             code="graph.indexing_vertex_count_exceeds_indexed_bound",
             message=(
                 "graph indexing supports at most "
-                f"{MAX_INDEXED_SIMPLE_GRAPH_VERTICES} retained map entries"
+                f"{MAX_INDEXED_SIMPLE_GRAPH_VERTICES} vertices"
             ),
         )
     try:

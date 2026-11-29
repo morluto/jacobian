@@ -80,7 +80,8 @@ def compute_complement(request: ComplementRequest) -> ComplementResult:
 def compute_equivalence(request: EquivalenceRequest) -> EquivalenceResult:
     word, left_trace, right_trace = dfa_equivalence(request.left, request.right)
     request_checkpoint("before DFA equivalence result construction")
-    return EquivalenceResult(
+    # Search constructs the traces and proves leastness in one traversal.
+    return EquivalenceResult.model_construct(
         left=request.left,
         right=request.right,
         equivalent=word is None,

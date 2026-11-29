@@ -28,9 +28,9 @@ every state-symbol pair.
 
 Product-state, transition, predecessor, witness, work, and result-allocation
 envelopes are admitted before traversal. Resource refusal is not an equivalence
-result. The result model checks witness and trace shape without replaying the
-automata; use `regular_language.run.check` when an independent run result is
-needed.
+result. Decoding a distinguishing witness checks each transition and requires
+different final acceptance. The producing search establishes equivalence or the
+least distinguishing word. Use `regular_language.run.check` for a standalone run.
 
 `regular_language.symbol_parikh_profile.compute` returns the complete exact
 histogram of accepted words of one length, keyed by dense vectors of symbol

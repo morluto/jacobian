@@ -22,6 +22,7 @@ from jacobian.math.logic.languages.regular.values import (
     MAX_WORD_LENGTH,
     NFA,
     FiniteLabeledAutomaton,
+    _replays_word,
 )
 
 
@@ -232,8 +233,12 @@ class EquivalenceResult(StrictModel):
     distinguishing_word: tuple[int, ...] | None = Field(
         default=None, max_length=MAX_DFA_EQUIVALENCE_WITNESS_LENGTH
     )
-    left_state_trace: tuple[int, ...] | None = None
-    right_state_trace: tuple[int, ...] | None = None
+    left_state_trace: tuple[int, ...] | None = Field(
+        default=None, max_length=MAX_DFA_EQUIVALENCE_WITNESS_LENGTH + 1
+    )
+    right_state_trace: tuple[int, ...] | None = Field(
+        default=None, max_length=MAX_DFA_EQUIVALENCE_WITNESS_LENGTH + 1
+    )
 
     @model_validator(mode="after")
     def require_counterexample_shape(self) -> Self:
@@ -300,6 +305,20 @@ class EquivalenceResult(StrictModel):
                 "counterexample traces must start at each initial state and stay on "
                 "their source state axes",
             )
+        if not _replays_word(self.left, distinguishing_word, left_state_trace) or not (
+            _replays_word(self.right, distinguishing_word, right_state_trace)
+        ):
+            raise _validation_error(
+                "counterexample_trace_transition",
+                "both counterexample traces must replay their automaton transitions",
+            )
+        if (left_state_trace[-1] in self.left.accepting_states) == (
+            right_state_trace[-1] in self.right.accepting_states
+        ):
+            raise _validation_error(
+                "counterexample_acceptance",
+                "the word must produce different acceptance",
+            )
         return self
 
 
@@ -339,7 +358,7 @@ class RunResult(RunRequest):
 
     accepted: bool
     final_state: int = Field(ge=0, le=MAX_DFA_STATES - 1)
-    state_trace: tuple[int, ...]
+    state_trace: tuple[int, ...] = Field(max_length=MAX_WORD_LENGTH + 1)
 
     @model_validator(mode="after")
     def require_run_shape(self) -> Self:
@@ -360,6 +379,15 @@ class RunResult(RunRequest):
             raise _validation_error(
                 "run_trace_state_out_of_range",
                 "DFA run trace contains a state outside its carrier",
+            )
+        if not _replays_word(self.dfa, self.word, self.state_trace):
+            raise _validation_error(
+                "run_trace_transition",
+                "DFA run trace must replay its automaton transitions",
+            )
+        if self.accepted != (self.final_state in self.dfa.accepting_states):
+            raise _validation_error(
+                "run_acceptance", "DFA run acceptance must match its final state"
             )
         return self
 

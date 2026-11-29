@@ -37,8 +37,6 @@ from jacobian.math.combinatorics.finite_structures.sets._models import (
 # preflight. Operation-specific work and result bounds impose the sharper
 # execution envelope; binary Cartesian operations retain their pair cap below.
 _MAX_SET_SIZE = 4096
-_MAX_CARTESIAN_PAIR_COUNT = 256 * 256
-MAX_CARTESIAN_SOURCE_DIGITS = 10_000_000
 _MAX_RESULT_SIZE = _MAX_SET_SIZE * _MAX_SET_SIZE
 _MAX_DIMENSION = 1_024
 _MAX_COORDINATE_DIGITS = 6
@@ -160,28 +158,6 @@ def _check_entries_sorted(entries: tuple[OrderedDifferenceEntry, ...]) -> None:
     if len(set(diffs)) != len(diffs):
         raise _validation_error(
             "_check_entries_sorted", "entries differences must be unique"
-        )
-
-
-def _require_bounded_cartesian_product(
-    left: FiniteIntegerSet,
-    right: FiniteIntegerSet,
-) -> None:
-    source_digits = sum(
-        len(format_canonical_integer(abs(element)))
-        for element in (*left.elements, *right.elements)
-    )
-    if source_digits > MAX_CARTESIAN_SOURCE_DIGITS:
-        raise _validation_error(
-            "_require_bounded_cartesian_product",
-            "finite-set operands exceed the admitted aggregate integer parsing budget",
-        )
-    pair_count = len(left.elements) * len(right.elements)
-    if pair_count > _MAX_CARTESIAN_PAIR_COUNT:
-        raise _validation_error(
-            "_require_bounded_cartesian_product",
-            f"Cartesian product has {pair_count} pairs, exceeding the "
-            f"{_MAX_CARTESIAN_PAIR_COUNT}-pair bound",
         )
 
 

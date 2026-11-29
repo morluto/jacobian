@@ -8,6 +8,7 @@ from pydantic import Field, StrictInt, model_validator
 
 from jacobian._models import StrictModel
 from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.math.graphs._independence_checks import _check_optimality, _Optimality
 from jacobian.math.graphs._input import SimpleUndirectedGraphInput
 from jacobian.math.graphs.values import SimpleUndirectedGraph
 
@@ -71,9 +72,9 @@ class IndependenceNumberResult(StrictModel):
     Retains the canonical source graph and checks structural source binding:
     every witness identifier belongs to the source, no source edge has both
     endpoints in the witness, the incumbent equals the witness cardinality,
-    and the reported order matches the source.  Exact optimality is a
-    semantic claim established by the producing solver, not structural JSON
-    validation.
+    and the reported order matches the source. Decoding checks improvements
+    in small and bipartite components. Producing solvers establish optimality
+    for general components, which can be verified explicitly after decoding.
     Operational ``UNKNOWN`` stays distinct from a mathematical optimum. An
     incomplete outcome reports the graph order as its independently safe
     upper bound, so no unauthenticated incumbent gap survives validation.
@@ -121,8 +122,7 @@ class IndependenceNumberResult(StrictModel):
             detail=detail,
         )
 
-    @model_validator(mode="after")
-    def bind_result(self) -> Self:
+    def _require_result_shape(self) -> None:
         if self.order != len(self.graph.vertices):
             raise ValueError("reported order must match the retained source graph")
         vertices = set(self.graph.vertices)
@@ -159,6 +159,16 @@ class IndependenceNumberResult(StrictModel):
                 "an incomplete result must report the graph order as its "
                 "independently safe upper bound"
             )
+
+    @model_validator(mode="after")
+    def bind_result(self) -> Self:
+        self._require_result_shape()
+        if (
+            self.status == "EXACT"
+            and _check_optimality(self.graph, self.witness_vertices)
+            is _Optimality.REFUTED
+        ):
+            raise ValueError("retained graph contains a larger independent set")
         return self
 
 
@@ -193,9 +203,33 @@ def independence_number(
     return _independence_z3.solve_independence_number_values(graph, resource_budget)
 
 
+def verify_independence_number(
+    claim: IndependenceNumberResult,
+    *,
+    resource_budget: IndependenceNumberBudget | None = None,
+) -> bool:
+    """Check an optimum claim, escalating unresolved components to exact feasibility."""
+    try:
+        claim._require_result_shape()
+    except ValueError:
+        return False
+    if claim.status != "EXACT" or claim.optimum_value is None:
+        return False
+    budget = resource_budget or IndependenceNumberBudget()
+    _require_admitted_request(claim.graph, budget)
+    evidence = _check_optimality(claim.graph, claim.witness_vertices)
+    if evidence is not _Optimality.UNRESOLVED:
+        return evidence is _Optimality.ESTABLISHED
+
+    from jacobian.math.graphs._independence_z3 import _verify_upper_bound
+
+    return _verify_upper_bound(claim.graph, claim.optimum_value, budget)
+
+
 __all__ = [
     "IndependenceNumberResult",
     "IndependenceSearchStatus",
     "IndependenceTermination",
     "independence_number",
+    "verify_independence_number",
 ]

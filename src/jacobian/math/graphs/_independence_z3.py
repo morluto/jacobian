@@ -14,6 +14,7 @@ from jacobian._execution import (
     BackendFailureReason,
     OperationBackendError,
     OperationExecutionTimeoutError,
+    execution_deadline,
     lease_operation_phases,
     remaining_timeout_ms,
     request_checkpoint,
@@ -21,6 +22,10 @@ from jacobian._execution import (
 )
 from jacobian._worker_protocol import (
     encode_worker_result_frame,
+)
+from jacobian.math.graphs._independence_checks import (
+    _greedy_independent_vertices,
+    _validation_work,
 )
 from jacobian.math.graphs.independence import (
     IndependenceNumberBudget,
@@ -60,21 +65,6 @@ def _independence_worker_stdout_limit(graph: SimpleUndirectedGraph) -> int:
         8192,
         len(encode_worker_result_frame(projection)),
     )
-
-
-def _greedy_independent_vertices(graph: SimpleUndirectedGraph) -> tuple[str, ...]:
-    """Build a deterministic feasible witness from the graph in degree order."""
-    neighbors: dict[str, set[str]] = {vertex: set() for vertex in graph.vertices}
-    for left, right in graph.edges:
-        neighbors[left].add(right)
-        neighbors[right].add(left)
-    chosen: list[str] = []
-    blocked: set[str] = set()
-    for vertex in sorted(graph.vertices, key=lambda v: (len(neighbors[v]), v)):
-        if vertex not in blocked:
-            chosen.append(vertex)
-            blocked.update(neighbors[vertex])
-    return tuple(sorted(chosen))
 
 
 def _integer_bound(value: Any, fallback: int) -> int:
@@ -261,10 +251,7 @@ def solve_independence_number_values(
     lease = lease_operation_phases(
         resource_budget.wall_seconds,
         admitted_response_bytes=stdout_limit,
-        validation_work=(
-            len(graph.vertices) * max(1, len(graph.vertices).bit_length())
-            + 3 * len(graph.edges)
-        ),
+        validation_work=_validation_work(graph),
     )
     deadline = lease.operation_deadline
     try:
@@ -314,10 +301,6 @@ def solve_independence_number_values(
             decode_result=decode,
             checkpoint=lambda: require_execution_deadline(deadline),
         )
-        if result.status == "EXACT" and result.incumbent_value < len(
-            _greedy_independent_vertices(graph)
-        ):
-            raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
         request_checkpoint("after graph independence response validation")
         require_execution_deadline(deadline)
         return result
@@ -325,3 +308,37 @@ def solve_independence_number_values(
         request_checkpoint("during graph independence response validation")
         require_execution_deadline(deadline)
         raise OperationBackendError(BackendFailureReason.MALFORMED_RESPONSE) from exc
+
+
+def _verify_upper_bound(
+    graph: SimpleUndirectedGraph,
+    claimed: int,
+    resource_budget: IndependenceNumberBudget,
+) -> bool:
+    """Decide whether a strictly larger feasible set exists, without optimizing."""
+    deadline = execution_deadline(resource_budget.wall_seconds)
+    import z3
+
+    variables = {
+        vertex: z3.Bool(f"selected_{index}")
+        for index, vertex in enumerate(graph.vertices)
+    }
+    solver = z3.Solver()
+    solver.add(
+        *(
+            z3.Or(z3.Not(variables[left]), z3.Not(variables[right]))
+            for left, right in graph.edges
+        )
+    )
+    solver.add(
+        z3.Sum([z3.If(selected, 1, 0) for selected in variables.values()]) > claimed
+    )
+    require_execution_deadline(deadline)
+    solver.set(timeout=max(1, math.floor((deadline - time.monotonic()) * 1000)))
+    outcome = solver.check()
+    require_execution_deadline(deadline)
+    if outcome == z3.unknown:
+        raise OperationExecutionTimeoutError(
+            "independence-number verification did not finish"
+        )
+    return bool(outcome == z3.unsat)

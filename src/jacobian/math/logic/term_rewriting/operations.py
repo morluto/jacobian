@@ -10,6 +10,7 @@ from jacobian.math.logic.term_rewriting._kernel import (
     _bounded_unify,
     _critical_pairs,
     _expanded_node_count,
+    _NormalizationBudgetError,
     _term_node_count,
     _validate_critical_pair_source,
     _variable_symbols,
@@ -426,7 +427,6 @@ def normal_form_result(
         (term, *_rule_terms(rules)),
         location=("term", "rules"),
     )
-    _require_application_work(term, rules)
     retained = _term_node_count(term) + sum(
         _term_node_count(side) for side in _rule_terms(rules)
     )
@@ -453,6 +453,12 @@ def normal_form_result(
                     f"{MAX_NORMAL_FORM_RESULT_NODES}"
                 ),
             )
+    except _NormalizationBudgetError as error:
+        raise OperationResourceAdmissionError(
+            location=("term", "rules"),
+            code="term_rewriting.normal_form_bound",
+            message=str(error),
+        ) from error
     except OperationResourceAdmissionError:
         raise
     except ValueError as error:

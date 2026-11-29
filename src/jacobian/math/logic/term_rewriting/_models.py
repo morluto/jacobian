@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel
+from jacobian.math.logic.term_rewriting._kernel import term_at_position
 from jacobian.math.logic.term_rewriting.values import (
     MAX_CRITICAL_PAIR_RULES,
     MAX_REWRITE_APPLICATIONS,
@@ -224,7 +225,7 @@ class NormalFormResult(StrictModel):
 
     signature: RankedSignature
     source_term: Term
-    rules: tuple[RewriteRule, ...]
+    rules: tuple[RewriteRule, ...] = Field(min_length=1, max_length=MAX_RULES)
     strategy: Literal["LEFTMOST_OUTERMOST_RULE_ORDER"]
     max_steps: int = Field(ge=1, le=1000)
     term: Term
@@ -246,6 +247,18 @@ class NormalFormResult(StrictModel):
                     "normal_form_shape",
                     "step limit requires an exhausted prefix and a next step",
                 )
+            if self.next_step.rule_index >= len(self.rules):
+                raise _validation_error(
+                    "normal_form_next_step",
+                    "pending rule index must address a source rule",
+                )
+            try:
+                term_at_position(self.term, self.next_step.position)
+            except ValueError as error:
+                raise _validation_error(
+                    "normal_form_next_step",
+                    "pending position must address the final term",
+                ) from error
         elif self.next_step is not None:
             raise _validation_error(
                 "normal_form_shape", "a normal form cannot carry a next step"

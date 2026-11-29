@@ -261,15 +261,13 @@ def _replace_at_position(
     return current
 
 
-def _positions(term: Term, prefix: tuple[int, ...] = ()) -> tuple[tuple[int, ...], ...]:
-    positions: list[tuple[int, ...]] = []
+def _positions(term: Term, prefix: tuple[int, ...] = ()) -> Iterator[tuple[int, ...]]:
     stack: list[tuple[Term, tuple[int, ...]]] = [(term, prefix)]
     while stack:
         current, path = stack.pop()
-        positions.append(path)
+        yield path
         for child_index in reversed(range(len(current.children))):
             stack.append((current.children[child_index], (*path, child_index)))
-    return tuple(positions)
 
 
 def _nonvariable_positions(
@@ -790,16 +788,28 @@ def _apply_match(
     )
 
 
+class _NormalizationBudgetError(ValueError):
+    """The requested normalization prefix exceeded its admitted work."""
+
+
 def _matches(
-    term: Term, rules: tuple[RewriteRule, ...]
-) -> Iterator[tuple[tuple[int, ...], int, Term, dict[int, Term]]]:
-    """Yield matches in leftmost-outermost position order, then rule order."""
+    term: Term,
+    rules: tuple[RewriteRule, ...],
+    probe_limit: int | None = None,
+) -> Iterator[tuple[int, tuple[int, ...], int, Term, dict[int, Term]]]:
+    """Yield matches in position and rule order, with the number of probes used."""
+    probes = 0
     for position in _positions(term):
         redex = term_at_position(term, position)
         for index, rule in enumerate(rules):
+            if probe_limit is not None and probes >= probe_limit:
+                raise _NormalizationBudgetError(
+                    "normal-form matching work exceeds the supported bound"
+                )
+            probes += 1
             substitution = match(rule.lhs, redex)
             if substitution is not None:
-                yield position, index, redex, substitution
+                yield probes, position, index, redex, substitution
 
 
 def rewrite_steps(
@@ -808,7 +818,7 @@ def rewrite_steps(
     """Return every applicable one-step derivation, including its witness."""
     return tuple(
         _apply_match(term, rules[index], position, index, substitution)
-        for position, index, _, substitution in _matches(term, rules)
+        for _, position, index, _, substitution in _matches(term, rules)
     )
 
 
@@ -835,23 +845,19 @@ def normal_form(
     remaining = cumulative_node_limit
     steps = 0
     while True:
+        probe_limit = None
         if remaining is not None:
             source_nodes = _term_node_count(current)
-            candidates = source_nodes * len(rules)
-            if candidates > MAX_REWRITE_APPLICATIONS:
-                raise ValueError(
-                    "rewrite position/rule work exceeds the supported bound"
-                )
-            remaining -= source_nodes + candidates
+            remaining -= source_nodes
             if remaining < 0:
-                raise ValueError(
+                raise _NormalizationBudgetError(
                     "normal-form cumulative result nodes exceed the supported bound"
                 )
-
-        first = next(_matches(current, rules), None)
+            probe_limit = min(remaining, MAX_REWRITE_APPLICATIONS)
+        first = next(_matches(current, rules, probe_limit), None)
         if first is None:
             return current, "NORMAL_FORM", steps, None
-        position, index, redex, substitution = first
+        probes, position, index, redex, substitution = first
         rule = rules[index]
         if remaining is not None:
             sizes = {
@@ -859,13 +865,14 @@ def normal_form(
             }
             replacement_nodes = _expanded_node_count(rule.rhs, sizes)
             remaining -= (
-                source_nodes
+                probes
+                + source_nodes
                 - _term_node_count(redex)
                 + replacement_nodes
                 + sum(sizes.values())
             )
             if remaining < 0:
-                raise ValueError(
+                raise _NormalizationBudgetError(
                     "normal-form cumulative result nodes exceed the supported bound"
                 )
         application = _apply_match(current, rule, position, index, substitution)

@@ -471,6 +471,26 @@ class TestRewriteStep:
 
 
 class TestNormalForm:
+    @pytest.mark.parametrize("rule_count", [32, 33, 64])
+    def test_root_match_cost_depends_on_probes_actually_visited(
+        self, rule_count: int
+    ) -> None:
+        rule = RewriteRule(lhs=_app(0, _var(0), _var(1)), rhs=_app(1))
+        source = _complete_tree(0, _app(1), 2, 6)
+        result = term_rewriting.normal_form_result(
+            _signature(2, 0),
+            source,
+            (rule,) * rule_count,
+            "LEFTMOST_OUTERMOST_RULE_ORDER",
+            1,
+        )
+        assert (result.status, result.steps, result.term, result.next_step) == (
+            "NORMAL_FORM",
+            1,
+            _app(1),
+            None,
+        )
+
     @pytest.mark.parametrize("depth", [1, 3, MAX_TERM_DEPTH - 1])
     @pytest.mark.parametrize("limit", [1, 3])
     def test_first_rule_controls_the_prefix_and_exact_stop(
@@ -537,6 +557,25 @@ class TestNormalForm:
         if not keep_next:
             payload["next_step"] = None
         with _validation_error("term_rewriting.normal_form_shape"):
+            NormalFormResult.model_validate(payload)
+
+    @pytest.mark.parametrize(
+        "field,value", [("rule_index", 1), ("position", [-1]), ("position", [1])]
+    )
+    def test_pending_step_must_address_the_declared_rule_and_final_term(
+        self, field: str, value: object
+    ) -> None:
+        rule = RewriteRule(lhs=_app(0, _var(0)), rhs=_var(0))
+        result = term_rewriting.normal_form_result(
+            _signature(1, 0),
+            _app(0, _app(0, _app(1))),
+            (rule,),
+            "LEFTMOST_OUTERMOST_RULE_ORDER",
+            1,
+        )
+        payload = result.model_dump(mode="json")
+        payload["next_step"][field] = value
+        with _validation_error("term_rewriting.normal_form_next_step"):
             NormalFormResult.model_validate(payload)
 
 
@@ -1603,7 +1642,7 @@ class TestDeepTermTraversal:
         replacement = _app(9)
         spliced = _replace_at_position(subject, (0,) * 1500, replacement)
         assert term_at_position(spliced, (0,) * 1500) == replacement
-        assert len(_positions(subject)) == 1501
+        assert sum(1 for _ in _positions(subject)) == 1501
         assert len(_nonvariable_positions(subject)) == 1500
 
 
@@ -1729,10 +1768,11 @@ class TestValidation:
     def test_normal_form_cumulative_result_nodes_are_bounded(self) -> None:
         rule = RewriteRule(lhs=_app(0, _var(0)), rhs=_app(0, _var(0)))
         term = _app(0, _app(1))
-        rules = (rule,) * 64
+        miss = RewriteRule(lhs=_app(1), rhs=_app(1))
+        rules = (miss,) * 63 + (rule,)
         # The operation must account for the complete bounded prefix, not just
         # the final term and open next step.
-        with pytest.raises(OperationDomainValidationError) as caught:
+        with pytest.raises(OperationResourceAdmissionError) as caught:
             compute_normal_form(
                 NormalFormRequest(
                     signature=_signature(1, 0),

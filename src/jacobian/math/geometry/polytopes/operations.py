@@ -80,6 +80,7 @@ from jacobian.math.geometry.polytopes._rational_geometry import (
     recession_cone_is_trivial,
     vertices_from_halfspaces,
 )
+from jacobian.math.geometry.polytopes._support_profile import support_profile
 from jacobian.math.geometry.polytopes.values import (
     MAX_RATIONAL_POLYTOPE_DIMENSION,
     Halfspace,
@@ -529,32 +530,6 @@ def require_full_dimensional_extreme_vertices(polytope: RationalVPolytope) -> No
         raise ValueError("V-polytope vertices must all be exact extreme vertices")
 
 
-def support_data(
-    polytope: RationalVPolytope,
-    covector: RationalCovector,
-) -> tuple[Fraction, tuple[RationalPolytopeVertex, ...]]:
-    """Return the exact support value and complete maximizing vertex family."""
-
-    values = tuple(
-        sum(
-            (
-                coordinate.as_fraction() * component.as_fraction()
-                for coordinate, component in zip(
-                    vertex.coordinates, covector.components, strict=True
-                )
-            ),
-            Fraction(0),
-        )
-        for vertex in polytope.vertices
-    )
-    maximum = max(values)
-    return maximum, tuple(
-        vertex
-        for vertex, value in zip(polytope.vertices, values, strict=True)
-        if value == maximum
-    )
-
-
 def _project_facet(
     facet_points: list[list[Rational]], dim: int
 ) -> list[list[Rational]]:
@@ -757,7 +732,7 @@ def polytope_support(
 
     require_support_components_within_envelope(polytope, covector)
     require_full_dimensional_extreme_vertices(polytope)
-    value, vertices = support_data(polytope, covector)
+    value, vertices = support_profile(polytope, covector)
     from jacobian.math.geometry.polytopes._models import RationalExposedFace
 
     return PolytopeSupportResult._from_kernel(

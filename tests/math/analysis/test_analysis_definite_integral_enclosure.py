@@ -703,28 +703,34 @@ def test_structural_validation_rejects_an_invalid_partition_path() -> None:
         _validate_json(DefiniteIntegralEnclosureResult, payload)
 
 
-def test_result_deserialization_does_not_replay_computed_math(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import jacobian.math.analysis._definite_integral_enclosure as integral
+@pytest.mark.parametrize("sign", (-1, 1))
+def test_decoded_integral_binds_contributions_sum_and_target(sign: int) -> None:
+    result = _run(_const(sign), lower=Fraction(-1, 3), upper=Fraction(2, 3))
+    assert isinstance(result.outcome, DefiniteIntegralTargetMet)
+    assert result.outcome.enclosure.lower.as_fraction() == sign
+    assert result.outcome.enclosure.upper.as_fraction() == sign
 
-    result = _run(_var(), max_leaves=4)
+    payload = result.model_dump(mode="json")
+    assert _validate_json(DefiniteIntegralEnclosureResult, payload) == result
+    zero = {"mantissa": "0", "exponent": 0}
+    for field in ("contribution", "sum"):
+        forged = deepcopy(payload)
+        if field == "contribution":
+            forged["outcome"]["leaves"][0]["contribution"] = {
+                "lower": zero,
+                "upper": zero,
+            }
+        else:
+            forged["outcome"]["enclosure"] = {"lower": zero, "upper": zero}
+        with pytest.raises(ValidationError):
+            _validate_json(DefiniteIntegralEnclosureResult, forged)
 
-    def replayed(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("computed mathematics was replayed during deserialization")
-
-    for name in (
-        "_interval_at_path",
-        "_leaf_contribution",
-        "_summed_enclosure",
-        "_target_met",
-    ):
-        monkeypatch.setattr(integral, name, replayed)
-
-    parsed = _validate_json(
-        DefiniteIntegralEnclosureResult, result.model_dump(mode="json")
-    )
-    assert parsed == result
+    unfinished = _run(_var(), target_mantissa=0, target_exponent=0, max_leaves=2)
+    forged = unfinished.model_dump(mode="json")
+    assert forged["outcome"]["status"] == "BUDGET_EXHAUSTED"
+    forged["outcome"]["status"] = "TARGET_MET"
+    with pytest.raises(ValidationError):
+        _validate_json(DefiniteIntegralEnclosureResult, forged)
 
 
 def test_result_rejects_a_leaf_deeper_than_the_requested_budget() -> None:

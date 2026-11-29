@@ -8,7 +8,7 @@ from typing import Any
 
 import networkx as nx
 
-from jacobian._exact import CanonicalRational
+from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS, CanonicalRational
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
@@ -254,7 +254,9 @@ def _admit_terminals(
         )
 
 
-def _admit_min_cost_flow(graph: CostedFlowGraph, demands: tuple[int, ...]) -> None:
+def _admit_min_cost_flow(
+    graph: CostedFlowGraph, demands: tuple[int, ...]
+) -> tuple[int, int]:
     if graph.vertex_count * (graph.vertex_count + len(graph.edges)) > 64 * (64 + 512):
         raise OperationDomainValidationError(
             location=("graph",),
@@ -267,6 +269,12 @@ def _admit_min_cost_flow(graph: CostedFlowGraph, demands: tuple[int, ...]) -> No
             code="graph.demands_length_must_match_vertex_count",
             message="demands length must match vertex_count",
         )
+    if any(type(demand) is not int for demand in demands):
+        raise OperationDomainValidationError(
+            location=("demands",),
+            code="graph.flow.integer_demands",
+            message="flow demands must be integers",
+        )
     if sum(demands) != 0:
         raise OperationDomainValidationError(
             location=("demands",),
@@ -274,13 +282,14 @@ def _admit_min_cost_flow(graph: CostedFlowGraph, demands: tuple[int, ...]) -> No
             message="demands must sum to zero",
         )
     try:
-        _bounded_denominator_scale(
+        flow_scale = _bounded_denominator_scale(
             tuple(edge.capacity.as_integer_ratio()[1] for edge in graph.edges),
             "capacity",
         )
-        _bounded_denominator_scale(
+        cost_scale = _bounded_denominator_scale(
             tuple(edge.cost.as_integer_ratio()[1] for edge in graph.edges), "cost"
         )
+        return flow_scale, cost_scale
     except ValueError as exc:
         raise OperationResourceAdmissionError(
             location=("graph", "edges"),
@@ -365,19 +374,52 @@ def edge_disjoint_paths(
         return ()
 
 
+def _min_cost_output(value: Fraction) -> CanonicalRational:
+    # Check the reduced components. An unreduced objective can be much larger
+    # than the exact rational returned to the caller.
+    largest = max(abs(value.numerator), value.denominator)
+    if (
+        largest.bit_length() > 3 * MAX_CANONICAL_RATIONAL_DIGITS
+        and largest >= 10**MAX_CANONICAL_RATIONAL_DIGITS
+    ):
+        raise OperationResourceAdmissionError(
+            location=("graph", "edges"),
+            code="graph.flow.result_height_bound",
+            message="minimum-cost flow result exceeds the canonical rational height bound",
+        )
+    return _rational(value)
+
+
 def min_cost_flow(
     graph: CostedFlowGraph, demands: tuple[int, ...]
 ) -> tuple[CanonicalRational, bool, tuple[FlowEdgeResult, ...]]:
     """Return the exact minimum-cost flow outcome."""
 
-    _admit_min_cost_flow(graph, demands)
+    flow_scale, cost_scale = _admit_min_cost_flow(graph, demands)
     edges = graph.edges
-    flow_scale = _bounded_denominator_scale(
-        tuple(edge.capacity.as_integer_ratio()[1] for edge in edges), "capacity"
-    )
-    cost_scale = _bounded_denominator_scale(
-        tuple(edge.cost.as_integer_ratio()[1] for edge in edges), "cost"
-    )
+    if all(edge.source == edge.target for edge in edges):
+        if any(demands):
+            return _rational(0), False, ()
+        # Self-loops have zero balance at every vertex. Each negative-cost
+        # loop therefore takes its full capacity independently.
+        active = sorted(
+            (edge for edge in edges if edge.cost.num < 0 and edge.capacity.num > 0),
+            key=lambda edge: edge.source,
+        )
+        objective = sum(
+            (edge.cost.as_fraction() * edge.capacity.as_fraction() for edge in active),
+            Fraction(),
+        )
+        return (
+            _min_cost_output(objective),
+            True,
+            tuple(
+                FlowEdgeResult(
+                    source=edge.source, target=edge.target, flow=edge.capacity
+                )
+                for edge in active
+            ),
+        )
     network: nx.DiGraph[Any] = nx.DiGraph()
     network.add_nodes_from(range(graph.vertex_count))
     for node in range(graph.vertex_count):
@@ -399,14 +441,14 @@ def min_cost_flow(
         FlowEdgeResult(
             source=u,
             target=v,
-            flow=_rational(Fraction(int(amount), flow_scale)),
+            flow=_min_cost_output(Fraction(int(amount), flow_scale)),
         )
         for u, targets in flow_dict.items()
         for v, amount in targets.items()
         if amount != 0
     )
     total_cost = Fraction(int(flow_cost_int), flow_scale * cost_scale)
-    return _rational(total_cost), True, flow_edges
+    return _min_cost_output(total_cost), True, flow_edges
 
 
 def _admitted_terminals(

@@ -5,7 +5,7 @@ from __future__ import annotations
 from math import gcd
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictInt, model_validator
 from pydantic_core import PydanticCustomError
 
 from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS, CanonicalRational
@@ -284,7 +284,7 @@ class CostedFlowGraph(StrictModel):
 
 class MinCostFlowRequest(StrictModel):
     graph: CostedFlowGraph
-    demands: tuple[int, ...] = Field(default=(), max_length=128)
+    demands: tuple[StrictInt, ...] = Field(default=(), max_length=128)
 
 
 class BipartiteDegreeRequirements(StrictModel):
@@ -392,7 +392,7 @@ class MinCostFlowResult(StrictModel):
     """
 
     graph: CostedFlowGraph
-    demands: tuple[int, ...] = Field(default=(), max_length=128)
+    demands: tuple[StrictInt, ...] = Field(default=(), max_length=128)
     total_cost: CanonicalRational
     flow_edges: tuple[FlowEdgeResult, ...] = Field(default=())
     feasible: bool

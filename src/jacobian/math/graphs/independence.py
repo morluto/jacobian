@@ -6,6 +6,7 @@ from typing import Literal, Self
 
 from pydantic import Field, StrictInt, model_validator
 
+from jacobian._execution import lease_operation_phases, require_execution_deadline
 from jacobian._models import StrictModel
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.graphs._independence_checks import _check_optimality, _Optimality
@@ -209,21 +210,37 @@ def verify_independence_number(
     resource_budget: IndependenceNumberBudget | None = None,
 ) -> bool:
     """Check an optimum claim, escalating unresolved components to exact feasibility."""
+    budget = resource_budget or IndependenceNumberBudget()
+    stdout_limit = 8192
+    lease = lease_operation_phases(
+        budget.wall_seconds,
+        admitted_response_bytes=stdout_limit,
+        validation_work=0,
+    )
+    deadline = lease.operation_deadline
     try:
         claim._require_result_shape()
     except ValueError:
+        require_execution_deadline(deadline)
         return False
     if claim.status != "EXACT" or claim.optimum_value is None:
+        require_execution_deadline(deadline)
         return False
-    budget = resource_budget or IndependenceNumberBudget()
     _require_admitted_request(claim.graph, budget)
     evidence = _check_optimality(claim.graph, claim.witness_vertices)
+    require_execution_deadline(deadline)
     if evidence is not _Optimality.UNRESOLVED:
         return evidence is _Optimality.ESTABLISHED
 
     from jacobian.math.graphs._independence_z3 import _verify_upper_bound
 
-    return _verify_upper_bound(claim.graph, claim.optimum_value, budget)
+    return _verify_upper_bound(
+        claim.graph,
+        claim.optimum_value,
+        lease=lease,
+        wall_seconds=budget.wall_seconds,
+        stdout_limit=stdout_limit,
+    )
 
 
 __all__ = [

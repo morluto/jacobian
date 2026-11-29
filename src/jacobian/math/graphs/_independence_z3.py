@@ -14,7 +14,7 @@ from jacobian._execution import (
     BackendFailureReason,
     OperationBackendError,
     OperationExecutionTimeoutError,
-    execution_deadline,
+    OperationPhaseLease,
     lease_operation_phases,
     remaining_timeout_ms,
     request_checkpoint,
@@ -33,6 +33,7 @@ from jacobian.math.graphs.independence import (
 )
 from jacobian.math.graphs.values import SimpleUndirectedGraph
 from jacobian.process import (
+    BoundedProcessResult,
     ProcessResourceLimits,
     check_bounded_process_result,
     decode_checked_worker_output,
@@ -254,39 +255,16 @@ def solve_independence_number_values(
         validation_work=_validation_work(graph),
     )
     deadline = lease.operation_deadline
-    try:
-        with TemporaryDirectory(prefix="jacobian-graph-independence-") as directory:
-            remaining_seconds = lease.backend_deadline - time.monotonic()
-            if remaining_seconds <= 0:
-                raise OperationExecutionTimeoutError("operation deadline expired")
-            completed = run_bounded_process(
-                [sys.executable, str(_INDEPENDENCE_WORKER)],
-                input_bytes=json.dumps(
-                    {
-                        "_deadline": lease.backend_deadline,
-                        "graph": graph.model_dump(mode="json"),
-                        "resource_budget": resource_budget.model_dump(mode="json"),
-                        "canonicalize_witness": canonicalize_witness,
-                    },
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                ).encode("utf-8"),
-                timeout_seconds=remaining_seconds,
-                environment=worker_environment(locale="C.UTF-8"),
-                stdout_limit=stdout_limit,
-                stderr_limit=_WORKER_ERROR_BYTES,
-                resource_limits=ProcessResourceLimits(
-                    cpu_seconds=max(1, math.ceil(resource_budget.wall_seconds)),
-                    address_space_bytes=_WORKER_ADDRESS_SPACE_BYTES,
-                    file_size_bytes=_WORKER_FILE_SIZE_BYTES,
-                ),
-                cwd=directory,
-            )
-    except OSError as exc:
-        require_execution_deadline(deadline)
-        raise OperationBackendError(BackendFailureReason.STARTUP) from exc
-    check_bounded_process_result(completed)
-    require_execution_deadline(deadline)
+    completed = _run_independence_worker(
+        {
+            "graph": graph.model_dump(mode="json"),
+            "resource_budget": resource_budget.model_dump(mode="json"),
+            "canonicalize_witness": canonicalize_witness,
+        },
+        lease,
+        wall_seconds=resource_budget.wall_seconds,
+        stdout_limit=stdout_limit,
+    )
     try:
 
         def decode(response: Any) -> IndependenceNumberResult:
@@ -310,13 +288,83 @@ def solve_independence_number_values(
         raise OperationBackendError(BackendFailureReason.MALFORMED_RESPONSE) from exc
 
 
+def _run_independence_worker(
+    payload: dict[str, Any],
+    lease: OperationPhaseLease,
+    *,
+    wall_seconds: int,
+    stdout_limit: int,
+) -> BoundedProcessResult:
+    deadline = lease.operation_deadline
+    try:
+        with TemporaryDirectory(prefix="jacobian-graph-independence-") as directory:
+            input_bytes = json.dumps(
+                {"_deadline": lease.backend_deadline, **payload},
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+            remaining_seconds = lease.backend_deadline - time.monotonic()
+            if remaining_seconds <= 0:
+                raise OperationExecutionTimeoutError("operation deadline expired")
+            completed = run_bounded_process(
+                [sys.executable, str(_INDEPENDENCE_WORKER)],
+                input_bytes=input_bytes,
+                timeout_seconds=remaining_seconds,
+                environment=worker_environment(locale="C.UTF-8"),
+                stdout_limit=stdout_limit,
+                stderr_limit=_WORKER_ERROR_BYTES,
+                resource_limits=ProcessResourceLimits(
+                    cpu_seconds=max(1, math.ceil(wall_seconds)),
+                    address_space_bytes=_WORKER_ADDRESS_SPACE_BYTES,
+                    file_size_bytes=_WORKER_FILE_SIZE_BYTES,
+                ),
+                cwd=directory,
+            )
+    except OSError as exc:
+        require_execution_deadline(deadline)
+        raise OperationBackendError(BackendFailureReason.STARTUP) from exc
+    check_bounded_process_result(completed)
+    require_execution_deadline(deadline)
+    return completed
+
+
 def _verify_upper_bound(
     graph: SimpleUndirectedGraph,
     claimed: int,
-    resource_budget: IndependenceNumberBudget,
+    *,
+    lease: OperationPhaseLease,
+    wall_seconds: int,
+    stdout_limit: int,
+) -> bool:
+    """Check strictly larger witnesses under the original verification deadline."""
+    deadline = lease.operation_deadline
+    completed = _run_independence_worker(
+        {"graph": graph.model_dump(mode="json"), "claimed_optimum": claimed},
+        lease,
+        wall_seconds=wall_seconds,
+        stdout_limit=stdout_limit,
+    )
+
+    def decode(response: Any) -> bool:
+        if type(response) is not bool:
+            raise ValueError("independence verification response must be a boolean")
+        return response
+
+    result = decode_checked_worker_output(
+        completed.stdout,
+        decode_result=decode,
+        checkpoint=lambda: require_execution_deadline(deadline),
+        max_frame_bytes=stdout_limit,
+    )
+    require_execution_deadline(deadline)
+    return result
+
+
+def _verify_upper_bound_kernel(
+    graph: SimpleUndirectedGraph,
+    claimed: int,
 ) -> bool:
     """Decide whether a strictly larger feasible set exists, without optimizing."""
-    deadline = execution_deadline(resource_budget.wall_seconds)
     import z3
 
     variables = {
@@ -333,10 +381,9 @@ def _verify_upper_bound(
     solver.add(
         z3.Sum([z3.If(selected, 1, 0) for selected in variables.values()]) > claimed
     )
-    require_execution_deadline(deadline)
-    solver.set(timeout=max(1, math.floor((deadline - time.monotonic()) * 1000)))
+    solver.set(timeout=remaining_timeout_ms(120_000))
     outcome = solver.check()
-    require_execution_deadline(deadline)
+    request_checkpoint("after graph independence verification")
     if outcome == z3.unknown:
         raise OperationExecutionTimeoutError(
             "independence-number verification did not finish"

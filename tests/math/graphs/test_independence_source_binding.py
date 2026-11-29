@@ -5,15 +5,19 @@ from __future__ import annotations
 import copy
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from itertools import combinations
 from pathlib import Path
+from time import monotonic
 
 import pytest
 from pydantic import ValidationError
 
 from jacobian._execution import (
     OperationBackendError,
+    OperationExecutionCancelledError,
     OperationExecutionTimeoutError,
+    request_execution,
 )
 from jacobian._worker_protocol import (
     encode_worker_result_frame,
@@ -625,7 +629,9 @@ def test_improving_one_component_refutes_a_feasible_optimum(
         solve_independence_number(request)
 
 
-def test_explicit_verifier_proves_and_refutes_large_nonbipartite_optima() -> None:
+def test_explicit_verifier_proves_and_refutes_large_nonbipartite_optima(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     vertices = tuple(f"v{i:02}" for i in range(15))
     edges = tuple(
         sorted(
@@ -651,7 +657,7 @@ def test_explicit_verifier_proves_and_refutes_large_nonbipartite_optima() -> Non
         any(pair in edges for pair in combinations(group, 2))
         for group in combinations(vertices, 9)
     )
-    assert genuine.optimum_value == 8 and verify_independence_number(genuine)
+    assert genuine.optimum_value == 8
     payload = genuine.model_dump(mode="json")
     payload.update(
         optimum_value=7,
@@ -661,7 +667,30 @@ def test_explicit_verifier_proves_and_refutes_large_nonbipartite_optima() -> Non
         witness_vertices=[vertices[i] for i in (1, 4, 5, 7, 9, 11, 13)],
     )
     claim = IndependenceNumberResult.model_validate_json(json.dumps(payload))
-    assert not verify_independence_number(claim)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        verified = pool.submit(verify_independence_number, genuine)
+        refuted = pool.submit(verify_independence_number, claim)
+        assert verified.result() is True
+        assert refuted.result() is False
+
+    monkeypatch.setattr(
+        z3_backend,
+        "run_bounded_process",
+        lambda *_args, **_kwargs: _completed(returncode=None, cancelled=True),
+    )
+    with pytest.raises(OperationExecutionCancelledError):
+        verify_independence_number(genuine)
+
+
+def test_expired_verification_cannot_return_a_small_graph_claim() -> None:
+    graph = _path_graph()
+    genuine = solve_independence_number(IndependenceNumberRequest(graph=graph))
+    started = monotonic()
+    with (
+        request_execution(started - 1, outer_deadline=started),
+        pytest.raises(OperationExecutionTimeoutError),
+    ):
+        verify_independence_number(genuine)
 
 
 def test_large_bipartite_optimum_is_checked_during_decoding() -> None:

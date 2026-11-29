@@ -4,8 +4,8 @@ from fractions import Fraction
 
 import pytest
 
-from jacobian.math.lattices._hnf import HERMITE_NORMAL_FORM_OPERATION
 from jacobian.math.lattices._hnf_bounds import admit_hermite_normal_form
+from jacobian.math.lattices._row_reduction import HERMITE_NORMAL_FORM_OPERATION
 
 
 def _determinant(entries: tuple[tuple[int, ...], ...]) -> Fraction:

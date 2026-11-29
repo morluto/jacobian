@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import combinations, pairwise
 from pathlib import Path
 from time import monotonic
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -36,6 +37,7 @@ from jacobian.math.graphs.values import SimpleUndirectedGraph
 from jacobian.process import (
     BoundedProcessResult,
     ProcessResourceLimits,
+    run_bounded_process,
 )
 
 
@@ -803,6 +805,25 @@ def test_explicit_verifier_proves_and_refutes_large_nonbipartite_optima(
         refuted = pool.submit(verify_independence_number, claim)
         assert verified.result() is True
         assert refuted.result() is False
+
+    for candidate, evidence in (
+        (claim, True),
+        (claim, {"refutation": "0"}),
+        (genuine, False),
+        (genuine, {"larger_witness": list(cycle[:9])}),
+    ):
+
+        def replace_evidence(
+            *args: Any, response: object = evidence, **kwargs: Any
+        ) -> BoundedProcessResult:
+            completed = run_bounded_process(*args, **kwargs)
+            assert completed.returncode == 0
+            return _completed(stdout=encode_worker_result_frame(response))
+
+        with monkeypatch.context() as worker:
+            worker.setattr(z3_backend, "run_bounded_process", replace_evidence)
+            with pytest.raises(OperationBackendError):
+                verify_independence_number(candidate)
 
     monkeypatch.setattr(
         z3_backend,

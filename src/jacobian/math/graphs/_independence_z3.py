@@ -29,11 +29,17 @@ from jacobian.math.graphs._independence_checks import (
     _Optimality,
     _validation_work,
 )
+from jacobian.math.graphs._independence_threshold import (
+    MAX_REFUTATION_BYTES,
+    REFUTATION_FILE_BYTES,
+    independent_set_cnf,
+)
 from jacobian.math.graphs.independence import (
     IndependenceNumberBudget,
     IndependenceNumberResult,
 )
 from jacobian.math.graphs.values import SimpleUndirectedGraph
+from jacobian.math.logic._rup import require_rup_refutation
 from jacobian.process import (
     BoundedProcessResult,
     ProcessResourceLimits,
@@ -46,7 +52,6 @@ from jacobian.process import (
 _INDEPENDENCE_WORKER = Path(__file__).with_name("_independence_z3_worker.py")
 _WORKER_ERROR_BYTES = 16_384
 _WORKER_ADDRESS_SPACE_BYTES = 1_536 * 1024 * 1024
-_WORKER_FILE_SIZE_BYTES = 1_024 * 1_024
 
 
 def _independence_worker_stdout_limit(graph: SimpleUndirectedGraph) -> int:
@@ -293,7 +298,7 @@ def _run_independence_worker(
                 resource_limits=ProcessResourceLimits(
                     cpu_seconds=max(1, math.ceil(wall_seconds)),
                     address_space_bytes=_WORKER_ADDRESS_SPACE_BYTES,
-                    file_size_bytes=_WORKER_FILE_SIZE_BYTES,
+                    file_size_bytes=REFUTATION_FILE_BYTES,
                 ),
                 cwd=directory,
             )
@@ -312,6 +317,7 @@ def _verify_upper_bound(
     lease: OperationPhaseLease,
     wall_seconds: int,
     stdout_limit: int,
+    work_limit: int,
 ) -> bool:
     """Check strictly larger witnesses under the original verification deadline."""
     deadline = lease.operation_deadline
@@ -322,47 +328,47 @@ def _verify_upper_bound(
         stdout_limit=stdout_limit,
     )
 
-    def decode(response: Any) -> bool:
-        if type(response) is not bool:
-            raise ValueError("independence verification response must be a boolean")
-        return response
+    def checkpoint() -> None:
+        request_checkpoint("during independence verification", lease=lease)
+
+    def decode(response: object) -> bool:
+        if isinstance(response, dict) and len(response) == 1:
+            if "larger_witness" in response:
+                witness = response["larger_witness"]
+                if (
+                    not isinstance(witness, list)
+                    or not claimed < len(witness) <= len(graph.vertices)
+                    or any(
+                        not isinstance(vertex, str) or vertex not in graph.vertices
+                        for vertex in witness
+                    )
+                ):
+                    raise ValueError("invalid independent-set counterexample")
+                selected = set(witness)
+                if len(selected) != len(witness) or any(
+                    left in selected and right in selected
+                    for left, right in graph.edges
+                ):
+                    raise ValueError("counterexample is not an independent vertex set")
+                return False
+            refutation = response.get("refutation")
+            if isinstance(refutation, str) and len(refutation) <= MAX_REFUTATION_BYTES:
+                axis, clauses = independent_set_cnf(graph, claimed + 1)
+                require_rup_refutation(
+                    clauses,
+                    len(axis),
+                    refutation,
+                    work_limit=work_limit,
+                    checkpoint=checkpoint,
+                )
+                return True
+        raise ValueError("independence verification requires a witness or refutation")
 
     result = decode_checked_worker_output(
         completed.stdout,
         decode_result=decode,
-        checkpoint=lambda: require_execution_deadline(deadline),
+        checkpoint=checkpoint,
         max_frame_bytes=stdout_limit,
     )
     require_execution_deadline(deadline)
     return result
-
-
-def _verify_upper_bound_kernel(
-    graph: SimpleUndirectedGraph,
-    claimed: int,
-) -> bool:
-    """Decide whether a strictly larger feasible set exists, without optimizing."""
-    import z3
-
-    variables = {
-        vertex: z3.Bool(f"selected_{index}")
-        for index, vertex in enumerate(graph.vertices)
-    }
-    solver = z3.Solver()
-    solver.add(
-        *(
-            z3.Or(z3.Not(variables[left]), z3.Not(variables[right]))
-            for left, right in graph.edges
-        )
-    )
-    solver.add(
-        z3.Sum([z3.If(selected, 1, 0) for selected in variables.values()]) > claimed
-    )
-    solver.set(timeout=remaining_timeout_ms(120_000))
-    outcome = solver.check()
-    request_checkpoint("after graph independence verification")
-    if outcome == z3.unknown:
-        raise OperationExecutionTimeoutError(
-            "independence-number verification did not finish"
-        )
-    return bool(outcome == z3.unsat)

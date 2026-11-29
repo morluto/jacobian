@@ -1174,24 +1174,28 @@ def test_symbolic_eigenvalues_of_constant_matrix() -> None:
 
 
 @pytest.mark.parametrize(
-    "operation_id",
-    (
-        "matrix.symbolic.determinant.compute",
-        "matrix.symbolic.characteristic_polynomial.compute",
-        "matrix.symbolic.eigenvalues.compute",
-    ),
+    "operation", ["rank", "determinant", "characteristic_polynomial", "eigenvalues"]
 )
-def test_square_only_descriptors_reject_rectangular_input(operation_id: str) -> None:
-    operation = next(tool for tool in TOOLS if tool.operation_id == operation_id)
-    with pytest.raises(ValidationError):
-        operation.request_type.model_validate(
-            {
+def test_symbolic_matrix_request_shape(operation: str) -> None:
+    tool = next(
+        tool
+        for tool in TOOLS
+        if tool.operation_id == f"matrix.symbolic.{operation}.compute"
+    )
+    entry = _constant(1).model_dump()
+    for rows in range(1, 9):
+        for columns in range(1, 9):
+            payload = {
                 "matrix": {
                     "variables": [],
-                    "entries": [[_constant(1).model_dump(), _constant(2).model_dump()]],
+                    "entries": [[entry] * columns for _ in range(rows)],
                 }
             }
-        )
+            if rows == columns or operation == "rank":
+                tool.request_type.model_validate(payload)
+            else:
+                with pytest.raises(ValidationError, match="square"):
+                    tool.request_type.model_validate(payload)
 
 
 def test_rectangular_matrix_is_accepted_only_by_rank_contract() -> None:

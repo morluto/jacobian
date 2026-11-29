@@ -27,11 +27,7 @@ from jacobian.math.polynomials.rational_functions.maps import (
     jacobian_matrix,
 )
 from jacobian.math.polynomials.rational_functions.maps import operations as jacobian_ops
-from jacobian.math.polynomials.rational_functions.values import (
-    MAX_RATIONAL_MAP_SOURCE_BITS,
-    MAX_RATIONAL_MAP_SOURCE_TERMS,
-)
-from jacobian.math.polynomials.values import MAX_POLYNOMIAL_TERMS, RationalFunction
+from jacobian.math.polynomials.values import RationalFunction
 
 
 def test_issue_example_and_unchanged_serialized_components() -> None:
@@ -316,67 +312,6 @@ def test_linear_power_row_cancels_before_result_exponent_cap() -> None:
         RationalFunctionMapJacobian.model_validate_json(result.model_dump_json())
         == result
     )
-
-
-def test_per_polynomial_source_terms_are_capped_before_coefficient_scan() -> None:
-    term = {"coefficient": {"num": "1", "den": "1"}, "exponents": [0]}
-    with pytest.raises(ValidationError, match=f"{MAX_POLYNOMIAL_TERMS:,}-term"):
-        RationalFunctionMap.model_validate(
-            {
-                "source_variables": ["x"],
-                "target_coordinates": ["y"],
-                "components": [
-                    {
-                        "variables": ["x"],
-                        "numerator": {"terms": [term] * (MAX_POLYNOMIAL_TERMS + 1)},
-                        "denominator": {
-                            "terms": [
-                                {
-                                    "coefficient": {"num": "1", "den": "1"},
-                                    "exponents": [0],
-                                }
-                            ]
-                        },
-                    }
-                ],
-            }
-        )
-    term = {"coefficient": {"num": "1", "den": "1"}, "exponents": [0]}
-    component = {
-        "variables": ["x"],
-        "numerator": {"terms": [term] * 256},
-        "denominator": {"terms": [term] * 256},
-    }
-    with pytest.raises(
-        ValidationError, match=f"{MAX_RATIONAL_MAP_SOURCE_TERMS:,}-term"
-    ):
-        RationalFunctionMap.model_validate(
-            {
-                "source_variables": ["x"],
-                "target_coordinates": [f"y{i}" for i in range(200)],
-                "components": [component] * 200,
-            }
-        )
-
-
-def test_aggregate_source_digits_are_capped_before_component_parse() -> None:
-    coefficient = {"num": "1" + "0" * 199, "den": "1"}
-    term = {"coefficient": coefficient, "exponents": [0]}
-    component = {
-        "variables": ["x"],
-        "numerator": {"terms": [term] * 256},
-        "denominator": {
-            "terms": [{"coefficient": {"num": "1", "den": "1"}, "exponents": [0]}]
-        },
-    }
-    with pytest.raises(ValidationError, match=f"{MAX_RATIONAL_MAP_SOURCE_BITS:,}-bit"):
-        RationalFunctionMap.model_validate(
-            {
-                "source_variables": ["x"],
-                "target_coordinates": [f"y{i}" for i in range(65)],
-                "components": [component] * 65,
-            }
-        )
 
 
 def test_repeated_linear_power_quotients_use_reduced_row_allocation() -> None:

@@ -1,9 +1,11 @@
 """Canonical coordinate maps over the rational-function field."""
 
+from collections.abc import Iterator
 from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
+from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS
 from jacobian._models import StrictModel, canonicalize_json_containers
 from jacobian.canonical import parse_canonical_integer
 from jacobian.math.polynomials._retained_fields import sparse_fields
@@ -28,12 +30,11 @@ def _raw_coefficient_bits(coefficient: object) -> int:
         for key in ("num", "den"):
             component = coefficient.get(key)
             if isinstance(component, str):
-                if (
-                    len(component.removeprefix("-"))
-                    > MAX_RATIONAL_FUNCTION_COEFFICIENT_DIGITS
-                ):
+                # Aggregate admission precedes validation of each fraction.
+                # The shared codec can price decimals beyond the host's int limit.
+                if len(component.removeprefix("-")) > MAX_CANONICAL_RATIONAL_DIGITS:
                     raise ValueError(
-                        "rational-map coefficient exceeds the exact decimal digit bound"
+                        "rational-map coefficient exceeds the exact scalar codec"
                     )
                 bits += abs(parse_canonical_integer(component)).bit_length() or 1
             elif type(component) is int:
@@ -56,17 +57,15 @@ def _raw_polynomial_terms(polynomial: object) -> object:
     return None
 
 
-def _raw_polynomial_bits(polynomial: object) -> int:
+def _raw_polynomial_coefficient_bits(polynomial: object) -> Iterator[int]:
     terms = _raw_polynomial_terms(polynomial)
     if not isinstance(terms, (list, tuple)):
-        return 0
-    bits = 0
+        return
     for term in terms:
         if isinstance(term, dict):
-            bits += _raw_coefficient_bits(term.get("coefficient"))
+            yield _raw_coefficient_bits(term.get("coefficient"))
         elif hasattr(term, "coefficient"):
-            bits += _raw_coefficient_bits(term.coefficient)
-    return bits
+            yield _raw_coefficient_bits(term.coefficient)
 
 
 def _reject_oversize_polynomial_terms(count: int) -> None:
@@ -106,11 +105,12 @@ def _reject_oversize_map_components(components: object) -> None:
             total += count
             _reject_oversize_aggregate_terms(total)
         for polynomial in polynomials:
-            bits += _raw_polynomial_bits(polynomial)
-            if bits > MAX_RATIONAL_MAP_SOURCE_BITS:
-                raise ValueError(
-                    "rational-map components exceed the 8,388,608-bit source envelope"
-                )
+            for coefficient_bits in _raw_polynomial_coefficient_bits(polynomial):
+                bits += coefficient_bits
+                if bits > MAX_RATIONAL_MAP_SOURCE_BITS:
+                    raise ValueError(
+                        "rational-map components exceed the 8,388,608-bit source envelope"
+                    )
 
 
 class RationalFunctionMap(StrictModel):

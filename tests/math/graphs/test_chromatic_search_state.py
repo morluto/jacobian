@@ -64,8 +64,12 @@ def test_chromatic_refutation_admits_dense_graph_with_small_color_classes() -> N
         for left, right in combinations(range(24), 2)
         if right not in complement.get(left, ())
     )
+    # This regression exercises proof work independently of runner scheduling.
     request = GraphChromaticNumberRequest.model_validate(
-        {"graph": {"vertices": vertices, "edges": edges}}
+        {
+            "graph": {"vertices": vertices, "edges": edges},
+            "resource_budget": {"wall_seconds": 20},
+        }
     )
 
     result = owner.CHROMATIC_NUMBER_OPERATION.run(request)

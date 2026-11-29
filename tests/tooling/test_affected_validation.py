@@ -29,6 +29,26 @@ def _load() -> ModuleType:
     return module
 
 
+@pytest.mark.parametrize("stub", ["typings/z3/__init__.pyi", "typings/removed.pyi"])
+@pytest.mark.parametrize("other_paths", [(), ("src/jacobian/canonical.py",)])
+def test_stub_changes_typecheck_their_consumers(
+    stub: str, other_paths: tuple[str, ...]
+) -> None:
+    runner = _load()
+    paths = [stub, *other_paths]
+    plan = runner.build_plan(
+        event="pull_request",
+        base_revision="a" * 40,
+        head_revision="b" * 40,
+        changed_paths=paths,
+        repository=ROOT,
+    )
+    commands = runner.commands_for_plan(plan, paths=iter(paths), repository=ROOT)
+    assert [cmd for cmd in commands if cmd[1].startswith("typecheck")] == [
+        ("make", "typecheck")
+    ]
+
+
 def test_public_math_contract_selects_scoped_static_and_dispatch_evidence() -> None:
     runner = _load()
     plan = runner.build_plan(

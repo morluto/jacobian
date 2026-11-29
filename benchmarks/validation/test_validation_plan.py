@@ -130,7 +130,7 @@ def test_non_host_control_utility_has_an_explicit_empty_host_selection(
 
 
 def test_shared_path_policy_remains_conservative(tmp_path: Path) -> None:
-    plan = host_validation_plan(tmp_path, [".github/scripts/_ci_paths.py"], {})
+    plan = host_validation_plan(tmp_path, [".github/scripts/normalize-ci-paths"], {})
 
     assert len(plan.entries) == 4
     assert "full host validation" in plan.reasons[0]

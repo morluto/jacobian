@@ -119,6 +119,7 @@ def commands_for_plan(
     """Return the ordered local commands for one immutable planner result."""
 
     commands: list[tuple[str, ...]] = []
+    paths = tuple(paths)
     static_paths = _static_paths(paths, repository=repository)
     if static_paths:
         rendered_paths = " ".join(static_paths)
@@ -130,7 +131,9 @@ def commands_for_plan(
         for path in static_paths
         if not path.startswith("benchmarks/") or path.startswith("benchmarks/tooling/")
     )
-    if typecheck_paths:
+    if any(path.startswith("typings/") and path.endswith(".pyi") for path in paths):
+        commands.append(("make", "typecheck"))
+    elif typecheck_paths:
         commands.append(
             ("make", "typecheck-scoped", f"PATHS={' '.join(typecheck_paths)}")
         )

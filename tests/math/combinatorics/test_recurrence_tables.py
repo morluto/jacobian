@@ -60,3 +60,23 @@ def test_native_recurrence_table_admission_is_typed() -> None:
             "msg": "table length is outside the bound",
         },
     )
+
+
+def test_perturbing_a_periodic_table_changes_only_two_lagged_residuals() -> None:
+    for lag in range(1, 6):
+        coefficients = ((Fraction(1),), *((Fraction(0),),) * (lag - 1), (Fraction(-1),))
+        for position in range(3 * lag + 1):
+            for delta in (Fraction(0), Fraction(-3, 2)):
+                table = tuple(
+                    Fraction(i % lag - 2) + (delta if i == position else 0)
+                    for i in range(3 * lag + 1)
+                )
+                result = recurrence_table_residuals(coefficients, table)
+                expected = {
+                    i: delta * (int(i == position) - int(i == position + lag))
+                    for i in range(lag, len(table))
+                }
+                assert {
+                    r.index: r.value.as_fraction() for r in result.residuals
+                } == expected
+                assert result.satisfies_recurrence == (not any(expected.values()))

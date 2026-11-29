@@ -781,7 +781,7 @@ def rational_generating_function_coefficients(
             code="combinatorics.generating_function_convention",
             message="unsupported generating-function coefficient convention",
         )
-    if expansion_point != 0:
+    if type(expansion_point) is not int or expansion_point != 0:
         raise OperationDomainValidationError(
             location=("expansion_point",),
             code="combinatorics.generating_function_expansion_point",
@@ -849,6 +849,7 @@ def verify_rational_generating_function_coefficients(
             type(order) is not int
             or not 1 <= order <= MAX_RATIONAL_SERIES_TRUNCATION_ORDER
             or claim.coefficient_convention != "ASCENDING_POWERS_OF_X"
+            or type(claim.expansion_point) is not int
             or claim.expansion_point != 0
             or not isinstance(series, TruncatedSeries)
             or series.variable != "x"

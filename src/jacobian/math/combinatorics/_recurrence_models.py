@@ -168,13 +168,36 @@ class IndexedRationalValue(StrictModel):
         return self
 
 
-class LinearRecurrenceEvaluationResult(StrictModel):
-    coefficient_convention: Literal["A_N_EQUALS_SUM_C_J_TIMES_A_N_MINUS_J_FOR_J_FROM_1"]
+class _RecurrenceProjection(StrictModel):
     scope: Literal["PREFIX", "INDICES"]
     values: tuple[IndexedRationalValue, ...] = Field(
         min_length=1,
         max_length=MAX_LINEAR_RECURRENCE_INDEX + 1,
     )
+
+    @model_validator(mode="after")
+    def require_canonical_projection(self) -> Self:
+        indices = tuple(item.index for item in self.values)
+        if any(left >= right for left, right in pairwise(indices)):
+            raise _recurrence_validation_error(
+                "result indices must be strictly increasing"
+            )
+        if (
+            self.scope == "INDICES"
+            and len(indices) > MAX_LINEAR_RECURRENCE_REQUESTED_INDICES
+        ):
+            raise _recurrence_validation_error(
+                f"INDICES results may contain at most {MAX_LINEAR_RECURRENCE_REQUESTED_INDICES} values"
+            )
+        if self.scope == "PREFIX" and indices != tuple(range(len(indices))):
+            raise _recurrence_validation_error(
+                "PREFIX results must contain consecutive indices from zero"
+            )
+        return self
+
+
+class LinearRecurrenceEvaluationResult(_RecurrenceProjection):
+    coefficient_convention: Literal["A_N_EQUALS_SUM_C_J_TIMES_A_N_MINUS_J_FOR_J_FROM_1"]
 
     @classmethod
     def _from_kernel(
@@ -191,19 +214,6 @@ class LinearRecurrenceEvaluationResult(StrictModel):
             scope=scope,
             values=values,
         )
-
-    @model_validator(mode="after")
-    def require_canonical_projection(self) -> Self:
-        indices = tuple(item.index for item in self.values)
-        if any(left >= right for left, right in pairwise(indices)):
-            raise _recurrence_validation_error(
-                "result indices must be strictly increasing"
-            )
-        if self.scope == "PREFIX" and indices != tuple(range(len(indices))):
-            raise _recurrence_validation_error(
-                "PREFIX results must contain consecutive indices from zero"
-            )
-        return self
 
 
 class PolynomialCoefficientRecurrenceEvaluationRequest(StrictModel):
@@ -263,16 +273,12 @@ class PolynomialCoefficientRecurrenceEvaluationRequest(StrictModel):
         return self
 
 
-class PolynomialCoefficientRecurrenceEvaluationResult(StrictModel):
+class PolynomialCoefficientRecurrenceEvaluationResult(_RecurrenceProjection):
     coefficient_convention: Literal[
         "SUM_P_J_OF_N_TIMES_A_N_MINUS_J_EQUALS_ZERO_FOR_J_FROM_0"
     ]
     polynomial_convention: Literal["ASCENDING_POWERS_OF_N"]
-    scope: Literal["PREFIX", "INDICES"]
     recurrence_order: StrictInt = Field(ge=1, le=MAX_LINEAR_RECURRENCE_ORDER)
-    values: tuple[IndexedRationalValue, ...] = Field(
-        min_length=1, max_length=MAX_LINEAR_RECURRENCE_INDEX + 1
-    )
 
     @classmethod
     def _from_kernel(
@@ -293,19 +299,6 @@ class PolynomialCoefficientRecurrenceEvaluationResult(StrictModel):
             recurrence_order=recurrence_order,
             values=values,
         )
-
-    @model_validator(mode="after")
-    def require_canonical_projection(self) -> Self:
-        indices = tuple(item.index for item in self.values)
-        if any(left >= right for left, right in pairwise(indices)):
-            raise _recurrence_validation_error(
-                "result indices must be strictly increasing"
-            )
-        if self.scope == "PREFIX" and indices != tuple(range(len(indices))):
-            raise _recurrence_validation_error(
-                "PREFIX results must contain consecutive indices from zero"
-            )
-        return self
 
 
 class RationalGeneratingFunctionCoefficientsRequest(StrictModel):

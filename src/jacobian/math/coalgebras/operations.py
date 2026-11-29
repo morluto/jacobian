@@ -43,7 +43,7 @@ def _admit_element_index(coalgebra: Coalgebra, element_index: int) -> None:
         raise OperationDomainValidationError(
             location=("element_index",),
             code="coalgebra.element_index_out_of_range",
-            message="element_index must be an integer in 0..dimension-1",
+            message="element_index must be in 0..dimension-1",
         )
 
 

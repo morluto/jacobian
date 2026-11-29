@@ -165,20 +165,29 @@ def test_source_normalizes_coordinates_and_row_order() -> None:
 
 
 @pytest.mark.parametrize(
-    ("points", "frequencies", "message"),
+    ("points", "frequencies", "code"),
     [
-        (((0,), (4,)), ((0,), (1,)), "point rows must be distinct"),
-        (((0,), (1,)), ((0,), (4,)), "frequency rows must be distinct"),
-        (((0, 0),), ((0,),), "point row must match"),
+        (
+            ((0,), (4,)),
+            ((0,), (1,)),
+            "finite_abelian_group.source_duplicate_row",
+        ),
+        (
+            ((0,), (1,)),
+            ((0,), (4,)),
+            "finite_abelian_group.source_duplicate_row",
+        ),
+        (((0, 0),), ((0,),), "finite_abelian_group.source_row_rank"),
     ],
 )
 def test_source_rejects_noncanonical_set_degeneracies(
     points: tuple[tuple[int, ...], ...],
     frequencies: tuple[tuple[int, ...], ...],
-    message: str,
+    code: str,
 ) -> None:
-    with pytest.raises(ValidationError, match=message):
+    with pytest.raises(ValidationError) as exc_info:
         _source((4,), points, frequencies)
+    assert error_code(exc_info.value) == code
 
 
 def test_degenerate_empty_sets_route_through_trivial_decisions() -> None:

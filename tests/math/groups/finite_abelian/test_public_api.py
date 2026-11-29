@@ -20,6 +20,7 @@ def test_exact_public_api_symbols() -> None:
         "FiniteAbelianRepresentationWitness",
         "FiniteAbelianSpectralPairResult",
         "FiniteAbelianSpectralPairSource",
+        "FiniteAbelianSubset",
         "compute_finite_abelian_character_sum_interval_profile",
         "decide_finite_abelian_spectral_pair",
         "finite_abelian_group_factorization",

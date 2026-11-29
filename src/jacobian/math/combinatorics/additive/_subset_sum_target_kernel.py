@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import gcd
 
 
 class SubsetSumWorkLimitError(ValueError):
@@ -43,19 +44,13 @@ def _attained_sum_interval(
     target immediately.
     """
 
-    if allow_empty_subset:
-        return (
-            sum(value for value in values if value < 0),
-            sum(value for value in values if value > 0),
-        )
-    if not values:
-        # No admissible subset exists at all; only zero can still reach the
-        # loop below, which resolves it as unattained.
-        return 0, 0
-    negative_items = [value for value in values if value < 0]
-    positive_items = [value for value in values if value > 0]
-    lower = sum(negative_items) if negative_items else min(values)
-    upper = sum(positive_items) if positive_items else max(values)
+    lower = sum(value for value in values if value < 0)
+    upper = sum(value for value in values if value > 0)
+    if values and not allow_empty_subset:
+        if lower == 0:
+            lower = min(values)
+        if upper == 0:
+            upper = max(values)
     return lower, upper
 
 
@@ -90,6 +85,10 @@ def _solve_subset_sum_target(
     if not lower <= target <= upper:
         # Outside the attained interval no admissible subset sum can equal
         # the target.
+        return None
+    # Every subset sum is an integer multiple of the source gcd. A nonzero
+    # target inside the interval implies at least one nonzero source value.
+    if target and target % gcd(*values):
         return None
     states: dict[int, _WitnessNode | None] = {0: None} if allow_empty_subset else {}
     if target in states:

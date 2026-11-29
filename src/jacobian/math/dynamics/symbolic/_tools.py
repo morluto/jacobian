@@ -15,7 +15,6 @@ from jacobian.math.dynamics.symbolic._models import (
     HigherBlockResult,
     PeriodicPointProfileRequest,
     PeriodicPointProfileResult,
-    _from_kernel_artin_mazur_zeta,
     _from_kernel_block_language,
     _from_kernel_finite_type_shift,
     _from_kernel_higher_block,
@@ -27,7 +26,9 @@ def compute_artin_mazur_zeta(
     request: ArtinMazurZetaRequest,
 ) -> ArtinMazurZetaResult:
     determinant, zeta = native.artin_mazur_zeta(request.shift)
-    return _from_kernel_artin_mazur_zeta(request, determinant, zeta)
+    return ArtinMazurZetaResult(
+        shift=request.shift, determinant_polynomial=determinant, zeta_function=zeta
+    )
 
 
 def construct_finite_type_shift(

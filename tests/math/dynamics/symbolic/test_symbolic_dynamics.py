@@ -908,3 +908,35 @@ def test_higher_block_states_match_block_language_oracle() -> None:
     for word in words:
         assert word[:2] in states
         assert word[1:] in states
+
+
+def test_two_state_determinants_and_orbit_claims() -> None:
+    for a, b, c, d in itertools.product(range(2), repeat=4):
+        shift = AdjacencyShift(matrix=((a, b), (c, d)))
+        zeta = compute_artin_mazur_zeta(ArtinMazurZetaRequest(shift=shift))
+        coefficients = {
+            term.exponents[0]: term.coefficient.as_fraction()
+            for term in zeta.determinant_polynomial.polynomial.terms
+        }
+        assert [coefficients.get(k, 0) for k in range(3)] == [1, -a - d, a * d - b * c]
+        assert type(zeta).model_validate_json(zeta.model_dump_json()) == zeta
+        other = compute_artin_mazur_zeta(
+            ArtinMazurZetaRequest(shift=AdjacencyShift(matrix=((3,),)))
+        )
+        forged = zeta.model_dump(mode="json")
+        forged["zeta_function"] = other.zeta_function.model_dump(mode="json")
+        with pytest.raises(ValidationError, match="reciprocal"):
+            type(zeta).model_validate_json(json.dumps(forged))
+        profile = compute_periodic_point_profile(
+            PeriodicPointProfileRequest(shift=shift, max_period=4)
+        )
+        assert type(profile).model_validate_json(profile.model_dump_json()) == profile
+        for field in (
+            "fixed_point_counts",
+            "least_period_point_counts",
+            "primitive_orbit_counts",
+        ):
+            forged = profile.model_dump(mode="json")
+            forged[field][3] = str(int(forged[field][3]) + 1)
+            with pytest.raises(ValidationError, match=r"orbit|divisor"):
+                type(profile).model_validate_json(json.dumps(forged))

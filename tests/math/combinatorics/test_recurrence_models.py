@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager
 from fractions import Fraction
+from itertools import product
 
 import pytest
 from pydantic import ValidationError
@@ -11,6 +10,7 @@ from pydantic import ValidationError
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics._recurrence_models import (
+    LinearRecurrenceEvaluationRequest,
     LinearRecurrenceEvaluationResult,
     PolynomialCoefficientRecurrenceEvaluationRequest,
     PolynomialCoefficientRecurrenceEvaluationResult,
@@ -19,74 +19,144 @@ from jacobian.math.combinatorics.operations import (
     evaluate_linear_recurrence,
     evaluate_polynomial_coefficient_recurrence,
 )
-
-
-@contextmanager
-def raises_code(code: str) -> Iterator[None]:
-    with pytest.raises(ValidationError) as exc_info:
-        yield
-    assert exc_info.value.errors()[0]["type"] == code
+from jacobian.math.combinatorics.recurrence_tables import (
+    PolynomialCoefficientRecurrenceTableRequest,
+)
 
 
 def _q(value: int) -> dict[str, str]:
     return {"num": str(value), "den": "1"}
 
 
-def _result() -> dict[str, object]:
-    return {
-        "coefficient_convention": (
-            "SUM_P_J_OF_N_TIMES_A_N_MINUS_J_EQUALS_ZERO_FOR_J_FROM_0"
-        ),
-        "polynomial_convention": "ASCENDING_POWERS_OF_N",
-        "scope": "PREFIX",
-        "recurrence_order": 2,
-        "values": [
-            {"index": index, "value": _q(value)}
-            for index, value in enumerate((1, 1, 2, 3))
-        ],
+def _projection_payload(
+    model: type[LinearRecurrenceEvaluationResult]
+    | type[PolynomialCoefficientRecurrenceEvaluationResult],
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "coefficient_convention": "A_N_EQUALS_SUM_C_J_TIMES_A_N_MINUS_J_FOR_J_FROM_1",
     }
+    if model is PolynomialCoefficientRecurrenceEvaluationResult:
+        payload.update(
+            coefficient_convention=(
+                "SUM_P_J_OF_N_TIMES_A_N_MINUS_J_EQUALS_ZERO_FOR_J_FROM_0"
+            ),
+            polynomial_convention="ASCENDING_POWERS_OF_N",
+            recurrence_order=2,
+        )
+    return payload
 
 
 @pytest.mark.parametrize(
-    "values",
+    "model",
+    [LinearRecurrenceEvaluationResult, PolynomialCoefficientRecurrenceEvaluationResult],
+)
+def test_recurrence_projection_language(
+    model: type[LinearRecurrenceEvaluationResult]
+    | type[PolynomialCoefficientRecurrenceEvaluationResult],
+) -> None:
+    payload = _projection_payload(model)
+    for scope in ("PREFIX", "INDICES"):
+        for count in range(1, 5):
+            for indices in product(range(4), repeat=count):
+                valid = (
+                    indices == tuple(range(count))
+                    if scope == "PREFIX"
+                    else indices == tuple(sorted(set(indices)))
+                )
+                payload.update(
+                    scope=scope,
+                    values=[{"index": i, "value": _q(i)} for i in indices],
+                )
+                if valid:
+                    result = model.model_validate_json(json.dumps(payload))
+                    assert tuple(row.index for row in result.values) == indices
+                else:
+                    with pytest.raises(ValidationError) as caught:
+                        model.model_validate_json(json.dumps(payload))
+                    assert (
+                        caught.value.errors()[0]["type"] == "combinatorics.result_bound"
+                    )
+
+
+@pytest.mark.parametrize(
+    "model",
     [
-        [
-            {"index": 1, "value": _q(1)},
-            {"index": 2, "value": _q(2)},
-            {"index": 3, "value": _q(3)},
-        ],
-        [
-            {"index": 0, "value": _q(1)},
-            {"index": 2, "value": _q(2)},
-            {"index": 2, "value": _q(2)},
-            {"index": 3, "value": _q(3)},
-        ],
-        [
-            {"index": 0, "value": _q(1)},
-            {"index": 2, "value": _q(2)},
-            {"index": 1, "value": _q(1)},
-            {"index": 3, "value": _q(3)},
-        ],
+        LinearRecurrenceEvaluationRequest,
+        PolynomialCoefficientRecurrenceEvaluationRequest,
     ],
 )
-def test_polynomial_recurrence_result_rejects_malformed_prefix_projection(
-    values: list[dict[str, object]],
+def test_only_one_recurrence_projection_can_be_selected(
+    model: type[LinearRecurrenceEvaluationRequest]
+    | type[PolynomialCoefficientRecurrenceEvaluationRequest],
 ) -> None:
-    result = _result()
-    result["values"] = values
-
-    with raises_code("combinatorics.result_bound"):
-        PolynomialCoefficientRecurrenceEvaluationResult.model_validate_json(
-            json.dumps(result)
+    payload: dict[str, object] = {"initial_values": [_q(1)]}
+    if model is LinearRecurrenceEvaluationRequest:
+        payload.update(
+            coefficients=[_q(1)],
+            coefficient_convention="A_N_EQUALS_SUM_C_J_TIMES_A_N_MINUS_J_FOR_J_FROM_1",
         )
+    else:
+        payload.update(
+            coefficient_polynomials=[[_q(1)], [_q(-1)]],
+            coefficient_convention="SUM_P_J_OF_N_TIMES_A_N_MINUS_J_EQUALS_ZERO_FOR_J_FROM_0",
+            polynomial_convention="ASCENDING_POWERS_OF_N",
+        )
+    for scope, count, indices in product(("PREFIX", "INDICES"), (None, 2), ([], [1])):
+        payload.update(scope=scope, term_count=count, indices=indices)
+        valid = (
+            count is not None and not indices
+            if scope == "PREFIX"
+            else count is None and bool(indices)
+        )
+        if valid:
+            parsed = model.model_validate_json(json.dumps(payload))
+            assert (parsed.scope, parsed.term_count, parsed.indices) == (
+                scope,
+                count,
+                tuple(indices),
+            )
+        else:
+            with pytest.raises(ValidationError) as caught:
+                model.model_validate_json(json.dumps(payload))
+            assert caught.value.errors()[0]["type"] == "combinatorics.recurrence_scope"
 
 
-def test_polynomial_recurrence_result_accepts_canonical_projection() -> None:
-    result = PolynomialCoefficientRecurrenceEvaluationResult.model_validate_json(
-        json.dumps(_result())
-    )
-
-    assert tuple(item.index for item in result.values) == (0, 1, 2, 3)
+@pytest.mark.parametrize(
+    "model",
+    [
+        PolynomialCoefficientRecurrenceEvaluationRequest,
+        PolynomialCoefficientRecurrenceTableRequest,
+    ],
+)
+def test_polynomial_rows_obey_the_degree_envelope_on_decode(
+    model: type[PolynomialCoefficientRecurrenceEvaluationRequest]
+    | type[PolynomialCoefficientRecurrenceTableRequest],
+) -> None:
+    payload: dict[str, object] = {
+        "coefficient_convention": "SUM_P_J_OF_N_TIMES_A_N_MINUS_J_EQUALS_ZERO_FOR_J_FROM_0",
+        "polynomial_convention": "ASCENDING_POWERS_OF_N",
+    }
+    if model is PolynomialCoefficientRecurrenceEvaluationRequest:
+        payload.update(initial_values=[_q(1)], scope="PREFIX", term_count=2)
+    else:
+        payload.update(
+            values=[_q(1), _q(1)], table_convention="VALUES_A_0_THROUGH_A_N_IN_ORDER"
+        )
+    for length in range(20):
+        for position in (0, 1):
+            rows = [[_q(1)], [_q(1)]]
+            rows[position] = [_q(1)] * length
+            payload["coefficient_polynomials"] = rows
+            if 1 <= length <= 17:
+                parsed = model.model_validate_json(json.dumps(payload))
+                assert len(parsed.coefficient_polynomials[position]) == length
+            else:
+                with pytest.raises(ValidationError) as caught:
+                    model.model_validate_json(json.dumps(payload))
+                assert caught.value.errors()[0]["loc"] == (
+                    "coefficient_polynomials",
+                    position,
+                )
 
 
 def test_polynomial_recurrence_aborts_when_an_intermediate_exceeds_digit_bound() -> (
@@ -139,20 +209,15 @@ def test_sparse_projection_limit_is_independent_of_prefix_length(
     model: type[LinearRecurrenceEvaluationResult]
     | type[PolynomialCoefficientRecurrenceEvaluationResult],
 ) -> None:
-    payload = _result()
-    if model is LinearRecurrenceEvaluationResult:
-        payload.pop("polynomial_convention")
-        payload.pop("recurrence_order")
-        payload["coefficient_convention"] = (
-            "A_N_EQUALS_SUM_C_J_TIMES_A_N_MINUS_J_FOR_J_FROM_1"
-        )
-    for scope, count in (("PREFIX", 513), ("INDICES", 256), ("INDICES", 257)):
+    payload = _projection_payload(model)
+    for scope, count in product(("PREFIX", "INDICES"), (*range(254, 260), 512, 513)):
         payload.update(
             scope=scope, values=[{"index": i, "value": _q(1)} for i in range(count)]
         )
-        if scope == "INDICES" and count == 257:
-            with raises_code("combinatorics.result_bound"):
+        if scope == "INDICES" and count > 256:
+            with pytest.raises(ValidationError) as caught:
                 model.model_validate_json(json.dumps(payload))
+            assert caught.value.errors()[0]["type"] == "combinatorics.result_bound"
         else:
             assert len(model.model_validate_json(json.dumps(payload)).values) == count
 

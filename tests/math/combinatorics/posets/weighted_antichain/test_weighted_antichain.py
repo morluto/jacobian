@@ -189,3 +189,32 @@ def test_weight_axis_must_match_the_poset() -> None:
     assert (
         exc_info.value.errors()[0]["type"] == "weighted_antichain.weight_count_mismatch"
     )
+
+
+@pytest.mark.parametrize(
+    ("num", "den"), [(True, 1), (1, False), (1, 0), (2, 2), (-1, -2), (0, 2)]
+)
+def test_native_rejects_invalid_weight_components(num: int, den: int) -> None:
+    weight = _cr(1).model_copy(update={"num": num, "den": den})
+    with pytest.raises(OperationDomainValidationError) as raised:
+        compute_maximum_weight_antichain(_antichain_poset(["a"]), (weight,))
+    assert error_code(raised.value) == "weighted_antichain.invalid_weight"
+
+
+def test_native_rejects_missing_transitive_pairs() -> None:
+    chain = _chain_poset(["a", "b", "c"])
+    poset = chain.model_copy(update={"strict_order_pairs": chain.cover_relations})
+    with pytest.raises(OperationDomainValidationError) as raised:
+        compute_maximum_weight_antichain(poset, (_cr(2), _cr(1), _cr(2)))
+    assert error_code(raised.value) == "weighted_antichain.invalid_poset_relation"
+
+
+@pytest.mark.parametrize("width", (1, 10))
+def test_equal_weights_at_the_result_digit_limit(width: int) -> None:
+    from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS
+
+    total = 10 ** (MAX_CANONICAL_RATIONAL_DIGITS - 1)
+    poset = _antichain_poset(tuple(str(index) for index in range(width)))
+    result = compute_maximum_weight_antichain(poset, (_cr(total // width),) * width)
+    assert result.maximum_weight.as_fraction() == total
+    assert result.antichain == poset.elements

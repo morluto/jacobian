@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from copy import deepcopy
 from typing import Any
 
 import pytest
@@ -153,10 +154,15 @@ def test_advertised_invocation_example_executes_when_backend_is_available(
             "the published example needs the hard-memory-containment worker lane"
         )
     for invocation_example in examples:
+        # Keep each caller independent of the example stored in the catalog.
+        payload = deepcopy(invocation_example.input)
         public_result = invoke_operation(
             operation_id,
-            invocation_example.input,
+            payload,
             _CATALOG,
+        )
+        assert encode_strict_json(payload) == encode_strict_json(
+            invocation_example.input
         )
         assert public_result.operation_id == operation_id
         serialized = public_result.output

@@ -1,5 +1,6 @@
 """Behavioral tests for complete monochromatic uniform-subhypergraph profiles."""
 
+import json
 from collections.abc import Iterable
 from itertools import combinations
 from math import comb as ncr
@@ -381,3 +382,49 @@ def test_triangle_color_is_invariant_under_assignment_order() -> None:
         payload[field] = value
         with pytest.raises(ValueError):
             MonochromaticCompleteSubhypergraphProfile.model_validate(payload)
+
+
+@pytest.mark.parametrize("uniformity", [2, 3, 4])
+def test_codimension_one_support_rejects_any_target_omission(uniformity: int) -> None:
+    vertices = tuple(str(i) for i in range(uniformity + 2))
+    missing = vertices[:uniformity]
+    edges = [edge for edge in combinations(vertices, uniformity) if edge != missing]
+    source = make_coloring(vertices, edges, [0] * len(edges))
+    result = construct(source, uniformity, len(vertices) - 1)
+    expected = {
+        target
+        for target in combinations(vertices, len(vertices) - 1)
+        if all(edge in edges for edge in combinations(target, uniformity))
+    }
+    assert len(expected) == uniformity
+    assert {edge for _, edge in result.hypergraph.edges} == expected
+    assert (
+        MonochromaticCompleteSubhypergraphProfile.model_validate_json(
+            result.model_dump_json()
+        )
+        == result
+    )
+    for position in range(len(expected)):
+        payload = result.model_dump(mode="json")
+        del payload["hypergraph"]["edges"][position]
+        del payload["candidate_colors"][position]
+        del payload["source_edge_witnesses"][position]
+        with pytest.raises(ValueError, match="target count"):
+            MonochromaticCompleteSubhypergraphProfile.model_validate_json(
+                json.dumps(payload)
+            )
+
+
+def test_codimension_one_empty_supports_do_not_inflate_admission() -> None:
+    vertices = tuple(f"v{i:03}" for i in range(243))
+    # Every color but the last is a four-cycle, hence contains no triangle.
+    cycles = [vertices[i : i + 4] for i in range(0, 240, 4)]
+    edges: list[tuple[str, ...]] = [
+        edge for a, b, c, d in cycles for edge in ((a, b), (b, c), (c, d), (a, d))
+    ]
+    colors = [color for color in range(len(cycles)) for _ in range(4)]
+    edges.extend(combinations(vertices[240:], 2))
+    colors.extend([len(cycles)] * 3)
+    result = construct(make_coloring(vertices, edges, colors), 2, 3)
+    assert result.hypergraph.edges == (("c0", vertices[240:]),)
+    assert result.candidate_colors == (len(cycles),)

@@ -1,6 +1,7 @@
 """Exact DFA equivalence and least distinguishing words."""
 
 import itertools
+import json
 from typing import cast
 
 import pytest
@@ -18,8 +19,13 @@ from jacobian.math.logic.languages.regular import operations
 from jacobian.math.logic.languages.regular._models import (
     EquivalenceRequest,
     EquivalenceResult,
+    RunRequest,
+    RunResult,
 )
-from jacobian.math.logic.languages.regular._tools import compute_equivalence
+from jacobian.math.logic.languages.regular._tools import (
+    compute_equivalence,
+    compute_run,
+)
 from jacobian.math.logic.languages.regular.operations import dfa_run
 from jacobian.math.logic.languages.regular.values import DFA, DFATransition
 
@@ -217,7 +223,7 @@ def test_equivalence_admits_before_product_bfs(monkeypatch: pytest.MonkeyPatch) 
     )
 
 
-def test_result_shape_checks_are_structural_and_do_not_replay() -> None:
+def test_result_shape_rejects_out_of_axis_symbols_and_states() -> None:
     left = dfa(((0, 0, 0), (0, 1, 0)), ())
     right = left
     with pytest.raises(ValueError) as exc_info:
@@ -243,3 +249,53 @@ def test_result_shape_checks_are_structural_and_do_not_replay() -> None:
             right_state_trace=(0, 0),
         )
     assert error_code(exc_info.value) == "regular_language.counterexample_trace_state"
+
+
+@pytest.mark.parametrize("length", [1, 2, 5])
+def test_decoding_rejects_mutated_dfa_witnesses(length: int) -> None:
+    transitions = tuple((i, 0, min(i + 1, length)) for i in range(length + 1))
+    left = dfa(transitions, (length,), alphabet_size=1)
+    right = dfa(transitions, (), alphabet_size=1)
+    expected_trace = tuple(range(length + 1))
+    equivalence = compute_equivalence(EquivalenceRequest(left=left, right=right))
+    assert equivalence.distinguishing_word == (0,) * length
+    assert (
+        equivalence.left_state_trace == equivalence.right_state_trace == expected_trace
+    )
+    assert (
+        EquivalenceResult.model_validate_json(equivalence.model_dump_json())
+        == equivalence
+    )
+    run = compute_run(RunRequest(dfa=left, word=(0,) * length))
+    assert run.state_trace == expected_trace and run.accepted
+    assert RunResult.model_validate_json(run.model_dump_json()) == run
+
+    for position in range(1, len(expected_trace)):
+        forged_trace = list(expected_trace)
+        forged_trace[position] = 0
+        payload = equivalence.model_dump(mode="json")
+        for trace_field in ("left_state_trace", "right_state_trace"):
+            with pytest.raises(ValueError, match="replay"):
+                EquivalenceResult.model_validate_json(
+                    json.dumps({**payload, trace_field: forged_trace})
+                )
+        with pytest.raises(ValueError, match="replay"):
+            RunResult.model_validate_json(
+                json.dumps(
+                    {
+                        **run.model_dump(mode="json"),
+                        "state_trace": forged_trace,
+                        "final_state": forged_trace[-1],
+                        "accepted": forged_trace[-1] == length,
+                    }
+                )
+            )
+
+    payload = equivalence.model_dump(mode="json")
+    payload["right"] = payload["left"]
+    with pytest.raises(ValueError, match="different acceptance"):
+        EquivalenceResult.model_validate_json(json.dumps(payload))
+    with pytest.raises(ValueError, match="acceptance"):
+        RunResult.model_validate_json(
+            json.dumps({**run.model_dump(mode="json"), "accepted": False})
+        )

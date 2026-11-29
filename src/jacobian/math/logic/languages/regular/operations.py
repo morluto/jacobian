@@ -49,6 +49,8 @@ from jacobian.math.logic.languages.regular.values import (
     NFATransition,
     TransitionParikhCell,
     TransitionParikhProfile,
+    _replays_word,
+    _transition_map,
 )
 
 __all__ = [
@@ -66,10 +68,6 @@ __all__ = [
     "verify_dfa_run",
     "verify_transition_parikh_profile",
 ]
-
-
-def _transition_map(dfa: DFA) -> dict[tuple[int, int], int]:
-    return {(tr.source, tr.symbol): tr.target for tr in dfa.transitions}
 
 
 def dfa_run(dfa: DFA, word: tuple[int, ...]) -> tuple[bool, int]:
@@ -1243,9 +1241,12 @@ def _admit_dfa_equivalence(left: DFA, right: DFA) -> tuple[int, int]:
     return source_work, work
 
 
-def dfa_equivalence(
-    left: DFA, right: DFA
-) -> tuple[tuple[int, ...] | None, tuple[int, ...] | None, tuple[int, ...] | None]:
+type _EquivalenceDecision = (
+    tuple[None, None, None] | tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]
+)
+
+
+def dfa_equivalence(left: DFA, right: DFA) -> _EquivalenceDecision:
     """Return the shortest lexicographically least distinguishing word and traces."""
 
     request_checkpoint("before DFA equivalence admission")
@@ -1255,6 +1256,8 @@ def dfa_equivalence(
     ledger.charge(source_work)
     left_transitions = _transition_map(left)
     right_transitions = _transition_map(right)
+    left_accepting = frozenset(left.accepting_states)
+    right_accepting = frozenset(right.accepting_states)
     initial = (left.initial_state, right.initial_state)
     queue = deque([initial])
     predecessor: dict[tuple[int, int], tuple[tuple[int, int], int] | None] = {
@@ -1264,8 +1267,8 @@ def dfa_equivalence(
         ledger.charge()
         request_checkpoint("during DFA equivalence product search")
         pair = queue.popleft()
-        left_accepts = pair[0] in left.accepting_states
-        right_accepts = pair[1] in right.accepting_states
+        left_accepts = pair[0] in left_accepting
+        right_accepts = pair[1] in right_accepting
         if left_accepts != right_accepts:
             pairs = [pair]
             symbols: list[int] = []
@@ -1389,22 +1392,14 @@ def transition_parikh_profile(
 def verify_dfa_run(claim: RunResult) -> bool:
     """Verify DFA transitions, final state, and acceptance for a run claim."""
 
-    transitions = _transition_map(claim.dfa)
-    if len(claim.state_trace) != len(claim.word) + 1:
-        return False
-    state = claim.dfa.initial_state
-    if claim.state_trace[0] != state:
-        return False
     try:
-        for symbol, observed in zip(claim.word, claim.state_trace[1:], strict=True):
-            state = transitions[(state, symbol)]
-            if observed != state:
-                return False
-    except (KeyError, ValueError, TypeError):
+        return (
+            _replays_word(claim.dfa, claim.word, claim.state_trace)
+            and claim.state_trace[-1] == claim.final_state
+            and claim.accepted == (claim.final_state in claim.dfa.accepting_states)
+        )
+    except (TypeError, ValueError):
         return False
-    return state == claim.final_state and claim.accepted == (
-        state in claim.dfa.accepting_states
-    )
 
 
 def verify_accepted_word_count(claim: CountResult) -> bool:

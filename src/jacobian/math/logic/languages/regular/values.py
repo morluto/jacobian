@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import Annotated, Self
 
 from pydantic import Field, model_validator
@@ -166,6 +167,20 @@ class DFA(StrictModel):
                 f"state-symbol pair ({expected}), got {len(seen)}",
             )
         return self
+
+
+def _transition_map(dfa: DFA) -> dict[tuple[int, int], int]:
+    return {(tr.source, tr.symbol): tr.target for tr in dfa.transitions}
+
+
+def _replays_word(dfa: DFA, word: tuple[int, ...], trace: tuple[int, ...]) -> bool:
+    if len(trace) != len(word) + 1 or trace[0] != dfa.initial_state:
+        return False
+    transitions = _transition_map(dfa)
+    return all(
+        transitions.get((source, symbol)) == target
+        for (source, target), symbol in zip(pairwise(trace), word, strict=True)
+    )
 
 
 class NFATransition(StrictModel):

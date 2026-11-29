@@ -229,18 +229,11 @@ def test_run_accepts_word_ending_in_1() -> None:
         is True
     )
 
-    forged = result.model_dump(mode="json")
-    forged["word"][0] = 0
-    assert verify_dfa_run(type(result).model_validate(forged)) is False
-    forged = result.model_dump(mode="json")
-    forged["state_trace"][1] = 0
-    assert verify_dfa_run(type(result).model_validate(forged)) is False
-    forged = result.model_dump(mode="json")
-    forged["accepted"] = False
-    assert verify_dfa_run(type(result).model_validate(forged)) is False
+    assert verify_dfa_run(result.model_copy(update={"word": (0, 0, 1)})) is False
     forged = result.model_dump(mode="json")
     forged["dfa"]["transitions"][1]["target"] = 0
-    assert verify_dfa_run(type(result).model_validate(forged)) is False
+    with pytest.raises(ValidationError, match="replay"):
+        type(result).model_validate_json(json.dumps(forged))
 
 
 def test_run_rejects_word_ending_in_0() -> None:
@@ -447,14 +440,8 @@ def test_count_request_rejects_exponent_above_transport_range() -> None:
         )
 
 
-def test_run_and_count_results_remain_structural() -> None:
+def test_count_decoding_keeps_the_retained_count() -> None:
     dfa = _dfa_ends_in_1()
-    run = compute_run(RunRequest(dfa=dfa, word=(1, 0, 1)))
-    run_payload = run.model_dump()
-    run_payload["accepted"] = False
-    forged_run = type(run).model_validate(run_payload)
-    assert forged_run.accepted is False
-
     count = compute_count(CountRequest(dfa=dfa, word_length=3))
     count_payload = count.model_dump()
     count_payload["count"] = 5

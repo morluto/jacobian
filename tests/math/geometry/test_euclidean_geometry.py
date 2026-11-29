@@ -2,6 +2,7 @@
 
 import json
 from fractions import Fraction
+from itertools import product
 
 import pytest
 
@@ -774,7 +775,31 @@ def test_convex_hull_containment_order_and_area() -> None:
     assert result.optimum.as_fraction() == 1
 
 
-def test_collinear_duplicate_and_empty_hull_degeneracies() -> None:
+@pytest.mark.parametrize(("dx", "dy"), [(2, -3), (0, 1), (1, 0)])
+def test_collinear_hull_returns_ordered_extremes_for_every_input_order(
+    dx: int, dy: int
+) -> None:
+    from jacobian.math.geometry.operations import convex_hull_points
+
+    times = (Fraction(-3, 2), Fraction(0), Fraction(2, 3))
+    points = {
+        t: RationalPoint2D(
+            x=CanonicalRational.from_fraction(Fraction(1, 3) + t * dx),
+            y=CanonicalRational.from_fraction(Fraction(-1, 2) + t * dy),
+        )
+        for t in times
+    }
+    for size in range(4):
+        for source in product(times, repeat=size):
+            extremes = (
+                () if not source else tuple(dict.fromkeys((min(source), max(source))))
+            )
+            assert convex_hull_points(tuple(points[t] for t in source)).points == tuple(
+                points[t] for t in extremes
+            )
+
+
+def test_collinearity_orientation_and_duplicate_polygon_vertices() -> None:
     from jacobian.math.geometry.operations import (
         collinear,
         convex_hull_points,
@@ -787,12 +812,6 @@ def test_collinear_duplicate_and_empty_hull_degeneracies() -> None:
     assert collinear(_pt(0, 0), _pt(1, 0), _pt(0, 1)).collinear is False
     assert orientation(_pt(0, 0), _pt(1, 1), _pt(2, 2)).orientation == 0
     assert signed_area((_pt(0, 0), _pt(1, 1), _pt(2, 2))).value.as_fraction() == 0
-    # Collinear hull collapses to its two extreme endpoints.
-    flat = convex_hull_points((_pt(0, 0), _pt(1, 1), _pt(2, 2)))
-    assert {(p.x.as_fraction(), p.y.as_fraction()) for p in flat.points} == {
-        (Fraction(0), Fraction(0)),
-        (Fraction(2), Fraction(2)),
-    }
     # Duplicate source points do not create duplicate hull vertices.
     doubled = convex_hull_points((_pt(0, 0), _pt(0, 0), _pt(2, 0), _pt(0, 2)))
     assert {(p.x.as_fraction(), p.y.as_fraction()) for p in doubled.points} == {
@@ -801,5 +820,3 @@ def test_collinear_duplicate_and_empty_hull_degeneracies() -> None:
         (Fraction(0), Fraction(2)),
     }
     assert signed_area(doubled.points).value.as_fraction() == Fraction(2)
-    # Empty input is admissible and yields the empty hull.
-    assert convex_hull_points(()).points == ()

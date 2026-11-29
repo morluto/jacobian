@@ -743,15 +743,11 @@ def convex_hull_points(
     from sympy.geometry.util import convex_hull
 
     hull = convex_hull(*(_point(point) for point in point_values))
+    points: tuple[Point2D, ...]
     if isinstance(hull, Point2D):
         points = (hull,)
     elif isinstance(hull, (Line2D, Segment2D)):
-        points = tuple(
-            sorted(
-                cast(tuple[Point2D, Point2D], hull.points),
-                key=lambda point: (point.x, point.y),
-            )
-        )
+        points = cast(tuple[Point2D, Point2D], hull.points)
     else:
         points = tuple(cast(Polygon, hull).vertices)
     return GeometryConvexHullResult(points=_canonical_points(points))

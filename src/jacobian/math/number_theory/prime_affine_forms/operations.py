@@ -10,9 +10,8 @@ from jacobian.math.number_theory.affine_forms.values import (
     MAX_AFFINE_COMPONENT_DIGITS,
 )
 from jacobian.math.number_theory.prime_affine_forms._admissibility import (
-    PrimeTupleAdmissibilityResult,
     _admit_primitive_tuple,
-    compute_local_admissibility,
+    local_admissibility,
 )
 from jacobian.math.number_theory.prime_affine_forms._interval import (
     MAX_INTERVAL_EVALUATIONS,
@@ -128,11 +127,6 @@ def local_factors(
     )
 
 
-def local_admissibility(source: PrimeAffineTuple) -> PrimeTupleAdmissibilityResult:
-    """Decide local admissibility by checking exactly every prime at most k."""
-    return compute_local_admissibility(source)
-
-
 def interval_count(
     source: PrimeAffineTuple, lower: int, upper: int
 ) -> PrimePatternIntervalCountResult:
@@ -232,6 +226,8 @@ def _admit_wheel_enumeration(wheel: PrimeTupleResidueWheel) -> None:
 
 
 def _admit_wheel_membership(wheel: PrimeTupleResidueWheel, value: int) -> None:
+    if type(value) is not int:
+        raise _validation_error("membership value must be an integer")
     _admit_verified_wheel(wheel)
     if _digits(value) > MAX_AFFINE_COMPONENT_DIGITS:
         raise _validation_error(

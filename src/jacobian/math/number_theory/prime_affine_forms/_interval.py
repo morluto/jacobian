@@ -59,6 +59,8 @@ def require_bounded_affine_endpoints(
     shifts admissible while rejecting oversized input before bigint conversion.
     """
 
+    if any(type(value) is not int for value in values):
+        raise _validation_error(f"{label} endpoints must be integers")
     maximum_digits = (
         max(
             MAX_AFFINE_COMPONENT_DIGITS,

@@ -20,6 +20,7 @@ from pydantic_core import PydanticCustomError
 
 from jacobian._exact import CanonicalRational
 from jacobian._models import StrictModel
+from jacobian.math.number_theory._prime_sieve import primes_through as primes_up_to
 from jacobian.math.number_theory.squarefree_affine_forms._euler_product import (
     SquarefreeLocalFactorRow,
 )
@@ -59,21 +60,6 @@ def admissibility_cutoff(source: SquarefreeAffineFamily) -> tuple[int, int, int]
     return max(absolute, isqrt(magnitude)), absolute, magnitude
 
 
-def primes_up_to(bound: int) -> tuple[int, ...]:
-    """Return every prime ``p <= bound`` by exact sieve."""
-
-    if bound < 2:
-        return ()
-    sieve = bytearray(b"\x01") * (bound + 1)
-    sieve[0:2] = b"\x00\x00"
-    for factor in range(2, isqrt(bound) + 1):
-        if sieve[factor]:
-            sieve[factor * factor : bound + 1 : factor] = b"\x00" * (
-                (bound - factor * factor) // factor + 1
-            )
-    return tuple(index for index, flagged in enumerate(sieve) if flagged)
-
-
 class LocalAdmissibilityRequest(StrictModel):
     """Decide local square admissibility with a finite cutoff."""
 
@@ -102,55 +88,36 @@ class LocalAdmissibilityResult(StrictModel):
 
     @model_validator(mode="after")
     def require_obstruction_branch_shape(self) -> Self:
-        if self.status == "LOCALLY_OBSTRUCTED":
-            if self.obstruction is None:
-                raise PydanticCustomError(
-                    "number_theory.squarefree_affine.admissibility_branch",
-                    "an obstructed result carries its obstruction row",
-                )
-            if self.obstruction not in self.rows or self.obstruction.valid_count != 0:
-                raise PydanticCustomError(
-                    "number_theory.squarefree_affine.admissibility_branch",
-                    "the obstruction is an empty row in the retained row family",
-                )
-        elif self.obstruction is not None or any(
-            row.valid_count == 0 for row in self.rows
+        if (
+            self.cutoff,
+            self.max_abs_coefficient,
+            self.large_prime_bound,
+        ) != admissibility_cutoff(self.source):
+            raise PydanticCustomError(
+                "number_theory.squarefree_affine.admissibility_cutoff",
+                "cutoff data must describe the source family",
+            )
+        if tuple(row.prime for row in self.rows) != primes_up_to(self.cutoff):
+            raise PydanticCustomError(
+                "number_theory.squarefree_affine.admissibility_rows",
+                "rows must cover every prime through the cutoff",
+            )
+        first = next((row for row in self.rows if row.valid_count == 0), None)
+        if self.obstruction != first or (self.status == "LOCALLY_OBSTRUCTED") != (
+            first is not None
         ):
             raise PydanticCustomError(
                 "number_theory.squarefree_affine.admissibility_branch",
-                "an admissible result carries no obstruction or empty row",
+                "obstruction and decision must match the first fully covered row",
             )
         return self
-
-    @classmethod
-    def _from_kernel(
-        cls,
-        *,
-        source: SquarefreeAffineFamily,
-        status: str,
-        cutoff: int,
-        absolute: int,
-        magnitude: int,
-        rows: tuple[SquarefreeLocalFactorRow, ...],
-        obstruction: SquarefreeLocalFactorRow | None,
-    ) -> Self:
-        return cls.model_construct(
-            source=source,
-            status=status,
-            cutoff=cutoff,
-            max_abs_coefficient=absolute,
-            large_prime_bound=magnitude,
-            rows=rows,
-            obstruction=obstruction,
-        )
 
 
 def _factor_row(source: SquarefreeAffineFamily, prime: int) -> SquarefreeLocalFactorRow:
     """Build one compact local-factor row from the closed-form ledger."""
 
     modulus = prime * prime
-    profiles, ledger, covers_all = closed_form_ledger(source, prime)
-    _ = profiles
+    _, ledger, covers_all = closed_form_ledger(source, prime)
     bad_count = modulus if covers_all else len(ledger)
     valid_count = modulus - bad_count
     return SquarefreeLocalFactorRow(
@@ -175,14 +142,14 @@ def local_admissibility(
     admit_admissibility_work(len(source.forms), primes)
     rows = tuple(_factor_row(source, prime) for prime in primes)
     obstruction = next((row for row in rows if row.valid_count == 0), None)
-    return LocalAdmissibilityResult._from_kernel(
+    return LocalAdmissibilityResult.model_construct(
         source=source,
         status="LOCALLY_OBSTRUCTED"
         if obstruction is not None
         else "LOCALLY_ADMISSIBLE",
         cutoff=cutoff,
-        absolute=absolute,
-        magnitude=magnitude,
+        max_abs_coefficient=absolute,
+        large_prime_bound=magnitude,
         rows=rows,
         obstruction=obstruction,
     )

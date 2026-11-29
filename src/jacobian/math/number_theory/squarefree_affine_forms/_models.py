@@ -10,6 +10,7 @@ from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
+from jacobian.math.number_theory._prime_sieve import primes_through
 from jacobian.math.number_theory.squarefree_affine_forms.values import (
     MAX_SQUAREFREE_COMPONENT_DIGITS,
     MAX_SQUAREFREE_FORMS,
@@ -207,11 +208,7 @@ def admit_infinite_product(source: SquarefreeAffineFamily, cutoff: int) -> None:
             f"prime cutoff {cutoff} is below the family tail-theorem cutoff "
             f"{theorem_cutoff}",
         )
-    from jacobian.math.number_theory.squarefree_affine_forms._admissibility import (
-        primes_up_to,
-    )
-
-    primes = primes_up_to(cutoff)
+    primes = primes_through(cutoff)
     work = sum(prime * prime for prime in primes) * source.form_count
     if work > MAX_INFINITE_PRODUCT_WORK:
         raise _resource_error(

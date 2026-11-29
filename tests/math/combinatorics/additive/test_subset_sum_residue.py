@@ -476,3 +476,21 @@ def test_shared_values_reject_ambiguous_index_subsets() -> None:
         IndexSubset(indices=(-1,))
     with pytest.raises(ValidationError):
         IndexSubset.model_validate({"indices": ["0"]})
+
+
+@pytest.mark.parametrize("residue", (1, 2, 3))
+def test_decoded_witnesses_exist_exactly_on_their_attained_residue(
+    residue: int,
+) -> None:
+    result = _run_residue(
+        _request((residue,), 4, include_empty_subset=False, include_witnesses=True)
+    )
+    for field, bad in (
+        ("residue_counts", ["0"] * 4),
+        ("residue_witnesses", [None] * 4),
+        ("residue_witnesses", [{"indices": [0]}] + [None] * 3),
+    ):
+        payload = result.model_dump(mode="json")
+        payload[field] = bad
+        with pytest.raises(ValidationError):
+            SubsetSumResidueProfileResult.model_validate_json(json.dumps(payload))

@@ -16,6 +16,7 @@ from jacobian.math.combinatorics.codes.nonlinear._models import (
     ConstantWeightProfileResult,
     ConstantWeightResult,
     ExplicitProfileResult,
+    WordDistanceRequest,
     WordDistanceResult,
 )
 from jacobian.math.combinatorics.codes.nonlinear.values import (
@@ -31,16 +32,6 @@ class _ExplicitProfileData:
     minimum_distance: int | None
     maximum_distance: int | None
     distance_histogram: tuple[int, ...]
-    minimum_distance_witness: BinaryCodeDistanceWitness | None
-    maximum_distance_witness: BinaryCodeDistanceWitness | None
-
-
-@dataclass(frozen=True, slots=True)
-class _ConstantWeightProfileData:
-    minimum_distance: int | None
-    maximum_distance: int | None
-    distance_histogram: tuple[int, ...]
-    intersection_histogram: tuple[int, ...]
     minimum_distance_witness: BinaryCodeDistanceWitness | None
     maximum_distance_witness: BinaryCodeDistanceWitness | None
 
@@ -150,47 +141,31 @@ def _explicit_profile_data(code: ExplicitBinaryCode) -> _ExplicitProfileData:
     )
 
 
-def _constant_weight_profile_data(
-    code: ExplicitBinaryCode,
-) -> _ConstantWeightProfileData:
-    bitsets = tuple(_word_to_bitset(word) for word in code.codewords)
-    weight = bitsets[0].bit_count()
-    distance_histogram = [0] * (code.length + 1)
-    intersection_histogram = [0] * (code.length + 1)
-    minimum: int | None = None
-    maximum: int | None = None
-    minimum_pair: tuple[int, int] | None = None
-    maximum_pair: tuple[int, int] | None = None
+def _intersection_histogram(
+    distance_histogram: tuple[int, ...], weight: int
+) -> tuple[int, ...]:
+    # A pair at distance 2k has exactly w-k common coordinates.
+    intersections = [0] * len(distance_histogram)
+    for distance, count in enumerate(distance_histogram):
+        if count:
+            intersections[weight - distance // 2] = count
+    return tuple(intersections)
 
-    for left_index, left in enumerate(bitsets):
-        for right_index in range(left_index + 1, len(bitsets)):
-            right = bitsets[right_index]
-            distance = (left ^ right).bit_count()
-            intersection = (left & right).bit_count()
-            if distance != 2 * (weight - intersection):
-                raise RuntimeError(
-                    "constant-weight Hamming and support-intersection identities differ"
-                )
-            distance_histogram[distance] += 1
-            intersection_histogram[intersection] += 1
-            if minimum is None or distance < minimum:
-                minimum = distance
-                minimum_pair = (left_index, right_index)
-            if maximum is None or distance > maximum:
-                maximum = distance
-                maximum_pair = (left_index, right_index)
 
-    return _ConstantWeightProfileData(
-        minimum_distance=minimum,
-        maximum_distance=maximum,
-        distance_histogram=tuple(distance_histogram),
-        intersection_histogram=tuple(intersection_histogram),
-        minimum_distance_witness=(
-            _distance_witness(code, *minimum_pair) if minimum_pair is not None else None
-        ),
-        maximum_distance_witness=(
-            _distance_witness(code, *maximum_pair) if maximum_pair is not None else None
-        ),
+def _checked_code(code: ExplicitBinaryCode) -> ExplicitBinaryCode:
+    if type(code) is not ExplicitBinaryCode:
+        raise ValueError("a canonical explicit binary code is required")
+    checked = ExplicitBinaryCode.model_validate(dict(code), strict=True)
+    if checked.codewords != code.codewords:
+        raise ValueError("codewords must be in canonical source order")
+    return code
+
+
+def _admitted_code(code: ExplicitBinaryCode) -> ExplicitBinaryCode:
+    return _admit(
+        lambda: _checked_code(code),
+        location=("code",),
+        code="nonlinear_code.invalid_code",
     )
 
 
@@ -227,6 +202,13 @@ def constant_weight_code(length: int, weight: int) -> ConstantWeightResult:
 
 def word_distance(word1: BinaryWord, word2: BinaryWord) -> WordDistanceResult:
     """Compute the exact Hamming relation between two words."""
+    _admit(
+        lambda: WordDistanceRequest.model_validate(
+            {"word1": word1, "word2": word2}, strict=True
+        ),
+        location=("word1", "word2"),
+        code="nonlinear_code.invalid_words",
+    )
     distance, differing, weight1, weight2, intersection = _word_distance_data(
         word1, word2
     )
@@ -243,6 +225,7 @@ def word_distance(word1: BinaryWord, word2: BinaryWord) -> WordDistanceResult:
 
 def explicit_profile(code: ExplicitBinaryCode) -> ExplicitProfileResult:
     """Compute the complete compact profile of an explicit binary code."""
+    code = _admitted_code(code)
     plan = _admit(
         lambda: require_profile_admission(code),
         location=("code",),
@@ -265,6 +248,7 @@ def explicit_profile(code: ExplicitBinaryCode) -> ExplicitProfileResult:
 
 def constant_weight_profile(code: ExplicitBinaryCode) -> ConstantWeightProfileResult:
     """Compute distance and intersection profiles of a constant-weight code."""
+    code = _admitted_code(code)
     plan = _admit(
         lambda: require_profile_admission(code),
         location=("code",),
@@ -278,7 +262,7 @@ def constant_weight_profile(code: ExplicitBinaryCode) -> ConstantWeightProfileRe
             code="nonlinear_code.not_constant_weight",
             message=str(exc),
         ) from exc
-    profile = _constant_weight_profile_data(code)
+    profile = _explicit_profile_data(code)
     return ConstantWeightProfileResult._from_kernel(
         source=code,
         length=code.length,
@@ -288,7 +272,9 @@ def constant_weight_profile(code: ExplicitBinaryCode) -> ConstantWeightProfileRe
         minimum_distance=profile.minimum_distance,
         maximum_distance=profile.maximum_distance,
         distance_histogram=profile.distance_histogram,
-        intersection_histogram=profile.intersection_histogram,
+        intersection_histogram=_intersection_histogram(
+            profile.distance_histogram, weight
+        ),
         minimum_distance_witness=profile.minimum_distance_witness,
         maximum_distance_witness=profile.maximum_distance_witness,
     )
@@ -300,7 +286,9 @@ def verify_word_distance(claim: WordDistanceResult) -> bool:
     Recomputes distance, differing coordinates, weights, and support
     intersection directly from the claimed words in linear time.
     """
-    if not claim.word1 or len(claim.word1) != len(claim.word2):
+    try:
+        WordDistanceResult.model_validate(dict(claim), strict=True)
+    except (TypeError, ValueError):
         return False
     distance, differing, weight1, weight2, intersection = _word_distance_data(
         claim.word1, claim.word2
@@ -318,30 +306,25 @@ def verify_distance_witness(
     code: ExplicitBinaryCode, witness: BinaryCodeDistanceWitness
 ) -> bool:
     """Check one witness is bound to its code with correct Hamming metadata."""
-    if witness.left_index == witness.right_index:
+    try:
+        code = _checked_code(code)
+    except (ValueError, TypeError):
         return False
-    if not (
-        0 <= witness.left_index < len(code.codewords)
-        and 0 <= witness.right_index < len(code.codewords)
-    ):
+    return _matches_witness(code, witness)
+
+
+def _matches_witness(
+    code: ExplicitBinaryCode, witness: BinaryCodeDistanceWitness
+) -> bool:
+    try:
+        witness = BinaryCodeDistanceWitness.model_validate(dict(witness), strict=True)
+    except (TypeError, ValueError):
         return False
-    left_word = code.codewords[witness.left_index]
-    right_word = code.codewords[witness.right_index]
-    if witness.left_word != left_word or witness.right_word != right_word:
-        return False
-    left_support = tuple(i for i, bit in enumerate(left_word) if bit)
-    right_support = tuple(i for i, bit in enumerate(right_word) if bit)
-    if witness.left_support != left_support or witness.right_support != right_support:
-        return False
-    distance, differing, left_weight, right_weight, intersection = _word_distance_data(
-        left_word, right_word
-    )
+    i, j = witness.left_index, witness.right_index
     return (
-        witness.differing_coordinates == differing
-        and witness.left_weight == left_weight
-        and witness.right_weight == right_weight
-        and witness.support_intersection == intersection
-        and witness.distance == distance
+        i != j
+        and max(i, j) < len(code.codewords)
+        and witness == _distance_witness(code, i, j)
     )
 
 
@@ -370,15 +353,33 @@ def _verify_profile_extrema(
     ):
         return False
     return (
-        verify_distance_witness(code, minimum_distance_witness)
+        _matches_witness(code, minimum_distance_witness)
         and minimum_distance_witness.distance == minimum_distance
-        and verify_distance_witness(code, maximum_distance_witness)
+        and _matches_witness(code, maximum_distance_witness)
         and maximum_distance_witness.distance == maximum_distance
     )
 
 
+def _admit_profile_claim(
+    claim: ExplicitProfileResult | ConstantWeightProfileResult,
+) -> bool:
+    try:
+        source = _checked_code(claim.source)
+        type(claim).model_validate({**dict(claim), "source": source}, strict=True)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    _admit(
+        lambda: require_profile_admission(source),
+        location=("code",),
+        code="nonlinear_code.profile_not_admitted",
+    )
+    return True
+
+
 def verify_explicit_profile(claim: ExplicitProfileResult) -> bool:
     """Check every profile bin and extremum against its retained source."""
+    if not _admit_profile_claim(claim):
+        return False
     expected = _explicit_profile_data(claim.source)
     return (
         claim.weight_distribution == expected.weight_distribution
@@ -398,17 +399,18 @@ def verify_explicit_profile(claim: ExplicitProfileResult) -> bool:
 
 def verify_constant_weight_profile(claim: ConstantWeightProfileResult) -> bool:
     """Check every constant-weight profile bin, extremum, and source weight."""
-    if not claim.source.codewords:
+    if not _admit_profile_claim(claim) or not claim.source.codewords:
         return False
     weight = sum(claim.source.codewords[0])
     if claim.weight != weight or any(
         sum(word) != weight for word in claim.source.codewords
     ):
         return False
-    expected = _constant_weight_profile_data(claim.source)
+    expected = _explicit_profile_data(claim.source)
     return (
         claim.distance_histogram == expected.distance_histogram
-        and claim.intersection_histogram == expected.intersection_histogram
+        and claim.intersection_histogram
+        == _intersection_histogram(expected.distance_histogram, weight)
         and claim.minimum_distance == expected.minimum_distance
         and claim.maximum_distance == expected.maximum_distance
         and _verify_profile_extrema(
@@ -428,6 +430,7 @@ def to_set_system(code: ExplicitBinaryCode) -> IndexedFiniteSetFamily:
     The source's bounded bit table admits a single support scan. Word order
     becomes the target member index; empty words and codes retain [length].
     """
+    code = _admitted_code(code)
     return IndexedFiniteSetFamily(
         ground_set_size=code.length,
         members=tuple(

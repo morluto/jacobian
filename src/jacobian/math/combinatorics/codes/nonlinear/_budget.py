@@ -94,7 +94,7 @@ def _binomial_within_entry_budget(length: int, weight: int) -> int:
 
 def require_constant_weight_admission(length: int, weight: int) -> int:
     """Admit the complete weight-``weight`` generation before enumerating."""
-    if not 0 <= weight <= length:
+    if type(length) is not int or type(weight) is not int or not 0 <= weight <= length:
         raise ValueError("weight cannot exceed length")
     cardinality = _binomial_within_entry_budget(length, weight)
     return cardinality

@@ -317,3 +317,28 @@ def test_complete_target_ids_follow_retained_vertex_order() -> None:
     source = make_coloring(vertices, complete_edges(vertices, 2), [0] * 6)
     result = construct(source, 2, 3)
     assert result.hypergraph.edges[0] == ("c0", ("a", "c", "d"))
+
+
+def test_triangle_color_is_invariant_under_assignment_order() -> None:
+    from itertools import permutations
+
+    source = make_coloring(
+        ("a", "b", "c", "d"),
+        [("a", "b"), ("a", "c"), ("b", "c"), ("a", "d")],
+        [0, 0, 0, 1],
+    )
+    expected = construct(source, 2, 3)
+    assert expected.hypergraph.edges == (("c0", ("a", "b", "c")),)
+    for assignments in permutations(source.assignments):
+        assert (
+            construct(source.model_copy(update={"assignments": assignments}), 2, 3)
+            == expected
+        )
+    for field, value in (
+        ("candidate_colors", [1]),
+        ("source_edge_witnesses", [["e1", "e0", "e2"]]),
+    ):
+        payload = expected.model_dump(mode="json")
+        payload[field] = value
+        with pytest.raises(ValueError):
+            MonochromaticCompleteSubhypergraphProfile.model_validate(payload)

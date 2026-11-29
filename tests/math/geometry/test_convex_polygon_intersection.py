@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
+from fractions import Fraction
+from itertools import product
+
 import pytest
+from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.geometry import (
-    convex_polygon_intersection as public_convex_polygon_intersection,
-)
-from jacobian.math.geometry._convex_polygon_intersection import (
     ConvexRationalPolygon,
     convex_polygon_intersection,
 )
@@ -28,49 +30,55 @@ def _poly(pts: list[tuple[str, str]]) -> ConvexRationalPolygon:
     return ConvexRationalPolygon(vertices=tuple(_pt(x, y) for x, y in pts))
 
 
-def test_overlapping_squares_polygon() -> None:
-    a = _poly([("0", "0"), ("2", "0"), ("2", "2"), ("0", "2")])
-    b = _poly([("1", "1"), ("3", "1"), ("3", "3"), ("1", "3")])
-    result = convex_polygon_intersection(a, b)
-    assert result.kind == "POLYGON"
-    assert result.polygon is not None
-    pts = [(p.x.num, p.y.num) for p in result.polygon.points]
-    assert pts == [(1, 1), (2, 1), (2, 2), (1, 2)]
-    # Least vertex first
-    assert pts[0] == (1, 1)
-    # Provenance: each vertex has active edges
-    assert len(result.vertex_active_edges) == 4
+def test_box_intersections_have_exact_dimension_vertices_and_incidence() -> None:
+    def box(x: int, y: int) -> ConvexRationalPolygon:
+        return _poly(
+            [(str(x + i), str(y + j)) for i, j in ((0, 0), (2, 0), (2, 2), (0, 2))]
+        )
 
-
-def test_vertex_touch_point() -> None:
-    a = _poly([("0", "0"), ("1", "0"), ("0", "1")])
-    b = _poly([("1", "0"), ("2", "0"), ("1", "1")])
-    result = convex_polygon_intersection(a, b)
-    assert result.kind == "POINT"
-    assert result.point is not None
-    assert result.point.x.num == 1 and result.point.y.num == 0
-    assert len(result.vertex_active_edges) == 1
-
-
-def test_edge_touch_segment() -> None:
-    # Two unit squares sharing edge y=1 from x=1 to2
-    a = _poly([("0", "0"), ("2", "0"), ("2", "1"), ("0", "1")])
-    b = _poly([("1", "1"), ("3", "1"), ("3", "2"), ("1", "2")])
-    result = convex_polygon_intersection(a, b)
-    assert result.kind == "SEGMENT"
-    assert result.segment is not None
-    # Lexicographically ordered
-    assert result.segment.start.x.num == 1 and result.segment.start.y.num == 1
-    assert result.segment.end.x.num == 2 and result.segment.end.y.num == 1
-    assert len(result.vertex_active_edges) == 2
-
-
-def test_disjoint_empty() -> None:
-    a = _poly([("0", "0"), ("1", "0"), ("1", "1"), ("0", "1")])
-    b = _poly([("2", "2"), ("3", "2"), ("3", "3"), ("2", "3")])
-    result = convex_polygon_intersection(a, b)
-    assert result.kind == "EMPTY"
-    assert result.polygon is None and result.point is None and result.segment is None
+    a = box(0, 0)
+    for dx, dy in product(range(-3, 4), repeat=2):
+        b = box(dx, dy)
+        lo, hi = max(0, dx), min(2, dx + 2)
+        bot, top = max(0, dy), min(2, dy + 2)
+        corners = (
+            list(dict.fromkeys(((lo, bot), (hi, bot), (hi, top), (lo, top))))
+            if lo <= hi and bot <= top
+            else []
+        )
+        result = convex_polygon_intersection(a, b)
+        assert (
+            result.kind
+            == {0: "EMPTY", 1: "POINT", 2: "SEGMENT", 4: "POLYGON"}[len(corners)]
+        )
+        vertices = (
+            (result.point,)
+            if result.point
+            else (result.segment.start, result.segment.end)
+            if result.segment
+            else result.polygon.points
+            if result.polygon
+            else ()
+        )
+        assert [(p.x.as_fraction(), p.y.as_fraction()) for p in vertices] == [
+            (Fraction(x), Fraction(y)) for x, y in corners
+        ]
+        expected = tuple(
+            tuple(
+                (ring, edge)
+                for ring, (x0, y0) in enumerate(((0, 0), (dx, dy)))
+                for edge, tight in enumerate(
+                    (y == y0, x == x0 + 2, y == y0 + 2, x == x0)
+                )
+                if tight
+            )
+            for x, y in corners
+        )
+        assert result.vertex_active_edges == expected
+        assert (
+            type(result).model_validate_json(result.model_dump_json(), strict=True)
+            == result
+        )
 
 
 def test_containment_reproduces_inner() -> None:
@@ -84,43 +92,37 @@ def test_containment_reproduces_inner() -> None:
     assert set(pts) == {(0, 0), (1, 0), (0, 1)}
 
 
-def test_rational_nonintegral_intersection() -> None:
-    # Triangles with rational intersection not integral
-    a = _poly([("0", "0"), ("2", "0"), ("0", "2")])
-    b = _poly([("1", "0"), ("3", "0"), ("1", "2")])
-    result = convex_polygon_intersection(a, b)
-    # Overlap should be polygon with rational vertices including (1,0),(2,0),(1,1)
-    assert result.kind in ("POLYGON", "SEGMENT", "POINT")
-    if result.kind == "POLYGON":
-        assert result.polygon is not None
-        assert len(result.polygon.points) >= 3
-
-
-def test_defining_invariant_half_plane_containment() -> None:
-    a = _poly([("0", "0"), ("2", "0"), ("2", "2"), ("0", "2")])
-    b = _poly([("1", "1"), ("3", "1"), ("3", "3"), ("1", "3")])
-    result = convex_polygon_intersection(a, b)
-    assert result.kind == "POLYGON"
-    # Every output vertex must be inside both polygons (including boundary)
+def test_sloping_edge_cuts_at_exact_rational_coordinates() -> None:
+    triangle = _poly([("0", "0"), ("3", "0"), ("0", "2")])
+    box = _poly([("1", "-1"), ("4", "-1"), ("4", "3"), ("1", "3")])
+    result = convex_polygon_intersection(triangle, box)
     assert result.polygon is not None
+    assert [(p.x.as_fraction(), p.y.as_fraction()) for p in result.polygon.points] == [
+        (Fraction(1), Fraction(0)),
+        (Fraction(3), Fraction(0)),
+        (Fraction(1), Fraction(4, 3)),
+    ]
 
-    def point_in_convex(pt: RationalPoint2D, poly: ConvexRationalPolygon) -> bool:
-        p = (pt.x.as_fraction(), pt.y.as_fraction())
-        verts = [(v.x.as_fraction(), v.y.as_fraction()) for v in poly.vertices]
-        n = len(verts)
-        for i in range(n):
-            a_pt = verts[i]
-            b_pt = verts[(i + 1) % n]
-            cross = (b_pt[0] - a_pt[0]) * (p[1] - a_pt[1]) - (b_pt[1] - a_pt[1]) * (
-                p[0] - a_pt[0]
+
+def test_output_bound_counts_actual_vertices() -> None:
+    def circle(parameters: range) -> ConvexRationalPolygon:
+        # Rational parametrization of the unit circle, in increasing angle.
+        return ConvexRationalPolygon(
+            vertices=tuple(
+                RationalPoint2D(
+                    x=CanonicalRational.from_fraction(Fraction(1 - t * t, 1 + t * t)),
+                    y=CanonicalRational.from_fraction(Fraction(2 * t, 1 + t * t)),
+                )
+                for t in parameters
             )
-            if cross < 0:
-                return False
-        return True
+        )
 
-    for pt in result.polygon.points:
-        assert point_in_convex(pt, a)
-        assert point_in_convex(pt, b)
+    a = circle(range(128))
+    result = convex_polygon_intersection(a, a)
+    assert result.polygon is not None
+    assert set(result.polygon.points) == set(a.vertices)
+    with pytest.raises(OperationDomainValidationError, match="intersection has 130"):
+        convex_polygon_intersection(circle(range(0, 130, 2)), circle(range(1, 131, 2)))
 
 
 def test_rejects_non_convex_or_collinear() -> None:
@@ -139,24 +141,54 @@ def test_rejects_self_intersecting_left_turn_ring() -> None:
     assert exc_info.value.errors()[0]["type"] == "geometry.convex_polygon.not_convex"
 
 
-def test_native_geometry_api_exposes_intersection() -> None:
-    square = _poly([("0", "0"), ("1", "0"), ("1", "1"), ("0", "1")])
-    assert public_convex_polygon_intersection(square, square).kind == "POLYGON"
+def test_rejects_clockwise_polygon() -> None:
     # Not CCW (clockwise)
     polygon = ConvexRationalPolygon(
         vertices=(_pt("0", "0"), _pt("0", "2"), _pt("2", "2"), _pt("2", "0"))
     )
     with pytest.raises(OperationDomainValidationError, match="strictly CCW"):
-        public_convex_polygon_intersection(polygon, polygon)
+        convex_polygon_intersection(polygon, polygon)
 
 
-def test_json_round_trip() -> None:
+def test_decoded_provenance_requires_all_tight_source_edges() -> None:
     a = _poly([("0", "0"), ("2", "0"), ("2", "2"), ("0", "2")])
-    b = _poly([("1", "1"), ("3", "1"), ("3", "3"), ("1", "3")])
-    result = convex_polygon_intersection(a, b)
-    json_val = result.model_dump_json()
-    replay = type(result).model_validate_json(json_val, strict=True)
-    assert replay == result
+    result = convex_polygon_intersection(a, a)
+    payload = json.loads(result.model_dump_json())
+    for incorrect in ([[0, 0], [1, 3]], [[0, 0], [0, 1], [1, 0], [1, 3]]):
+        payload["vertex_active_edges"][0] = incorrect
+        with pytest.raises(ValidationError, match="tight source edges"):
+            type(result).model_validate_json(json.dumps(payload))
+
+
+def test_authored_intersection_must_cover_the_whole_common_face() -> None:
+    square = _poly([("0", "0"), ("2", "0"), ("2", "2"), ("0", "2")])
+    full = convex_polygon_intersection(square, square)
+    payload = json.loads(full.model_dump_json())
+    false_empty = payload | {
+        "kind": "EMPTY",
+        "polygon": None,
+        "vertex_active_edges": [],
+    }
+    false_corner = payload | {
+        "kind": "POINT",
+        "polygon": None,
+        "point": payload["polygon"]["points"][0],
+        "vertex_active_edges": payload["vertex_active_edges"][:1],
+    }
+    triangle = dict(
+        payload,
+        polygon={"points": payload["polygon"]["points"][:3]},
+        vertex_active_edges=payload["vertex_active_edges"][:3],
+    )
+    outside = false_corner | {
+        "polygon_b": _poly([("3", "0"), ("5", "0"), ("3", "2")]).model_dump(
+            mode="json"
+        ),
+        "vertex_active_edges": [[[0, 0], [0, 3]]],
+    }
+    for forged in (false_empty, false_corner, triangle, outside):
+        with pytest.raises(ValidationError):
+            type(full).model_validate_json(json.dumps(forged))
 
 
 def test_serialized_hull_claim_is_checked_by_intersection_consumer() -> None:
@@ -170,7 +202,7 @@ def test_serialized_hull_claim_is_checked_by_intersection_consumer() -> None:
     polygon = ConvexRationalPolygon.from_convex_hull(decoded)
     square = _poly([("0", "0"), ("3", "0"), ("3", "3"), ("0", "3")])
     with pytest.raises(OperationDomainValidationError, match="strictly CCW and convex"):
-        public_convex_polygon_intersection(polygon, square)
+        convex_polygon_intersection(polygon, square)
 
 
 def test_empty_planar_hull_retains_canonical_carrier() -> None:
@@ -179,8 +211,6 @@ def test_empty_planar_hull_retains_canonical_carrier() -> None:
     decoded = GeometryConvexHullResult.model_validate_json(hull.model_dump_json())
     assert decoded == hull
     # The explicit conversion has a narrower polygon applicability domain.
-    from pydantic import ValidationError
-
     with pytest.raises(ValidationError) as exc_info:
         ConvexRationalPolygon.from_convex_hull(decoded)
     assert exc_info.value.errors()[0]["type"] == "too_short"

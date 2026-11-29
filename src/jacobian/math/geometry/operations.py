@@ -26,11 +26,7 @@ from jacobian.catalog.models import (
     OperationResourceAdmissionError,
 )
 from jacobian.math.geometry._convex_polygon_intersection import (
-    ConvexPolygonIntersectionResult,
-    ConvexRationalPolygon,
-)
-from jacobian.math.geometry._convex_polygon_intersection import (
-    convex_polygon_intersection as _convex_polygon_intersection,
+    convex_polygon_intersection,
 )
 from jacobian.math.geometry._models import (
     INVERSION_ADMISSION_DIGITS,
@@ -102,13 +98,6 @@ __all__ = [
     "verify_polygon_point_classification",
     "verify_simple_polygon",
 ]
-
-
-def convex_polygon_intersection(
-    polygon_a: ConvexRationalPolygon, polygon_b: ConvexRationalPolygon
-) -> ConvexPolygonIntersectionResult:
-    """Return the exact closed-set intersection of two strict convex polygons."""
-    return _convex_polygon_intersection(polygon_a, polygon_b)
 
 
 def _reject_geometry_domain(

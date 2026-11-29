@@ -161,7 +161,7 @@ POLYGON_OPERATIONS: MathTools = (
             "vertices, return their exact closed-set intersection as EMPTY, a "
             "single rational point, a maximal lexicographically ordered segment, "
             "or a strict CCW polygon beginning with its least vertex. The "
-            f"operation admits at most {64} vertices per polygon, output at most "
+            "operation admits at most 128 vertices per polygon, returns at most "
             "128 vertices, and uses exact Sutherland-Hodgman clipping with "
             "Fractions and provenance of tight source edges."
         ),

@@ -103,6 +103,24 @@ def test_indexing_refuses_source_above_indexed_vertex_bound() -> None:
     )
 
 
+def test_indexing_refuses_forged_invalid_source_above_vertex_bound_first() -> None:
+    vertices = tuple(
+        f"v{index}" for index in range(MAX_INDEXED_SIMPLE_GRAPH_VERTICES + 1)
+    )
+    forged = SimpleUndirectedGraph.model_construct(
+        vertices=vertices,
+        edges=(("v1", "v0"),),
+    )
+
+    with pytest.raises(OperationResourceAdmissionError) as exc_info:
+        index_simple_undirected_graph(forged)
+
+    assert (
+        error_code(exc_info.value)
+        == "graph.indexing_vertex_count_exceeds_indexed_bound"
+    )
+
+
 def test_indexing_rejects_a_non_graph_with_a_typed_owner_error() -> None:
     with pytest.raises(OperationDomainValidationError) as exc_info:
         index_simple_undirected_graph(object())  # type: ignore[arg-type]
@@ -118,6 +136,15 @@ def test_indexing_rejects_a_forged_source_with_a_typed_owner_error() -> None:
         vertices=("a",),
         edges=(("a", "missing"),),
     )
+
+    with pytest.raises(OperationDomainValidationError) as exc_info:
+        index_simple_undirected_graph(forged)
+
+    assert error_code(exc_info.value) == "graph.indexing_source_must_be_canonical"
+
+
+def test_indexing_rejects_forged_non_sized_vertices_with_a_typed_owner_error() -> None:
+    forged = SimpleUndirectedGraph.model_construct(vertices=object(), edges=())
 
     with pytest.raises(OperationDomainValidationError) as exc_info:
         index_simple_undirected_graph(forged)
@@ -217,7 +244,7 @@ def test_conversion_rejects_mismatched_vertex_count() -> None:
 
 
 @pytest.mark.parametrize(
-    ("label_to_index", "error_code"),
+    ("label_to_index", "expected_code"),
     [
         (
             (("z", 0), ("a", 1)),
@@ -246,7 +273,7 @@ def test_conversion_rejects_mismatched_vertex_count() -> None:
     ],
 )
 def test_conversion_rejects_invalid_maps(
-    label_to_index: tuple[tuple[str, int], ...], error_code: str
+    label_to_index: tuple[tuple[str, int], ...], expected_code: str
 ) -> None:
     source, indexed = _source_and_indexed()
 
@@ -257,7 +284,7 @@ def test_conversion_rejects_invalid_maps(
             label_to_index=label_to_index,
         )
 
-    assert exc_info.value.errors()[0]["type"] == error_code
+    assert exc_info.value.errors()[0]["type"] == expected_code
 
 
 def test_conversion_rejects_indexed_edge_without_source_inverse_image() -> None:
@@ -276,6 +303,38 @@ def test_conversion_rejects_indexed_edge_without_source_inverse_image() -> None:
     assert (
         exc_info.value.errors()[0]["type"]
         == "graph.indexed_edges_must_be_exact_source_image"
+    )
+
+
+@pytest.mark.parametrize(
+    "edges",
+    [
+        (("b", "a"),),
+        (("a", "missing"),),
+    ],
+)
+def test_conversion_rejects_forged_noncanonical_source_graph(
+    edges: tuple[tuple[str, str], ...],
+) -> None:
+    forged = SimpleUndirectedGraph.model_construct(
+        vertices=("a", "b"),
+        edges=edges,
+    )
+
+    with pytest.raises(ValidationError) as exc_info:
+        IndexedSimpleUndirectedGraphConversion(
+            source_graph=forged,
+            indexed_graph=IndexedSimpleUndirectedGraph(
+                vertex_count=2,
+                edges=((0, 1),),
+            ),
+            label_to_index=(("a", 0), ("b", 1)),
+        )
+
+    first_error = exc_info.value.errors()[0]
+    assert first_error["loc"][:1] == ("source_graph",)
+    assert (
+        first_error["type"] == "graph.edges_must_contain_two_declared_vertices_in_orde"
     )
 
 

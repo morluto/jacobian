@@ -102,6 +102,13 @@ Legacy native-only helpers that have not yet been audited may violate this
 boundary; each such violation is migration debt. Audit and repair them before
 publishing them as public-operation implementations.
 
+Pydantic request models are transport contracts, not containers for hidden
+execution state. They may enforce typed shape, canonical representation, and
+cheap intrinsic cross-field consistency. They must not store admission plans in
+``PrivateAttr`` fields or perform backend calls, candidate enumeration,
+algorithm selection, or result-work planning in validators. Those steps belong
+to the native function after wire-to-domain conversion.
+
 ## Graph indexing
 
 The graph owner exports `index_simple_undirected_graph`, which converts a
@@ -109,13 +116,6 @@ The graph owner exports `index_simple_undirected_graph`, which converts a
 declared source vertex order and retains the source graph and label-to-index map.
 Sources with more than 1,024 vertices are refused with
 `OperationResourceAdmissionError`.
-
-Pydantic request models are transport contracts, not containers for hidden
-execution state. They may enforce typed shape, canonical representation, and
-cheap intrinsic cross-field consistency. They must not store admission plans in
-``PrivateAttr`` fields or perform backend calls, candidate enumeration,
-algorithm selection, or result-work planning in validators. Those steps belong
-to the native function after wire-to-domain conversion.
 
 ## Canonical native values
 

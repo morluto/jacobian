@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Self
+from typing import Annotated, Self
 
 from pydantic import Field, model_validator
 from pydantic_core import PydanticCustomError
@@ -108,9 +108,14 @@ class PresentationNormalizeRequest(StrictModel):
         return self
 
 
+_Coordinates = Annotated[
+    tuple[ExactInteger, ...], Field(min_length=0, max_length=MAX_ORDERS)
+]
+
+
 class ElementReduceRequest(StrictModel):
     group: AbelianPresentation
-    coordinates: tuple[ExactInteger, ...] = Field(min_length=0, max_length=MAX_ORDERS)
+    coordinates: _Coordinates
 
     @model_validator(mode="after")
     def require_valid(self) -> Self:
@@ -124,8 +129,8 @@ class ElementReduceRequest(StrictModel):
 
 class ElementEqualRequest(StrictModel):
     group: AbelianPresentation
-    coordinates_a: tuple[ExactInteger, ...] = Field(min_length=0, max_length=MAX_ORDERS)
-    coordinates_b: tuple[ExactInteger, ...] = Field(min_length=0, max_length=MAX_ORDERS)
+    coordinates_a: _Coordinates
+    coordinates_b: _Coordinates
 
     @model_validator(mode="after")
     def require_valid(self) -> Self:
@@ -144,7 +149,7 @@ class ElementEqualRequest(StrictModel):
 
 class ElementOrderRequest(StrictModel):
     group: AbelianPresentation
-    coordinates: tuple[ExactInteger, ...] = Field(min_length=0, max_length=MAX_ORDERS)
+    coordinates: _Coordinates
 
     @model_validator(mode="after")
     def require_valid(self) -> Self:
@@ -157,9 +162,7 @@ class ElementOrderRequest(StrictModel):
 
 class SubgroupGeneratedRequest(StrictModel):
     group: AbelianPresentation
-    generators: tuple[tuple[ExactInteger, ...], ...] = Field(
-        min_length=1, max_length=MAX_ORDERS
-    )
+    generators: tuple[_Coordinates, ...] = Field(min_length=1, max_length=MAX_ORDERS)
 
     @model_validator(mode="after")
     def require_valid(self) -> Self:
@@ -167,20 +170,12 @@ class SubgroupGeneratedRequest(StrictModel):
             raise _validation_error(
                 "generator_length", "each generator must match invariant_factors length"
             )
-        order = 1
-        for d in self.group.invariant_factors:
-            order *= d
-        if order > MAX_GROUP_ORDER:
-            raise _validation_error(
-                "group_order_bound",
-                f"group order exceeds the {MAX_GROUP_ORDER}-element bound",
-            )
         return self
 
 
 class QuotientRequest(StrictModel):
     group: AbelianPresentation
-    subgroup_generators: tuple[tuple[ExactInteger, ...], ...] = Field(
+    subgroup_generators: tuple[_Coordinates, ...] = Field(
         min_length=1, max_length=MAX_ORDERS
     )
 
@@ -193,14 +188,6 @@ class QuotientRequest(StrictModel):
             raise _validation_error(
                 "generator_length", "each generator must match invariant_factors length"
             )
-        order = 1
-        for d in self.group.invariant_factors:
-            order *= d
-        if order > MAX_GROUP_ORDER:
-            raise _validation_error(
-                "group_order_bound",
-                f"group order exceeds the {MAX_GROUP_ORDER}-element bound",
-            )
         return self
 
 
@@ -211,7 +198,7 @@ class AbelianElement(StrictModel):
     """A canonical coordinate value in one finite abelian group."""
 
     group: AbelianPresentation
-    coordinates: tuple[ExactInteger, ...] = Field(min_length=0, max_length=MAX_ORDERS)
+    coordinates: _Coordinates
 
     @model_validator(mode="after")
     def require_canonical_coordinates(self) -> Self:

@@ -162,34 +162,46 @@ def _dense_table_index(arguments: tuple[int, ...], carrier_size: int) -> int:
     return index
 
 
+def _preservation_failure_at(
+    carrier_map: FiniteAlgebraCarrierMap,
+    operation: int,
+    source_arguments: tuple[int, ...],
+) -> _PreservationFailure | None:
+    source_size = len(carrier_map.source.carrier)
+    target_size = len(carrier_map.target.carrier)
+    target_arguments = tuple(
+        carrier_map.mapping[argument] for argument in source_arguments
+    )
+    source_output = carrier_map.source.tables[operation][
+        _dense_table_index(source_arguments, source_size)
+    ]
+    mapped_source_output = carrier_map.mapping[source_output]
+    target_output = carrier_map.target.tables[operation][
+        _dense_table_index(target_arguments, target_size)
+    ]
+    if mapped_source_output != target_output:
+        return _PreservationFailure(
+            operation=operation,
+            source_arguments=source_arguments,
+            target_arguments=target_arguments,
+            source_output=source_output,
+            mapped_source_output=mapped_source_output,
+            target_output=target_output,
+        )
+    return None
+
+
 def _first_homomorphism_failure(
     carrier_map: FiniteAlgebraCarrierMap,
 ) -> _PreservationFailure | None:
     """Return the first operation-preservation failure in canonical order."""
 
     source_size = len(carrier_map.source.carrier)
-    target_size = len(carrier_map.target.carrier)
     for operation, symbol in enumerate(carrier_map.source.operations):
-        for source_arguments in iproduct(range(source_size), repeat=symbol.arity):
-            target_arguments = tuple(
-                carrier_map.mapping[argument] for argument in source_arguments
-            )
-            source_output = carrier_map.source.tables[operation][
-                _dense_table_index(source_arguments, source_size)
-            ]
-            mapped_source_output = carrier_map.mapping[source_output]
-            target_output = carrier_map.target.tables[operation][
-                _dense_table_index(target_arguments, target_size)
-            ]
-            if mapped_source_output != target_output:
-                return _PreservationFailure(
-                    operation=operation,
-                    source_arguments=source_arguments,
-                    target_arguments=target_arguments,
-                    source_output=source_output,
-                    mapped_source_output=mapped_source_output,
-                    target_output=target_output,
-                )
+        for args in iproduct(range(source_size), repeat=symbol.arity):
+            failure = _preservation_failure_at(carrier_map, operation, args)
+            if failure is not None:
+                return failure
     return None
 
 
@@ -263,6 +275,19 @@ class FlatTerm(StrictModel):
             node.variable_id for node in self.nodes if isinstance(node, VariableTerm)
         )
         return max(identifiers, default=-1) + 1
+
+
+def _variable_support(left: FlatTerm, right: FlatTerm) -> tuple[int, ...]:
+    return tuple(
+        sorted(
+            {
+                node.variable_id
+                for term in (left, right)
+                for node in term.nodes
+                if isinstance(node, VariableTerm)
+            }
+        )
+    )
 
 
 def _reachable_nodes(nodes: tuple[Term, ...], root: int) -> set[int]:

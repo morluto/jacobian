@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Self
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, StrictInt, model_validator
 from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel
+from jacobian.math.universal_algebra._evaluation import _evaluate_term_unchecked
 from jacobian.math.universal_algebra.values import (
     MAX_ARITY,
     MAX_CARRIER_SIZE,
@@ -17,12 +18,15 @@ from jacobian.math.universal_algebra.values import (
     FiniteAlgebraHomomorphism,
     FlatTerm,
     UniversalAlgebraAdmissionError,
+    _homomorphism_kernel_and_image,
+    _preservation_failure_at,
+    _variable_support,
     require_term_for_algebra,
 )
 
 MAX_ENUMERATION_WORK = 1_000_000
 CarrierBlock = Annotated[
-    tuple[int, ...],
+    tuple[StrictInt, ...],
     Field(min_length=1, max_length=MAX_CARRIER_SIZE),
 ]
 
@@ -31,28 +35,38 @@ def _validation_error(code: str, message: str) -> PydanticCustomError:
     return PydanticCustomError(f"universal_algebra.{code}", message)
 
 
-def _require_partition(
-    algebra: FiniteAlgebra,
-    partition: tuple[CarrierBlock, ...],
-) -> None:
-    expected = set(range(len(algebra.carrier)))
-    seen: set[int] = set()
-    for block in partition:
+def _partition_index(
+    algebra: FiniteAlgebra, partition: tuple[CarrierBlock, ...]
+) -> dict[int, int]:
+    size = len(algebra.carrier)
+    if not isinstance(partition, tuple) or not 1 <= len(partition) <= size:
+        raise _validation_error(
+            "partition_incomplete",
+            "partition must contain between one block and the carrier size",
+        )
+    index: dict[int, int] = {}
+    for block_id, block in enumerate(partition):
+        if not isinstance(block, tuple) or not 1 <= len(block) <= size:
+            raise _validation_error(
+                "partition_block_size",
+                "partition blocks must be nonempty bounded tuples",
+            )
         for element in block:
-            if element not in expected:
+            if type(element) is not int or not 0 <= element < size:
                 raise _validation_error(
                     "partition_element_out_of_range",
                     "partition element out of carrier range",
                 )
-            if element in seen:
+            if element in index:
                 raise _validation_error(
                     "partition_blocks_overlap", "partition blocks must be disjoint"
                 )
-            seen.add(element)
-    if seen != expected:
+            index[element] = block_id
+    if len(index) != size:
         raise _validation_error(
             "partition_incomplete", "partition blocks must exactly cover the carrier"
         )
+    return index
 
 
 def _congruence_work(algebra: FiniteAlgebra) -> int:
@@ -84,18 +98,20 @@ class EquationProfileRequest(StrictModel):
 
 
 class EquationCounterexample(StrictModel):
-    assignment: tuple[int, ...] = Field(max_length=8)
-    left_value: int = Field(ge=0, le=MAX_CARRIER_SIZE - 1)
-    right_value: int = Field(ge=0, le=MAX_CARRIER_SIZE - 1)
+    model_config = ConfigDict(revalidate_instances="always")
+    assignment: tuple[StrictInt, ...] = Field(max_length=8)
+    left_value: StrictInt = Field(ge=0, le=MAX_CARRIER_SIZE - 1)
+    right_value: StrictInt = Field(ge=0, le=MAX_CARRIER_SIZE - 1)
 
 
 class EquationProfileResult(StrictModel):
+    model_config = ConfigDict(revalidate_instances="always")
     algebra: FiniteAlgebra
     left: FlatTerm
     right: FlatTerm
     variable_count: int = Field(ge=1, le=8, strict=True)
     status: Literal["HOLDS", "FAILS"]
-    satisfying_count: int = Field(ge=0, le=MAX_ENUMERATION_WORK)
+    satisfying_count: StrictInt = Field(ge=0, le=MAX_CARRIER_SIZE**8)
     first_counterassignment: EquationCounterexample | None = None
 
     @model_validator(mode="after")
@@ -105,39 +121,92 @@ class EquationProfileResult(StrictModel):
                 "counterexample_status_mismatch",
                 "FAILS must carry exactly one first counterassignment",
             )
+        size = len(self.algebra.carrier)
+        total = size**self.variable_count
+        for term in (self.left, self.right):
+            try:
+                require_term_for_algebra(term, self.algebra)
+            except UniversalAlgebraAdmissionError as exc:
+                raise _validation_error(
+                    "countermodel_result_term_signature", str(exc)
+                ) from exc
+            if term.variable_count > self.variable_count:
+                raise _validation_error(
+                    "countermodel_result_variable_count",
+                    "equation variables must be covered by the assignment axis",
+                )
+        witness = self.first_counterassignment
+        if witness is None:
+            if self.satisfying_count != total:
+                raise _validation_error(
+                    "countermodel_result_holds_count",
+                    "HOLDS must cover its complete assignment space",
+                )
+        else:
+            self._check_counterexample(witness, size, total)
         return self
 
-
-def _require_countermodel_profile_intrinsics(
-    profile: EquationProfileResult,
-    carrier_size: int,
-    profile_index: int,
-) -> None:
-    assignment_count = carrier_size**profile.variable_count
-    if profile.satisfying_count > assignment_count:
-        raise _validation_error(
-            "countermodel_result_satisfying_count",
-            f"profile {profile_index} satisfying_count cannot exceed its assignment space",
-        )
-    if profile.status == "HOLDS" and profile.satisfying_count != assignment_count:
-        raise _validation_error(
-            "countermodel_result_holds_count",
-            f"profile {profile_index} HOLDS must cover its complete assignment space",
-        )
-    if profile.status == "FAILS" and profile.satisfying_count >= assignment_count:
-        raise _validation_error(
-            "countermodel_result_fails_count",
-            f"profile {profile_index} FAILS must leave an assignment unsatisfied",
-        )
-    counterexample = profile.first_counterassignment
-    if (
-        counterexample is not None
-        and counterexample.left_value == counterexample.right_value
-    ):
-        raise _validation_error(
-            "countermodel_result_equal_values",
-            f"profile {profile_index} counterexample values must differ",
-        )
+    def _check_counterexample(
+        self, witness: EquationCounterexample, size: int, total: int
+    ) -> None:
+        if self.satisfying_count >= total:
+            raise _validation_error(
+                "countermodel_result_fails_count",
+                "FAILS must leave an assignment unsatisfied",
+            )
+        if witness.left_value == witness.right_value:
+            raise _validation_error(
+                "countermodel_result_equal_values",
+                "counterexample values must differ",
+            )
+        if len(witness.assignment) != self.variable_count:
+            raise _validation_error(
+                "countermodel_result_assignment_axis",
+                "counterassignment must cover the declared axis",
+            )
+        if max(witness.left_value, witness.right_value) >= size:
+            raise _validation_error(
+                "countermodel_result_value_range",
+                "counterexample values must belong to the carrier",
+            )
+        support = _variable_support(self.left, self.right)
+        multiplicity = size ** (self.variable_count - len(support))
+        if self.satisfying_count % multiplicity:
+            raise _validation_error(
+                "equation_count_multiplicity",
+                "unused variable positions must contribute their full multiplicity",
+            )
+        if any(
+            element != 0
+            for i, element in enumerate(witness.assignment)
+            if i not in support
+        ):
+            raise _validation_error(
+                "counterexample_order",
+                "the first counterassignment sets unused positions to zero",
+            )
+        rank = 0
+        for element in witness.assignment:
+            if not 0 <= element < size:
+                raise _validation_error(
+                    "countermodel_result_assignment_range",
+                    "counterassignment must belong to the carrier",
+                )
+            rank = rank * size + element
+        if rank > self.satisfying_count:
+            raise _validation_error(
+                "counterexample_order",
+                "every assignment before the first counterexample must satisfy the equation",
+            )
+        assignment = dict(enumerate(witness.assignment))
+        if (
+            _evaluate_term_unchecked(self.algebra, self.left, assignment),
+            _evaluate_term_unchecked(self.algebra, self.right, assignment),
+        ) != (witness.left_value, witness.right_value):
+            raise _validation_error(
+                "counterexample_values",
+                "counterexample values must evaluate from its assignment",
+            )
 
 
 class MagmaEquation(StrictModel):
@@ -203,14 +272,6 @@ class ImplicationCountermodelCheckResult(StrictModel):
                 "a finite-magma countermodel result must retain exactly one binary operation",
             )
         for profile_index, profile in enumerate((*self.premises, self.target)):
-            for term_name, term in (("left", profile.left), ("right", profile.right)):
-                try:
-                    require_term_for_algebra(term, self.algebra)
-                except UniversalAlgebraAdmissionError as exc:
-                    raise _validation_error(
-                        "countermodel_result_term_signature",
-                        f"profile {profile_index} {term_name} term is not bound to the retained magma: {exc}",
-                    ) from exc
             declared_variable_count = max(
                 profile.left.variable_count, profile.right.variable_count
             )
@@ -219,35 +280,6 @@ class ImplicationCountermodelCheckResult(StrictModel):
                     "countermodel_result_variable_count",
                     f"profile {profile_index} variable_count must match the declared variable axis",
                 )
-            _require_countermodel_profile_intrinsics(
-                profile, len(self.algebra.carrier), profile_index
-            )
-            counterexample = profile.first_counterassignment
-            if counterexample is not None:
-                if len(counterexample.assignment) != profile.variable_count:
-                    raise _validation_error(
-                        "countermodel_result_assignment_axis",
-                        f"profile {profile_index} counterassignment must cover its declared variable axis",
-                    )
-                if any(
-                    value < 0 or value >= len(self.algebra.carrier)
-                    for value in counterexample.assignment
-                ):
-                    raise _validation_error(
-                        "countermodel_result_assignment_range",
-                        f"profile {profile_index} counterassignment value is outside the retained magma carrier",
-                    )
-                if any(
-                    value < 0 or value >= len(self.algebra.carrier)
-                    for value in (
-                        counterexample.left_value,
-                        counterexample.right_value,
-                    )
-                ):
-                    raise _validation_error(
-                        "countermodel_result_value_range",
-                        f"profile {profile_index} counterexample value is outside the retained magma carrier",
-                    )
         return self
 
 
@@ -303,13 +335,15 @@ class HomomorphismProfileRequest(StrictModel):
 class HomomorphismObstruction(StrictModel):
     """The first exact operation-preservation failure in canonical scan order."""
 
-    operation: int = Field(ge=0, le=MAX_SIGNATURE_SIZE - 1)
+    model_config = ConfigDict(revalidate_instances="always")
+
+    operation: StrictInt = Field(ge=0, le=MAX_SIGNATURE_SIZE - 1)
     operation_id: str = Field(min_length=1, max_length=64)
-    source_arguments: tuple[int, ...] = Field(max_length=MAX_ARITY)
-    target_arguments: tuple[int, ...] = Field(max_length=MAX_ARITY)
-    source_output: int = Field(ge=0, le=MAX_CARRIER_SIZE - 1)
-    mapped_source_output: int = Field(ge=0, le=MAX_CARRIER_SIZE - 1)
-    target_output: int = Field(ge=0, le=MAX_CARRIER_SIZE - 1)
+    source_arguments: tuple[StrictInt, ...] = Field(max_length=MAX_ARITY)
+    target_arguments: tuple[StrictInt, ...] = Field(max_length=MAX_ARITY)
+    source_output: StrictInt = Field(ge=0, le=MAX_CARRIER_SIZE - 1)
+    mapped_source_output: StrictInt = Field(ge=0, le=MAX_CARRIER_SIZE - 1)
+    target_output: StrictInt = Field(ge=0, le=MAX_CARRIER_SIZE - 1)
 
 
 class HomomorphismProfileResult(StrictModel):
@@ -317,8 +351,8 @@ class HomomorphismProfileResult(StrictModel):
 
     The positive branch carries a reusable :class:`FiniteAlgebraHomomorphism`;
     the negative branch retains the supplied carrier map. Parsing checks only
-    branch shape and canonical container structure; the admitted producer
-    establishes preservation, fibers, image, and the first obstruction.
+    branch shape, fibers, and image against the mapping. The admitted
+    producer establishes preservation and the first obstruction.
     """
 
     status: Literal["HOMOMORPHISM", "NOT_A_HOMOMORPHISM"]
@@ -351,18 +385,20 @@ class HomomorphismProfileResult(StrictModel):
                     "positive_flags_missing",
                     "HOMOMORPHISM must carry all map-property flags",
                 )
-            _require_partition(self.homomorphism.source, self.kernel_partition)
-            if (
-                tuple(sorted(self.image)) != self.image
-                or len(set(self.image)) != len(self.image)
-                or any(
-                    value < 0 or value >= len(self.homomorphism.target.carrier)
-                    for value in self.image
+            fibers, image = _homomorphism_kernel_and_image(self.homomorphism.mapping)
+            if self.kernel_partition != fibers or self.image != image:
+                raise _validation_error(
+                    "homomorphism_fibers",
+                    "kernel and image must describe the supplied map",
                 )
+            if self.injective != (
+                len(image) == len(self.homomorphism.source.carrier)
+            ) or self.surjective != (
+                len(image) == len(self.homomorphism.target.carrier)
             ):
                 raise _validation_error(
-                    "image_not_canonical",
-                    "image must be a sorted unique target-carrier sequence",
+                    "homomorphism_flags",
+                    "injectivity and surjectivity must agree with the image size",
                 )
             if self.isomorphism is not (self.injective and self.surjective):
                 raise _validation_error(
@@ -393,6 +429,41 @@ class HomomorphismProfileResult(StrictModel):
                 "negative_positive_data",
                 "NOT_A_HOMOMORPHISM cannot carry positive map-property data",
             )
+        witness = self.obstruction
+        source = self.carrier_map.source
+        if witness.operation >= len(source.operations):
+            raise _validation_error(
+                "homomorphism_obstruction",
+                "obstruction operation is outside the signature",
+            )
+        symbol = source.operations[witness.operation]
+        if (
+            symbol.operation_id != witness.operation_id
+            or len(witness.source_arguments) != symbol.arity
+            or any(not 0 <= x < len(source.carrier) for x in witness.source_arguments)
+        ):
+            raise _validation_error(
+                "homomorphism_obstruction",
+                "obstruction must identify a source table cell",
+            )
+        failure = _preservation_failure_at(
+            self.carrier_map, witness.operation, witness.source_arguments
+        )
+        if failure is None or (
+            failure.target_arguments,
+            failure.source_output,
+            failure.mapped_source_output,
+            failure.target_output,
+        ) != (
+            witness.target_arguments,
+            witness.source_output,
+            witness.mapped_source_output,
+            witness.target_output,
+        ):
+            raise _validation_error(
+                "homomorphism_obstruction",
+                "obstruction must describe the failure at its source table cell",
+            )
         return self
 
 
@@ -405,7 +476,7 @@ class _PartitionRequest(StrictModel):
 
     @model_validator(mode="after")
     def require_complete_partition(self) -> Self:
-        _require_partition(self.algebra, self.partition)
+        _partition_index(self.algebra, self.partition)
         return self
 
 
@@ -421,7 +492,7 @@ class CongruenceResult(StrictModel):
 
     @model_validator(mode="after")
     def bind_obstruction(self) -> Self:
-        _require_partition(self.algebra, self.partition)
+        _partition_index(self.algebra, self.partition)
         if self.is_congruence:
             if self.obstruction is not None:
                 raise _validation_error(

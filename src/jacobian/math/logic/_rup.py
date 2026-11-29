@@ -28,8 +28,8 @@ class _Propagation:
     def __init__(
         self, clauses: tuple[tuple[int, ...], ...], ledger: OperationWorkLedger
     ) -> None:
-        self._clauses: list[frozenset[int]] = []
-        self._occurrences: dict[int, list[int]] = defaultdict(list)
+        self._clauses: list[list[int]] = []
+        self._watches: dict[int, list[int]] = defaultdict(list)
         self._implications: dict[int, list[int]] = defaultdict(list)
         self._units: set[int] = set()
         self._empty = False
@@ -51,9 +51,10 @@ class _Propagation:
             self._implications[-right].append(left)
         else:
             index = len(self._clauses)
-            self._clauses.append(clause)
-            for literal in clause:
-                self._occurrences[literal].append(index)
+            row = list(clause)
+            self._clauses.append(row)
+            self._watches[row[0]].append(index)
+            self._watches[row[1]].append(index)
 
     def proves(self, clause: frozenset[int], checkpoint: Callable[[], None]) -> bool:
         if self._empty:
@@ -63,34 +64,59 @@ class _Propagation:
         if any(-literal in assigned for literal in assigned):
             return True
         pending = deque(assigned)
-        falsified: dict[int, int] = defaultdict(int)
         while pending:
             checkpoint()
             literal = pending.popleft()
             implied = self._implications.get(literal, ())
-            visits = self._occurrences.get(-literal, ())
-            self._ledger.charge(1 + len(implied) + len(visits))
+            self._ledger.charge(1 + len(implied))
             for forced in implied:
                 if -forced in assigned:
                     return True
                 if forced not in assigned:
                     assigned.add(forced)
                     pending.append(forced)
-            for index in visits:
-                constraint = self._clauses[index]
-                falsified[index] += 1
-                if falsified[index] < len(constraint) - 1:
-                    continue
-                self._ledger.charge(2 * len(constraint))
-                if constraint & assigned:
-                    continue
-                unassigned = [value for value in constraint if -value not in assigned]
-                if not unassigned:
-                    return True
-                if len(unassigned) == 1:
-                    forced = unassigned[0]
-                    assigned.add(forced)
-                    pending.append(forced)
+            if self._watch_conflict(-literal, assigned, pending):
+                return True
+        return False
+
+    def _watch_conflict(
+        self, falsified: int, assigned: set[int], pending: deque[int]
+    ) -> bool:
+        watched = self._watches.get(falsified)
+        if watched is None:
+            return False
+        position = 0
+        while position < len(watched):
+            self._ledger.charge()
+            index = watched[position]
+            clause = self._clauses[index]
+            if clause[1] == falsified:
+                clause[0], clause[1] = clause[1], clause[0]
+            other = clause[1]
+            if other in assigned:
+                position += 1
+                continue
+            if self._move_watch(index, clause, assigned):
+                watched[position] = watched[-1]
+                watched.pop()
+                continue
+            if -other in assigned:
+                return True
+            assigned.add(other)
+            pending.append(other)
+            position += 1
+        return False
+
+    def _move_watch(self, index: int, clause: list[int], assigned: set[int]) -> bool:
+        # Watch positions persist across proof steps. Each step starts with a
+        # fresh assignment, so any two distinct positions are valid initially.
+        for position in range(2, len(clause)):
+            self._ledger.charge()
+            candidate = clause[position]
+            if -candidate not in assigned:
+                clause[0], clause[position] = candidate, clause[0]
+                self._watches[candidate].append(index)
+                return True
         return False
 
 

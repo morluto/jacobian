@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from itertools import product
 from typing import Any, NoReturn, TypedDict
 
 import pytest
 from pydantic import ValidationError
 
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.coalgebras._models import (
     GROUP_LIKE_SCAN_WORK_BUDGET,
     MAX_PRIME_DIGITS,
@@ -602,105 +604,77 @@ def test_group_like_verifier_preserves_tensor_admission_failure() -> None:
     assert exc_info.value.errors()[0]["type"] == "coalgebra.tensor_budget_exceeded"
 
 
-def _structure(
-    coalgebra: Coalgebra,
-) -> tuple[tuple[tuple[tuple[int, ...], ...], ...], tuple[int, ...], int, int]:
-    """Raw comultiplication tensor, counit, prime, and dimension."""
-    prime, dimension = coalgebra.prime, coalgebra.dimension
-    delta = tuple(
-        tuple(
-            tuple(entry % prime for entry in row)
-            for row in coalgebra.comultiplication[index]
+@pytest.mark.parametrize("index", [True, False, 0.0, 0.5, "0", None])
+def test_native_basis_operations_reject_noninteger_indices(index: Any) -> None:
+    coalgebra = _direct_sum_group_like_coalgebra(2)
+    for operation in (comultiplication, counit):
+        with pytest.raises(OperationDomainValidationError) as error:
+            operation(coalgebra, index)
+        assert error.value.errors()[0]["loc"] == ("element_index",)
+
+
+@pytest.mark.parametrize(
+    "coefficients", [(True, False), (1.0, 0.0), [1, 0], ("1", 0), None]
+)
+def test_group_like_verification_rejects_malformed_native_coefficients(
+    coefficients: Any,
+) -> None:
+    coalgebra = _direct_sum_group_like_coalgebra(2)
+    element = GroupLikeElement(coefficients=(1, 0))
+    assert verify_group_like_element(coalgebra, element)
+    assert not verify_group_like_element(
+        coalgebra, element.model_copy(update={"coefficients": coefficients})
+    )
+
+
+def test_group_like_verification_requires_a_group_like_element() -> None:
+    coalgebra = _direct_sum_group_like_coalgebra(2)
+    raw: Any = {"coefficients": (1, 0)}
+    assert not verify_group_like_element(coalgebra, raw)
+
+
+def test_all_two_dimensional_binary_coalgebras_match_their_dual_multiplication_tables() -> (
+    None
+):
+    # The dual has four vectors: 0, x, y, and x+y. XOR is their addition.
+    # The four basis products determine its entire bilinear multiplication.
+    vectors = range(4)
+    for xx, xy, yx, yy in product(vectors, repeat=4):
+        x_row = (0, xx, xy, xx ^ xy)
+        y_row = (0, yx, yy, yx ^ yy)
+        table = (
+            (0, 0, 0, 0),
+            x_row,
+            y_row,
+            tuple(a ^ b for a, b in zip(x_row, y_row, strict=True)),
         )
-        for index in range(dimension)
-    )
-    counit_values = tuple(value % prime for value in coalgebra.counit)
-    return delta, counit_values, prime, dimension
-
-
-def _satisfies_coassociativity(
-    delta: tuple[tuple[tuple[int, ...], ...], ...], prime: int, dimension: int
-) -> bool:
-    """(Delta (x) id) Delta == (id (x) Delta) Delta, checked entrywise."""
-    for i in range(dimension):
-        for left in range(dimension):
-            for middle in range(dimension):
-                for right in range(dimension):
-                    first = (
-                        sum(
-                            delta[i][j][right] * delta[j][left][middle]
-                            for j in range(dimension)
-                        )
-                        % prime
-                    )
-                    second = (
-                        sum(
-                            delta[i][left][n] * delta[n][middle][right]
-                            for n in range(dimension)
-                        )
-                        % prime
-                    )
-                    if first != second:
-                        return False
-    return True
-
-
-def _satisfies_counit(
-    delta: tuple[tuple[tuple[int, ...], ...], ...],
-    counit_values: tuple[int, ...],
-    prime: int,
-    dimension: int,
-) -> bool:
-    """(epsilon (x) id) Delta == id == (id (x) epsilon) Delta, entrywise."""
-    for i in range(dimension):
-        for a in range(dimension):
-            for b in range(dimension):
-                left = sum(delta[i][j][b] * counit_values[j] for j in range(dimension))
-                right = sum(delta[i][a][k] * counit_values[k] for k in range(dimension))
-                if left % prime != (1 if b == i else 0):
-                    return False
-                if right % prime != (1 if a == i else 0):
-                    return False
-    return True
-
-
-def _diagonal_coalgebra() -> Coalgebra:
-    return Coalgebra(
-        prime=5,
-        dimension=2,
-        comultiplication=(
-            ((1, 0), (0, 0)),
-            ((0, 0), (0, 1)),
-        ),
-        counit=(1, 1),
-    )
-
-
-def test_coassociativity_and_counit_laws_hold_on_group_like_coalgebras() -> None:
-    for coalgebra in (
-        Coalgebra(prime=5, dimension=1, comultiplication=(((1,),),), counit=(1,)),
-        _diagonal_coalgebra(),
-    ):
-        delta, counit_values, prime, dimension = _structure(coalgebra)
-        assert _satisfies_coassociativity(delta, prime, dimension)
-        assert _satisfies_counit(delta, counit_values, prime, dimension)
-        for index in range(dimension):
-            assert counit(coalgebra, index) == counit_values[index]
-            matrix = comultiplication(coalgebra, index)
-            assert tuple(tuple(row) for row in matrix.entries) == delta[index]
-
-
-def test_law_oracles_reject_a_non_coassociative_tensor() -> None:
-    # Delta(c_0) = c_0 (x) c_1 with Delta(c_1) = 0: the two triple
-    # coproducts disagree on c_0, so the coassociativity oracle must fail.
-    broken = Coalgebra(
-        prime=5,
-        dimension=2,
-        comultiplication=(
-            ((0, 1), (0, 0)),
-            ((0, 0), (0, 0)),
-        ),
-        counit=(0, 0),
-    )
-    delta, _, prime, dimension = _structure(broken)
-    assert not _satisfies_coassociativity(delta, prime, dimension)
+        associative = all(
+            table[table[a][b]][c] == table[a][table[b][c]]
+            for a, b, c in product(vectors, repeat=3)
+        )
+        delta = tuple(
+            tuple(
+                tuple((table[left][right] >> i) & 1 for right in (1, 2))
+                for left in (1, 2)
+            )
+            for i in range(2)
+        )
+        for unit in vectors:
+            epsilon = (unit & 1, unit >> 1)
+            coalgebra = Coalgebra(
+                prime=2, dimension=2, comultiplication=delta, counit=epsilon
+            )
+            unital = all(table[unit][v] == table[v][unit] == v for v in vectors)
+            if associative and unital:
+                for i in range(2):
+                    assert comultiplication(coalgebra, i).entries == delta[i]
+                    assert counit(coalgebra, i) == epsilon[i]
+            else:
+                reason = (
+                    "coalgebra.counit_axioms"
+                    if associative
+                    else "coalgebra.not_coassociative"
+                )
+                with pytest.raises(OperationDomainValidationError) as error:
+                    counit(coalgebra, 0)
+                assert error.value.errors()[0]["type"] == reason

@@ -39,11 +39,11 @@ def _admit_coalgebra(coalgebra: Coalgebra) -> None:
 
 
 def _admit_element_index(coalgebra: Coalgebra, element_index: int) -> None:
-    if element_index < 0 or element_index >= coalgebra.dimension:
+    if type(element_index) is not int or not 0 <= element_index < coalgebra.dimension:
         raise OperationDomainValidationError(
             location=("element_index",),
             code="coalgebra.element_index_out_of_range",
-            message="element_index must be in 0..dimension-1",
+            message="element_index must be an integer in 0..dimension-1",
         )
 
 
@@ -55,27 +55,22 @@ def comultiplication(coalgebra: Coalgebra, element_index: int) -> PrimeFieldMatr
     """
     _admit_element_index(coalgebra, element_index)
     _admit_coalgebra(coalgebra)
-    ca = coalgebra
-    i = element_index
-    n = ca.dimension
-    p = ca.prime
-
-    coeffs = tuple(
-        tuple(ca.comultiplication[i][j][k] % p for k in range(n)) for j in range(n)
+    matrix = coalgebra.comultiplication[element_index]
+    axis = range(coalgebra.dimension)
+    return PrimeFieldMatrix(
+        prime=coalgebra.prime,
+        entries=tuple(
+            tuple(matrix[j][k] % coalgebra.prime for k in axis) for j in axis
+        ),
+        columns=coalgebra.dimension,
     )
-
-    return PrimeFieldMatrix(prime=p, entries=coeffs, columns=n)
 
 
 def counit(coalgebra: Coalgebra, element_index: int) -> int:
     """Compute epsilon(c_i) for a basis element of a coalgebra."""
     _admit_coalgebra(coalgebra)
     _admit_element_index(coalgebra, element_index)
-    ca = coalgebra
-    i = element_index
-    p = ca.prime
-
-    return ca.counit[i] % p
+    return coalgebra.counit[element_index] % coalgebra.prime
 
 
 def _group_like_coefficients(
@@ -153,11 +148,18 @@ def verify_group_like_element(coalgebra: Coalgebra, element: GroupLikeElement) -
 
     try:
         _admit_coalgebra(coalgebra)
+        if not isinstance(element, GroupLikeElement):
+            return False
         coefficients = element.coefficients
         dimension = coalgebra.dimension
         prime = coalgebra.prime
-        if len(coefficients) != dimension or any(
-            not 0 <= coefficient < prime for coefficient in coefficients
+        if (
+            type(coefficients) is not tuple
+            or len(coefficients) != dimension
+            or any(
+                type(coefficient) is not int or not 0 <= coefficient < prime
+                for coefficient in coefficients
+            )
         ):
             return False
         if (

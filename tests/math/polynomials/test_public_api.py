@@ -309,6 +309,26 @@ def test_factor_producers_compute_once_and_round_trip_structurally(
     )
 
 
+@pytest.mark.parametrize(
+    "operation", ["polynomial_factorization", "polynomial_square_free_decomposition"]
+)
+def test_factor_results_reject_different_reconstruction_in_the_same_ring(
+    operation: str,
+) -> None:
+    import json
+
+    from jacobian.math.polynomials import operations
+
+    source = _univariate("x", {3: 1, 2: -1, 1: -1, 0: 1})
+    result = getattr(operations, operation)(source)
+    assert result.reconstructed == source
+    assert type(result).model_validate_json(result.model_dump_json()) == result
+    payload = result.model_dump(mode="json")
+    payload["reconstructed"] = _univariate("x", {3: 1, 0: 1}).model_dump(mode="json")
+    with pytest.raises(ValidationError, match="reconstructed polynomial"):
+        type(result).model_validate_json(json.dumps(payload))
+
+
 def test_factor_results_keep_structural_ring_and_order_checks() -> None:
     from jacobian.math.polynomials._models import (
         PolynomialFactorizationResult,

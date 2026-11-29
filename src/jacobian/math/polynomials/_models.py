@@ -146,9 +146,9 @@ class PolynomialSquareFreeFactor(StrictModel):
 class PolynomialSquareFreeDecompositionResult(StrictModel):
     """A kernel-produced square-free decomposition over ``QQ``.
 
-    Parsing checks only the wire shape and canonical record ordering.  The
-    operation establishes the factorization theorem once; deserializing its
-    value must not multiply factors or recompute algebraic predicates.
+    Parsing checks canonical record ordering and equality of the retained
+    source and reconstruction. The operation establishes the factorization
+    by bounded exact arithmetic.
     """
 
     polynomial: RationalPolynomial
@@ -159,8 +159,10 @@ class PolynomialSquareFreeDecompositionResult(StrictModel):
 
     @model_validator(mode="after")
     def require_canonical_factor_records(self) -> Self:
-        if self.reconstructed.variables != self.polynomial.variables:
-            raise _validation_error("reconstructed polynomial must use the source ring")
+        if self.reconstructed != self.polynomial:
+            raise _validation_error(
+                "reconstructed polynomial must equal the source polynomial"
+            )
         multiplicities = tuple(factor.multiplicity for factor in self.factors)
         if multiplicities != tuple(sorted(multiplicities)):
             raise _validation_error(
@@ -171,7 +173,7 @@ class PolynomialSquareFreeDecompositionResult(StrictModel):
                 "each multiplicity must have one square-free factor"
             )
         if any(
-            factor.factor.variables != self.reconstructed.variables
+            factor.factor.variables != self.polynomial.variables
             for factor in self.factors
         ):
             raise _validation_error("square-free factors must use the source ring")
@@ -184,7 +186,6 @@ class PolynomialSquareFreeDecompositionResult(StrictModel):
         polynomial: RationalPolynomial,
         coefficient: CanonicalRational,
         factors: tuple[PolynomialSquareFreeFactor, ...],
-        reconstructed: RationalPolynomial,
     ) -> Self:
         """Build a result after the admitted decomposition kernel succeeds."""
 
@@ -192,7 +193,7 @@ class PolynomialSquareFreeDecompositionResult(StrictModel):
             polynomial=polynomial,
             coefficient=coefficient,
             factors=factors,
-            reconstructed=reconstructed,
+            reconstructed=polynomial,
             normalization="MONIC_FACTORS",
         )
 
@@ -228,9 +229,8 @@ def _irreducible_factor_sort_key(
 class PolynomialFactorizationResult(StrictModel):
     """A kernel-produced exact univariate factorization over ``QQ``.
 
-    Parsing retains only structural checks.  Exact product reconstruction and
-    irreducibility are established by the producer, not repeated for every
-    deserialized result.
+    Parsing checks the record structure and equality of the retained source
+    and reconstruction. The producer establishes irreducible factorization.
     """
 
     polynomial: RationalPolynomial
@@ -258,10 +258,12 @@ class PolynomialFactorizationResult(StrictModel):
             raise _validation_error(
                 "factorization currently supports one variable over QQ"
             )
-        if self.reconstructed.variables != self.polynomial.variables:
-            raise _validation_error("reconstructed polynomial must use the source ring")
+        if self.reconstructed != self.polynomial:
+            raise _validation_error(
+                "reconstructed polynomial must equal the source polynomial"
+            )
         if any(
-            factor.factor.variables != self.reconstructed.variables
+            factor.factor.variables != self.polynomial.variables
             for factor in self.factors
         ):
             raise _validation_error("irreducible factors must use the source ring")
@@ -280,7 +282,6 @@ class PolynomialFactorizationResult(StrictModel):
         polynomial: RationalPolynomial,
         coefficient: CanonicalRational,
         factors: tuple[PolynomialIrreducibleFactor, ...],
-        reconstructed: RationalPolynomial,
     ) -> Self:
         """Build a result after the admitted factorization kernel succeeds."""
 
@@ -288,7 +289,7 @@ class PolynomialFactorizationResult(StrictModel):
             polynomial=polynomial,
             coefficient=coefficient,
             factors=factors,
-            reconstructed=reconstructed,
+            reconstructed=polynomial,
             normalization="CONTENT_AND_MONIC_IRREDUCIBLES",
         )
 

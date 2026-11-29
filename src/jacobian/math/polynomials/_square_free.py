@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from itertools import product
 from math import comb, factorial, gcd, prod
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NoReturn, assert_never
 
 from jacobian._exact import (
     MAX_CANONICAL_RATIONAL_DIGITS,
@@ -49,16 +49,35 @@ class Axis:
     terms: dict[int, Fraction]
 
 
-@dataclass(frozen=True)
-class Plan:
+@dataclass(frozen=True, slots=True)
+class _SourcePlan:
     source: RationalPolynomial
-    terms: dict[tuple[int, ...], Fraction]
-    kind: Literal["constant", "compact", "squarefree", "power", "separable", "general"]
-    dilation: int = 1
-    multiplicity: int = 1
-    axes: tuple[Axis, ...] = ()
-    integer: IntegerSource | None = None
-    normalized: dict[tuple[int, ...], Fraction] | None = None
+    leading: Fraction
+
+
+@dataclass(frozen=True, slots=True)
+class _ConstantPlan(_SourcePlan):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class _KnownFactorPlan(_SourcePlan):
+    factor: dict[tuple[int, ...], Fraction]
+    multiplicity: int
+
+
+@dataclass(frozen=True, slots=True)
+class _SeparablePlan(_SourcePlan):
+    axes: tuple[Axis, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _GeneralPlan(_SourcePlan):
+    integer: IntegerSource
+    active_axes: tuple[int, ...]
+
+
+type Plan = _ConstantPlan | _KnownFactorPlan | _SeparablePlan | _GeneralPlan
 
 
 def _domain(message: str) -> NoReturn:
@@ -400,6 +419,7 @@ def _admit_axes(
 
 def admit(source: RationalPolynomial) -> Plan:
     terms = _source_terms(source)
+    leading = terms[max(terms)] if terms else Fraction()
     degrees = tuple(
         max((e[i] for e in terms), default=0) for i in range(len(source.variables))
     )
@@ -408,7 +428,7 @@ def admit(source: RationalPolynomial) -> Plan:
         Envelope(
             work=64, bits=height, storage=source_storage(terms) + 16 * height
         ).checked()
-        return Plan(source, terms, "constant")
+        return _ConstantPlan(source, leading)
     if len(terms) == 1 and max(degrees) > 64:
         refuse(
             "multiplicity_budget",
@@ -416,29 +436,21 @@ def admit(source: RationalPolynomial) -> Plan:
         )
     if len(source.variables) == 1 and len(terms) == 2 and (0,) in terms:
         # a*x^n+b has no common root with a*n*x^(n-1) when a*b != 0.
-        # The inherited degree-one backend/lift remains valid at any admitted
-        # source exponent. Admit the actual monic ratio before expansion so
-        # a previously emitted normalized factor remains a valid source.
-        normalized = _normalize(terms)
-        height = _height(terms.values())
-        Envelope(work=1024, bits=3 * height + 4, storage=32 * height).checked()
-        return Plan(
-            source, terms, "compact", dilation=degrees[0], normalized=normalized
-        )
+        # This proves the binomial is its single multiplicity-one group,
+        # including exponents above the bounded generic factorization envelope.
+        return _KnownFactorPlan(source, leading, _normalize(terms), 1)
     if max(degrees) > 64:
         refuse(
             "general_degree",
             "general square-free source exponent exceeds the 64-degree envelope",
         )
     if _obviously_square_free(terms, degrees):
-        return Plan(source, terms, "squarefree", normalized=_normalize(terms))
+        return _KnownFactorPlan(source, leading, _normalize(terms), 1)
     recognition = _recognition_envelope(terms, degrees)
     power = _affine_power(terms)
     if power is not None:
         normalized, multiplicity = power
-        return Plan(
-            source, terms, "power", multiplicity=multiplicity, normalized=normalized
-        )
+        return _KnownFactorPlan(source, leading, normalized, multiplicity)
     if max(map(sum, terms)) == 2:
         normalized = _normalize(terms)
         _with_recognition(
@@ -449,11 +461,11 @@ def admit(source: RationalPolynomial) -> Plan:
             ),
             recognition,
         )
-        return Plan(source, terms, "squarefree", normalized=normalized)
+        return _KnownFactorPlan(source, leading, normalized, 1)
     axes = _axes(terms, degrees)
     if axes is not None:
         _admit_axes(axes, terms, recognition)
-        return Plan(source, terms, "separable", axes=axes)
+        return _SeparablePlan(source, leading, axes)
     box = prod(d + 1 for d in degrees)
     if box > MAX_POLYNOMIAL_TERMS:
         refuse(
@@ -477,7 +489,8 @@ def admit(source: RationalPolynomial) -> Plan:
         ),
     ).checked()
     _with_recognition(envelope, recognition)
-    return Plan(source, terms, "general", integer=integer)
+    active_axes = tuple(index for index, degree in enumerate(degrees) if degree)
+    return _GeneralPlan(source, leading, integer, active_axes)
 
 
 def _polynomial(
@@ -533,21 +546,15 @@ def _univariate_factors(
 
 
 def compute(plan: Plan) -> PolynomialSquareFreeDecompositionResult:
-    source, terms = plan.source, plan.terms
-    leading = terms[max(terms)] if terms else Fraction()
-    factors: list[PolynomialSquareFreeFactor] = []
-    if plan.kind in {"squarefree", "power"}:
-        if plan.normalized is None:
-            raise RuntimeError(
-                "square-free normalization plan is missing its admitted value"
-            )
-        factors.append(
+    source = plan.source
+    if isinstance(plan, _KnownFactorPlan):
+        factors = [
             PolynomialSquareFreeFactor(
-                factor=_polynomial(source.variables, plan.normalized),
+                factor=_polynomial(source.variables, plan.factor),
                 multiplicity=plan.multiplicity,
             )
-        )
-    elif plan.kind == "separable":
+        ]
+    elif isinstance(plan, _SeparablePlan):
         groups: dict[int, dict[tuple[int, ...], Fraction]] = {}
         zero = (0,) * len(source.variables)
         for axis in plan.axes:
@@ -569,29 +576,26 @@ def compute(plan: Plan) -> PolynomialSquareFreeDecompositionResult:
             )
             for m, group in sorted(groups.items())
         ]
-    elif plan.kind == "general":
+    elif isinstance(plan, _GeneralPlan):
         factors = _general_factors(plan)
-    elif plan.kind != "constant":
-        raise RuntimeError("compact square-free plan must use the degree-one backend")
+    elif isinstance(plan, _ConstantPlan):
+        factors = []
+    else:
+        assert_never(plan)
     return PolynomialSquareFreeDecompositionResult._from_kernel(
         polynomial=source,
-        coefficient=CanonicalRational.from_fraction(leading),
+        coefficient=CanonicalRational.from_fraction(plan.leading),
         factors=tuple(factors),
-        reconstructed=source,
     )
 
 
-def _general_factors(plan: Plan) -> list[PolynomialSquareFreeFactor]:
+def _general_factors(plan: _GeneralPlan) -> list[PolynomialSquareFreeFactor]:
     from sympy import QQ, ZZ, Poly, Rational, Symbol
 
     from jacobian.math.polynomials._square_free_kernel import grouped_factors
     from jacobian.math.polynomials._sympy import _monic_decomposition
 
-    if plan.integer is None:
-        raise RuntimeError("square-free generic plan is missing its integer source")
-    active = tuple(
-        i for i in range(len(plan.source.variables)) if any(e[i] for e in plan.terms)
-    )
+    active = plan.active_axes
     generators = tuple(Symbol(plan.source.variables[i]) for i in active)
     integer = Poly.from_dict(
         {tuple(e[i] for i in active): c for e, c in plan.integer.terms.items()},

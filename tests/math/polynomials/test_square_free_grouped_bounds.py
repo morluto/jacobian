@@ -20,7 +20,6 @@ from jacobian.math.polynomials._conversions import (
     rational_polynomial_to_sympy,
 )
 from jacobian.math.polynomials._models import PolynomialSquareFreeDecompositionResult
-from jacobian.math.polynomials._square_free import admit
 from jacobian.math.polynomials.operations import (
     polynomial_square_free_decomposition,
     verify_polynomial_square_free_decomposition,
@@ -128,7 +127,7 @@ def test_excessive_grouped_support_refuses_before_backend(
 
 
 @pytest.mark.parametrize("change", ["missing", "coefficient"])
-def test_near_cartesian_source_takes_controlled_generic_path(change: str) -> None:
+def test_near_cartesian_source_matches_independent_decomposition(change: str) -> None:
     source = family(2, ("x", "y"))
     terms = {
         t.exponents: Fraction(t.coefficient.num, t.coefficient.den)
@@ -139,7 +138,6 @@ def test_near_cartesian_source_takes_controlled_generic_path(change: str) -> Non
     else:
         terms[(1, 1)] += 1
     source = polynomial(terms, source.variables)
-    assert admit(source).kind == "general"
     result = polynomial_square_free_decomposition(source)
     coefficient, oracle = rational_polynomial_to_sympy(source).sqf_list()
     assert result.coefficient.as_fraction() == Fraction(coefficient)
@@ -242,25 +240,12 @@ def test_rational_axis_scaling_and_compact_output_closure() -> None:
     )
 
 
-def test_normalization_overflow_is_operational_before_compact_backend(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.polynomials import _sympy
-
-    original = _sympy.polynomial_square_free_decomposition
-    calls = []
-
-    def observed(*args: Any, **kwargs: Any) -> Any:
-        calls.append(args)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(_sympy, "polynomial_square_free_decomposition", observed)
+def test_normalization_overflow_is_a_resource_refusal() -> None:
     huge = 10**20000 + 1
     source = polynomial({(65,): Fraction(1, huge), (0,): huge}, ("x",))
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         polynomial_square_free_decomposition(source)
     assert exc_info.value.errors()[0]["type"] == "polynomial.square_free_result_height"
-    assert calls == []
 
 
 @pytest.mark.parametrize("quantity", ["work", "bits", "storage"])

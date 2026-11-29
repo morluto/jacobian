@@ -250,7 +250,7 @@ TOOLS: MathTools = (
         title="Verify a weighted spherical design",
         description="Check weighted cubature exactness against exact sphere "
         "moments through the declared strength; weights must be nonnegative "
-        "and sum to one, and vector phase is irrelevant to the verdict.",
+        "and sum to one. Nodes must be signed coordinate unit vectors.",
         request_type=SphericalDesignRequest,
         result_type=SphericalDesignResult,
         run=_spherical_design,

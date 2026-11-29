@@ -22,7 +22,11 @@ from jacobian.math.number_theory.number_fields import GaussianRational
 from jacobian.math.number_theory.number_fields.values import (
     MAX_GAUSSIAN_RATIONAL_COMPONENT_DIGITS,
 )
-from jacobian.math.topology.frames._flint import integer_gram, integer_gram_and_rank
+from jacobian.math.topology.frames._flint import (
+    integer_gram,
+    spanning_frame_potential,
+    spanning_gram,
+)
 from jacobian.math.topology.frames._models import (
     CoherenceResult,
     ComplexFrameProfileResult,
@@ -224,7 +228,7 @@ def _admit_vector_family(
             code="frames.vector_family_vectors",
             message="vector-family vectors must be an exact tuple",
         )
-    if len(vectors) * dimension > MAX_VECTOR_CELLS:
+    if len(vectors) * max(1, dimension) > MAX_VECTOR_CELLS:
         raise OperationResourceAdmissionError(
             location=("vectors",),
             code="frames.vector_cell_budget",
@@ -769,31 +773,35 @@ def _equiangular_complex_frame(
     return True, common
 
 
-def _require_gram_work_budget(
-    value: VectorFamily, *, with_frame_operator: bool = False
-) -> None:
-    vector_count = len(value.vectors)
-    dimension = value.dimension
-    gram_entries = vector_count**2
+def _require_gram_dimensions(side: int, inner: int) -> None:
+    gram_entries = side**2
     if gram_entries > MAX_FRAME_GRAM_ENTRIES:
         raise OperationResourceAdmissionError(
             location=("vectors",),
             code="frames.gram_intermediate_budget",
             message="frame Gram intermediate exceeds its entry budget",
         )
-    if gram_entries * dimension > MAX_FRAME_GRAM_MULTIPLY_ADDS:
+    if gram_entries * inner > MAX_FRAME_GRAM_MULTIPLY_ADDS:
         raise OperationResourceAdmissionError(
             location=("vectors",),
             code="frames.gram_work_budget",
             message="frame Gram computation exceeds its multiply-add work budget",
         )
+
+
+def _require_gram_work_budget(
+    value: VectorFamily, *, with_frame_operator: bool = False
+) -> None:
+    vector_count = len(value.vectors)
+    dimension = value.dimension
+    _require_gram_dimensions(vector_count, dimension)
     if not with_frame_operator:
         return
     # The profile additionally builds the raw frame operator, so the whole
     # request costs two structural passes over the same ``n * d**2`` products.
     # Charge both against the shared envelope instead of admitting the Gram
     # pass alone and then silently running a second unadmitted pass.
-    if gram_entries * dimension > MAX_FRAME_PROFILE_MULTIPLY_ADDS:
+    if vector_count**2 * dimension > MAX_FRAME_PROFILE_MULTIPLY_ADDS:
         raise OperationResourceAdmissionError(
             location=("vectors",),
             code="frames.profile_work_budget",
@@ -817,15 +825,6 @@ def _gram_result(value: VectorFamily) -> GramResult:
     )
 
 
-def _admit_frame(value: VectorFamily, *, rank: int) -> None:
-    if rank != value.dimension:
-        raise OperationDomainValidationError(
-            location=("vectors",),
-            code="frames.frame_does_not_span",
-            message="a finite frame must span its ambient space",
-        )
-
-
 def _admit_frame_shape(value: VectorFamily) -> None:
     if len(value.vectors) < value.dimension:
         raise OperationDomainValidationError(
@@ -846,17 +845,31 @@ def verify_gram(claim: GramResult) -> bool:
     """Verify the retained vector-family Gram relation for a decoded claim."""
     try:
         _admit_vector_family(claim, expected_type=GramResult)
+        matrix = claim.gram
+        side = len(claim.vectors)
         if (
-            claim.gram.row_count != len(claim.vectors)
-            or claim.gram.column_count != len(claim.vectors)
-            or any(len(vector) != claim.dimension for vector in claim.vectors)
+            type(matrix) is not IntegerMatrix
+            or matrix.domain != "ZZ"
+            or type(matrix.row_count) is not int
+            or matrix.row_count != side
+            or type(matrix.column_count) is not int
+            or matrix.column_count != side
+            or type(matrix.entries) is not tuple
+            or len(matrix.entries) != side
+        ):
+            return False
+        _require_gram_work_budget(claim)
+        if any(
+            type(row) is not tuple
+            or len(row) != side
+            or any(type(entry) is not int for entry in row)
+            for row in matrix.entries
         ):
             return False
     except OperationResourceAdmissionError:
         raise
     except (AttributeError, IndexError, TypeError, OperationDomainValidationError):
         return False
-    _require_gram_work_budget(claim)
     return claim.gram.entries == integer_gram(claim.vectors)
 
 
@@ -871,10 +884,7 @@ def coherence(value: VectorFamily) -> CoherenceResult:
             message="coherence requires every vector to be nonzero",
         )
     _admit_frame_shape(value)
-    rank, matrix = integer_gram_and_rank(value.vectors, dimension=value.dimension)
-    _admit_frame(value, rank=rank)
-    if matrix is None:
-        raise RuntimeError("admitted coherence computation has no Gram matrix")
+    matrix = spanning_gram(value.vectors, value.dimension)
     maximum_numerator = 0
     maximum_denominator = 1
     pair: tuple[int, int] | None = None
@@ -906,13 +916,9 @@ def coherence(value: VectorFamily) -> CoherenceResult:
 def frame_potential(value: VectorFamily) -> FramePotentialResult:
     """Compute the exact frame potential of a finite frame."""
     value = _admit_vector_family(value)
-    _require_gram_work_budget(value)
     _admit_frame_shape(value)
-    rank, matrix = integer_gram_and_rank(value.vectors, dimension=value.dimension)
-    _admit_frame(value, rank=rank)
-    if matrix is None:
-        raise RuntimeError("admitted frame-potential computation has no Gram matrix")
-    total = sum(entry**2 for row in matrix for entry in row)
+    _require_gram_dimensions(value.dimension, len(value.vectors))
+    total = spanning_frame_potential(value.vectors, value.dimension)
     return FramePotentialResult._from_kernel(
         vectors=value.vectors, dimension=value.dimension, potential=total
     )
@@ -930,10 +936,7 @@ def tight_equiangular_profile(value: VectorFamily) -> TightEquiangularProfileRes
             message="frame profiles require every vector to be nonzero",
         )
     _admit_frame_shape(value)
-    rank, matrix = integer_gram_and_rank(value.vectors, dimension=value.dimension)
-    _admit_frame(value, rank=rank)
-    if matrix is None:
-        raise RuntimeError("admitted frame-profile computation has no Gram matrix")
+    matrix = spanning_gram(value.vectors, value.dimension)
     dimension = value.dimension
     frame_operator = [
         [
@@ -1205,113 +1208,24 @@ def sic_profile(frame: ComplexFrame) -> SicProfileResult:
     )
 
 
-MAX_DESIGN_STRENGTH = 5
-MAX_DESIGN_MOMENTS = 4_096
-MAX_DESIGN_EVAL_WORK = 5_000_000
 MAX_PROJECTIVE_STRENGTH = 4
 
 
-def _sphere_moment(exponents: tuple[int, ...], dimension: int) -> Fraction:
-    """Exact normalized-surface moment of one monomial on S^{d-1}.
-
-    Odd powers integrate to zero; even powers give a rational ratio of
-    double factorials over the rising dimension ladder.
-    """
-
-    if any(exponent % 2 for exponent in exponents):
-        return Fraction(0)
-    numerator = Fraction(1)
-    for exponent in exponents:
-        for odd in range(1, exponent, 2):
-            numerator *= odd
-    total = sum(exponents)
-    denominator = Fraction(1)
-    term = dimension
-    while term < dimension + total:
-        denominator *= term
-        term += 2
-    return numerator / denominator
-
-
-def _monomial_exponents(dimension: int, degree: int) -> tuple[tuple[int, ...], ...]:
-    """Enumerate degree-exact exponent tuples in descending lex order."""
-
-    if dimension == 1:
-        return ((degree,),)
-    families: list[tuple[int, ...]] = []
-    for first in range(degree, -1, -1):
-        for rest in _monomial_exponents(dimension - 1, degree - first):
-            families.append((first, *rest))
-    return tuple(families)
-
-
 def spherical_design_verify(
-    family: VectorFamily,
-    weights: tuple[CanonicalRational, ...],
-    strength: int,
+    family: VectorFamily, weights: tuple[CanonicalRational, ...], strength: int
 ) -> SphericalDesignResult:
-    """Verify weighted cubature exactness against exact sphere moments."""
+    """Decide weighted spherical moments for integer unit vectors."""
+    from ._spherical import signed_axis_moments
 
-    if type(family) is not VectorFamily:
-        raise OperationDomainValidationError(
-            location=("family",),
-            code="frames.design_family_type",
-            message="a spherical design needs a vector family value",
-        )
-    if type(strength) is not int or not 1 <= strength <= MAX_DESIGN_STRENGTH:
-        raise OperationDomainValidationError(
-            location=("strength",),
-            code="frames.design_strength_range",
-            message="design strength exceeds the admitted range",
-        )
-    if len(weights) != len(family.vectors):
-        raise OperationDomainValidationError(
-            location=("weights",),
-            code="frames.design_weight_count",
-            message="weights must have one entry per design point",
-        )
-    fractions = tuple(weight.as_fraction() for weight in weights)
-    if any(value < 0 for value in fractions) or sum(fractions) != 1:
-        raise OperationDomainValidationError(
-            location=("weights",),
-            code="frames.design_weight_normalization",
-            message="design weights must be nonnegative and sum to one",
-        )
-    dimension = family.dimension
-    monomials: list[tuple[int, ...]] = []
-    for degree in range(1, strength + 1):
-        monomials.extend(_monomial_exponents(dimension, degree))
-    if len(monomials) > MAX_DESIGN_MOMENTS:
-        raise OperationResourceAdmissionError(
-            location=("strength",),
-            code="frames.design_moment_budget",
-            message="design moment enumeration exceeds the admitted budget",
-        )
-    work = len(monomials) * max(1, len(family.vectors)) * max(1, dimension)
-    if work > MAX_DESIGN_EVAL_WORK:
-        raise OperationResourceAdmissionError(
-            location=("family", "strength"),
-            code="frames.design_evaluation_budget",
-            message="design moment evaluation exceeds the admitted work bound",
-        )
-    first_failure: tuple[int, ...] | None = None
-    for exponents in monomials:
-        actual = Fraction(0)
-        for vector, weight in zip(family.vectors, fractions, strict=True):
-            monomial = weight
-            for coordinate, exponent in zip(vector, exponents, strict=True):
-                monomial *= coordinate**exponent
-            actual += monomial
-        if actual != _sphere_moment(exponents, dimension):
-            first_failure = exponents
-            break
+    _admit_vector_family(family)
+    count, failure = signed_axis_moments(family, weights, strength)
     return SphericalDesignResult._from_kernel(
         family=family,
         weights=weights,
         strength=strength,
-        is_design=first_failure is None,
-        moment_count=len(monomials),
-        first_failure=first_failure,
+        is_design=failure is None,
+        moment_count=count,
+        first_failure=failure,
     )
 
 

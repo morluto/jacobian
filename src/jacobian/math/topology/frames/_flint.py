@@ -34,20 +34,32 @@ def integer_gram(
     return _canonical_rows(source * source.transpose())
 
 
-def integer_gram_and_rank(
-    vectors: tuple[tuple[int, ...], ...],
-    *,
-    dimension: int,
-) -> tuple[int, tuple[tuple[int, ...], ...] | None]:
-    """Return rank and, only when admitted, the Gram matrix from one source."""
-
+def _spanning_matrix(vectors: tuple[tuple[int, ...], ...], dimension: int) -> fmpz_mat:
     from flint import fmpz_mat
 
+    from jacobian.catalog.models import OperationDomainValidationError
+
     source = fmpz_mat(vectors)
-    rank = int(source.rank())
-    if rank != dimension:
-        return rank, None
-    return rank, _canonical_rows(source * source.transpose())
+    if source.rank() != dimension:
+        raise OperationDomainValidationError(
+            location=("vectors",),
+            code="frames.frame_does_not_span",
+            message="a finite frame must span its ambient space",
+        )
+    return source
 
 
-__all__ = ["integer_gram", "integer_gram_and_rank", "integer_rank"]
+def spanning_gram(
+    vectors: tuple[tuple[int, ...], ...], dimension: int
+) -> tuple[tuple[int, ...], ...]:
+    source = _spanning_matrix(vectors, dimension)
+    return _canonical_rows(source * source.transpose())
+
+
+def spanning_frame_potential(
+    vectors: tuple[tuple[int, ...], ...], dimension: int
+) -> int:
+    source = _spanning_matrix(vectors, dimension)
+    # trace((VVᵀ)²) = trace((VᵀV)²). A spanning family has at least d rows.
+    operator = source.transpose() * source
+    return sum(int(entry) ** 2 for entry in operator.entries())

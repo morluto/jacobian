@@ -711,34 +711,6 @@ test("upgrade keeps comments that introduce the next Codex table", async () => {
   }
 });
 
-for (const managed of [false, true]) {
-  for (const eol of ["\n", "\r\n"]) {
-    for (const atEof of [false, true]) {
-      test(`upgrade preserves empty-table comments: managed=${managed}, CRLF=${eol === "\r\n"}, EOF=${atEof}`, async () => {
-        const base = await mkdtemp(join(tmpdir(), "jacobian-empty-codex-comments-"));
-        try {
-          const env = await setupEnvironment(base);
-          const configPath = join(env.HOME, ".codex", "config.toml");
-          await mkdir(dirname(configPath), { recursive: true });
-          const suffix = `# Keep this comment.${eol}${atEof ? "" : `[mcp_servers.docs]${eol}command = "docs"${eol}`}`;
-          const marker = managed ? `# Managed by Jacobian setup.${eol}` : "";
-          await writeFile(configPath, `${marker}[mcp_servers.jacobian]${eol}${suffix}`, "utf8");
-          const result = runCarrier(["upgrade", "--codex", "--yes", "--json"], env);
-          assert.equal(result.status, 0, result.stderr);
-          const updated = await readFile(configPath, "utf8");
-          assert.ok(updated.endsWith(suffix), updated);
-          assert.equal(TOML.parse(updated).mcp_servers.jacobian.args[1], `jacobian@${packageMetadata.version}`);
-          const repeat = runCarrier(["upgrade", "--codex", "--dry-run", "--json"], env);
-          assert.equal(repeat.status, 0, repeat.stderr);
-          assert.equal(JSON.parse(repeat.stdout).clients[0].action, "already current");
-        } finally {
-          await rm(base, { recursive: true, force: true });
-        }
-      });
-    }
-  }
-}
-
 test("upgrade handles a large internal comment run and preserves trailing comments", async () => {
   const base = await mkdtemp(join(tmpdir(), "jacobian-long-codex-comments-"));
   try {

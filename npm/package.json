@@ -22,7 +22,7 @@
   },
   "scripts": {
     "pretest": "npm ci --ignore-scripts --no-audit --no-fund",
-    "test": "node --test carrier.test.mjs"
+    "test": "node --test carrier.test.mjs registration.test.mjs"
   },
   "files": [
     "bin",

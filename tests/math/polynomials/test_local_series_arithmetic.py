@@ -1,4 +1,5 @@
 from fractions import Fraction
+from itertools import product
 
 import pytest
 from pydantic import ValidationError
@@ -117,21 +118,63 @@ def test_principal_and_regular_parts_are_disjoint() -> None:
     assert regular_split.regular_part == regular_source
 
 
-def test_deramify_does_not_invent_unknown_lower_tail() -> None:
-    source = TruncatedLaurentWindow(
-        valuation_lower=-1,
-        precision=2,
-        coefficients=(
-            CanonicalRational(num=0, den=1),
-            CanonicalRational(num=5, den=1),
-            CanonicalRational(num=0, den=1),
-        ),
-    )
-    result = deramify(source, 2)
-    assert result.status == "IN_IMAGE_OF_RAMIFICATION"
-    assert result.result is not None
-    assert (result.result.valuation_lower, result.result.precision) == (0, 1)
-    assert result.result.coefficients[0].as_fraction() == Fraction(5)
+def test_deramification_selects_exactly_the_known_lattice_coordinates() -> None:
+    for lower, width, degree in product(range(-3, 3), range(4), (1, 2, 3)):
+        for values in product((0, -2), repeat=width):
+            source = TruncatedLaurentWindow(
+                variable="x",
+                valuation_lower=lower,
+                precision=lower + width,
+                coefficients=tuple(CanonicalRational(num=v, den=1) for v in values),
+            )
+            by_exponent = dict(enumerate(values, lower))
+            outside = tuple(
+                k for k, value in by_exponent.items() if value and k % degree
+            )
+            outcome = deramify(source, degree)
+            assert outcome.offending_exponents == outside
+            if outside:
+                assert outcome.status == "NOT_IN_IMAGE_OF_RAMIFICATION"
+                assert outcome.result is None
+            else:
+                assert outcome.status == "IN_IMAGE_OF_RAMIFICATION"
+                result = outcome.result
+                assert result is not None
+                expected = {
+                    k // degree: value
+                    for k, value in by_exponent.items()
+                    if k % degree == 0
+                }
+                assert (
+                    dict(
+                        enumerate(
+                            (c.num for c in result.coefficients), result.valuation_lower
+                        )
+                    )
+                    == expected
+                )
+                assert lower <= degree * result.valuation_lower < lower + degree
+                assert (
+                    source.precision
+                    <= degree * result.precision
+                    < source.precision + degree
+                )
+            assert (
+                LaurentDeramifyResult.model_validate_json(outcome.model_dump_json())
+                == outcome
+            )
+
+
+@pytest.mark.parametrize(
+    "exponents", [(0,), (2, 2), (2, -1), (MAX_LOCAL_SERIES_EXPONENT,)]
+)
+def test_deramification_rejects_impossible_obstruction_lists(
+    exponents: tuple[int, ...],
+) -> None:
+    with pytest.raises(ValidationError):
+        LaurentDeramifyResult(
+            status="NOT_IN_IMAGE_OF_RAMIFICATION", offending_exponents=exponents
+        )
 
 
 def test_power_one_preserves_the_known_source_window() -> None:

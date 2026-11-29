@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal, Self
+from itertools import pairwise
+from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictInt, model_validator
 
@@ -16,6 +17,7 @@ from jacobian.math.polynomials.local_series.values import (
     MAX_LOCAL_SERIES_POWER_EXPONENT,
     MAX_LOCAL_SERIES_TERMS,
     TruncatedLaurentWindow,
+    _validation_error,
 )
 from jacobian.math.polynomials.series._models import TruncatedSeries
 from jacobian.math.polynomials.values import RationalFunction
@@ -70,18 +72,57 @@ class LaurentToPowerSeriesResult(StrictModel):
 
     @model_validator(mode="after")
     def require_status_payload(self) -> Self:
-        if self.status == "CONVERTED":
-            if self.result is None or self.first_negative_exponent is not None:
-                raise ValueError(
-                    "a converted result requires a power series and no negative exponent"
+        source = self.source
+        if source.place != "FINITE" or source.center.num != 0:
+            raise _validation_error(
+                "power_series_parent",
+                "conversion requires the finite center zero parent",
+            )
+
+        pole = source.first_negative_exponent()
+        if self.status == "HAS_NEGATIVE_EXPONENTS":
+            if (
+                pole is None
+                or self.first_negative_exponent != pole
+                or self.result is not None
+            ):
+                raise _validation_error(
+                    "power_series_obstruction",
+                    "the obstruction must be the first nonzero negative term of the source",
                 )
             return self
-        if self.result is not None or self.first_negative_exponent is None:
-            raise ValueError(
-                "a negative-exponent result requires its first exponent and no power series"
+
+        result = self.result
+        if (
+            pole is not None
+            or self.first_negative_exponent is not None
+            or result is None
+        ):
+            raise _validation_error(
+                "power_series_projection",
+                "conversion requires a regular prefix and a power series",
             )
-        if self.first_negative_exponent >= 0:
-            raise ValueError("the reported obstruction exponent must be negative")
+        if (
+            result.variable != source.variable
+            or result.truncation_order != source.precision
+        ):
+            raise _validation_error(
+                "power_series_projection",
+                "the power series must retain the source variable and precision",
+            )
+        for exponent, coefficient in enumerate(result.coefficients):
+            if exponent < source.valuation_lower:
+                agrees = coefficient.num == 0
+            else:
+                agrees = (
+                    coefficient
+                    == source.coefficients[exponent - source.valuation_lower]
+                )
+            if not agrees:
+                raise _validation_error(
+                    "power_series_projection",
+                    "power-series coefficients must match the nonnegative Laurent prefix",
+                )
         return self
 
 
@@ -152,7 +193,13 @@ class LaurentIntegralResult(StrictModel):
 class LaurentDeramifyResult(StrictModel):
     status: Literal["IN_IMAGE_OF_RAMIFICATION", "NOT_IN_IMAGE_OF_RAMIFICATION"]
     result: TruncatedLaurentWindow | None = None
-    offending_exponents: tuple[StrictInt, ...] = ()
+    offending_exponents: tuple[
+        Annotated[
+            StrictInt,
+            Field(ge=-MAX_LOCAL_SERIES_EXPONENT, lt=MAX_LOCAL_SERIES_EXPONENT),
+        ],
+        ...,
+    ] = Field(default=(), max_length=MAX_LOCAL_SERIES_TERMS)
 
     @model_validator(mode="after")
     def require_status_payload(self) -> Self:
@@ -164,6 +211,13 @@ class LaurentDeramifyResult(StrictModel):
         elif self.result is not None or not self.offending_exponents:
             raise ValueError(
                 "a non-image ramification result requires offending exponents and no result"
+            )
+        elif 0 in self.offending_exponents or any(
+            left >= right for left, right in pairwise(self.offending_exponents)
+        ):
+            raise _validation_error(
+                "ramification_obstructions",
+                "offending exponents must be nonzero and strictly increasing",
             )
         return self
 

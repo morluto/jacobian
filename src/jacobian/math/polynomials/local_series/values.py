@@ -59,6 +59,14 @@ class TruncatedLaurentWindow(StrictModel):
         description="Dense coefficients a_v through a_{N-1} in ascending order."
     )
 
+    def first_negative_exponent(self) -> int | None:
+        """Least known negative exponent with a nonzero coefficient, if any."""
+
+        for exponent in range(self.valuation_lower, min(0, self.precision)):
+            if self.coefficients[exponent - self.valuation_lower].num:
+                return exponent
+        return None
+
     @model_validator(mode="after")
     def require_dense_window(self) -> Self:
         if self.place == "INFINITY" and self.center.as_fraction() != 0:

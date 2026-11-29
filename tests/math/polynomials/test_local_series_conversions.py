@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+from itertools import product
 
 import pytest
+from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
@@ -15,6 +17,9 @@ from jacobian.math.polynomials.local_series import (
     to_power_series,
 )
 from jacobian.math.polynomials.local_series._tools import TOOLS
+from jacobian.math.polynomials.local_series.arithmetic_models import (
+    LaurentToPowerSeriesResult,
+)
 from jacobian.math.polynomials.series._models import TruncatedSeries
 
 
@@ -41,38 +46,101 @@ def test_power_series_roundtrips_through_normalized_laurent_window() -> None:
     assert type(converted).model_validate_json(converted.model_dump_json()) == converted
 
 
-def test_zero_and_known_zero_negative_slots_convert_without_claiming_a_pole() -> None:
-    zero = TruncatedSeries(
-        variable="x", truncation_order=3, coefficients=(_q(0), _q(0), _q(0))
-    )
-    assert from_power_series(zero).valuation_lower == 0
+def test_conversion_projects_the_nonnegative_support_or_reports_the_least_pole() -> (
+    None
+):
+    for lower in range(-2, 3):
+        for coefficients in product((-1, 0, 2), repeat=3 - lower):
+            source = TruncatedLaurentWindow(
+                variable="x",
+                valuation_lower=lower,
+                precision=3,
+                coefficients=tuple(map(_q, coefficients)),
+            )
+            support = {
+                power: value for power, value in enumerate(coefficients, lower) if value
+            }
+            poles = [power for power in support if power < 0]
+            converted = to_power_series(source)
+            assert converted.source == source
+            if poles:
+                assert converted.status == "HAS_NEGATIVE_EXPONENTS"
+                assert converted.first_negative_exponent == min(poles)
+                assert converted.result is None
+            else:
+                assert converted.status == "CONVERTED"
+                assert converted.first_negative_exponent is None
+                expected = TruncatedSeries(
+                    variable="x",
+                    truncation_order=3,
+                    coefficients=tuple(_q(support.get(k, 0)) for k in range(3)),
+                )
+                assert converted.result == expected
+                if not support:
+                    assert from_power_series(expected).valuation_lower == 0
+            assert (
+                LaurentToPowerSeriesResult.model_validate_json(
+                    converted.model_dump_json()
+                )
+                == converted
+            )
 
+
+@pytest.mark.parametrize("precision,leading", [(-1, 1), (0, 1), (513, 1), (1, 10**256)])
+def test_known_poles_do_not_require_a_representable_power_series(
+    precision: int, leading: int
+) -> None:
+    lower = min(-1, precision - 1)
     source = TruncatedLaurentWindow(
-        variable="x",
-        center=_q(0),
-        valuation_lower=-2,
-        precision=3,
-        coefficients=(_q(0), _q(0), _q(5), _q(0), _q(0)),
+        valuation_lower=lower,
+        precision=precision,
+        coefficients=(_q(leading),) + (_q(0),) * (precision - lower - 1),
     )
-    converted = to_power_series(source)
-    assert converted.status == "CONVERTED"
-    assert converted.result is not None
-    assert converted.result.coefficients == (_q(5), _q(0), _q(0))
+    outcome = to_power_series(source)
+    assert outcome.status == "HAS_NEGATIVE_EXPONENTS"
+    assert outcome.first_negative_exponent == lower
+    assert (
+        LaurentToPowerSeriesResult.model_validate_json(outcome.model_dump_json())
+        == outcome
+    )
 
 
-def test_pole_returns_structural_obstruction_without_truncating() -> None:
-    source = TruncatedLaurentWindow(
-        variable="x",
-        center=_q(0),
-        valuation_lower=-2,
-        precision=2,
-        coefficients=(_q(3), _q(0), _q(1), _q(2)),
+def test_decoded_projection_and_pole_are_bound_to_their_source() -> None:
+    regular = TruncatedLaurentWindow(
+        valuation_lower=1, precision=3, coefficients=(_q(2), _q(3))
     )
-    result = to_power_series(source)
-    assert result.status == "HAS_NEGATIVE_EXPONENTS"
-    assert result.result is None
-    assert result.first_negative_exponent == -2
-    assert result.source == source
+    pole = TruncatedLaurentWindow(
+        valuation_lower=-2, precision=1, coefficients=(_q(0), _q(-2), _q(3))
+    )
+    projection = to_power_series(regular).model_dump(mode="json")
+    obstruction = to_power_series(pole).model_dump(mode="json")
+    result = projection["result"]
+    for raw in (
+        projection | {"result": result | {"variable": "y"}},
+        projection
+        | {
+            "result": result
+            | {"truncation_order": 2, "coefficients": result["coefficients"][:2]}
+        },
+        projection
+        | {"result": result | {"coefficients": list(reversed(result["coefficients"]))}},
+        projection
+        | {
+            "result": result
+            | {
+                "coefficients": [
+                    *result["coefficients"][:2],
+                    _q(5).model_dump(mode="json"),
+                ]
+            }
+        },
+        projection | {"source": obstruction["source"]},
+        obstruction | {"source": projection["source"]},
+        obstruction | {"first_negative_exponent": -2},
+        obstruction | {"source": obstruction["source"] | {"place": "INFINITY"}},
+    ):
+        with pytest.raises(ValidationError):
+            LaurentToPowerSeriesResult.model_validate_json(json.dumps(raw))
 
 
 def test_conversion_requires_origin_parent_and_power_series_envelopes() -> None:

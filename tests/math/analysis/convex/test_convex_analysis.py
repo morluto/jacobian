@@ -118,6 +118,31 @@ def test_native_claim_rationals_require_integer_components() -> None:
         )
 
 
+def test_native_operations_reject_incomplete_sources_at_admission() -> None:
+    one = _rational(1)
+    piece = AffinePiece(piece_id="p", coefficients=(one,), intercept=one)
+    function = MaxAffineFunction(pieces=(piece,))
+    point = RationalPoint(coordinates=(one,))
+    for source, argument in (
+        (function.model_copy(update={"pieces": ()}), point),
+        (function, point.model_copy(update={"coordinates": ()})),
+        (
+            function.model_copy(update={"pieces": (AffinePiece.model_construct(),)}),
+            point,
+        ),
+        (
+            function,
+            point.model_copy(
+                update={"coordinates": (one.model_copy(update={"num": True}),)}
+            ),
+        ),
+    ):
+        for operation in (max_affine_evaluation, max_affine_subdifferential):
+            with pytest.raises(OperationDomainValidationError) as exc:
+                operation(source, argument)
+            assert exc.value.errors()[0]["type"] == "convex_analysis.invalid_source"
+
+
 def test_unit_coefficients_preserve_the_scalar_height_boundary() -> None:
     height = 10 ** (MAX_CANONICAL_RATIONAL_DIGITS - 1)
     for coefficient in (-1, 1):

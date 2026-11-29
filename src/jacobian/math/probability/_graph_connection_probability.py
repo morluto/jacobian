@@ -271,10 +271,16 @@ def _terminals_connected(
 
 
 def compute_graph_connection_probability(
-    request: GraphReliabilitySource | GraphConnectionProbabilityRequest,
+    request: GraphReliabilitySource,
 ) -> GraphConnectionProbabilityResult:
     """Compute exact terminal connectivity over every undirected edge subset."""
 
+    return _run_graph_connection_probability(request)
+
+
+def _run_graph_connection_probability(
+    request: GraphConnectionProbabilityRequest | GraphReliabilitySource,
+) -> GraphConnectionProbabilityResult:
     source, probabilities, state_count = _bind_reliability_source(request)
     return _compute_graph_connection_probability_admitted(
         source, probabilities, state_count
@@ -424,7 +430,7 @@ GRAPH_CONNECTION_PROBABILITY_OPERATION = MathTool(
     ),
     request_type=GraphConnectionProbabilityRequest,
     result_type=GraphConnectionProbabilityResult,
-    run=compute_graph_connection_probability,
+    run=_run_graph_connection_probability,
     tags=(
         "probability",
         "graph",

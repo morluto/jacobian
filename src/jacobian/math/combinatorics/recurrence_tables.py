@@ -18,6 +18,7 @@ from jacobian.math.combinatorics._recurrence_models import (
     MAX_LINEAR_RECURRENCE_INDEX,
     MAX_LINEAR_RECURRENCE_ORDER,
     MAX_P_RECURSIVE_POLYNOMIAL_DEGREE,
+    RecurrencePolynomial,
 )
 
 
@@ -118,7 +119,7 @@ def _require_table_admission(
 class PolynomialCoefficientRecurrenceTableRequest(StrictModel):
     """One complete finite table and one polynomial-coefficient recurrence."""
 
-    coefficient_polynomials: tuple[tuple[CanonicalRational, ...], ...] = Field(
+    coefficient_polynomials: tuple[RecurrencePolynomial, ...] = Field(
         min_length=2, max_length=MAX_LINEAR_RECURRENCE_ORDER + 1
     )
     values: tuple[CanonicalRational, ...] = Field(

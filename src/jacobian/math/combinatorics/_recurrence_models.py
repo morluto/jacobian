@@ -34,6 +34,11 @@ MAX_COMBINATORICS_INPUT_RATIONAL_DIGITS = 64
 MAX_COMBINATORICS_RESULT_RATIONAL_DIGITS = 32_768
 MAX_FIBONACCI_INDEX = 10_000
 
+RecurrencePolynomial = Annotated[
+    tuple[CanonicalRational, ...],
+    Field(min_length=1, max_length=MAX_P_RECURSIVE_POLYNOMIAL_DEGREE + 1),
+]
+
 
 def _recurrence_validation_error(message: str) -> PydanticCustomError:
     """Return recurrence-family stable errors without shared heuristic parsing."""
@@ -97,22 +102,11 @@ class FibonacciPairRequest(StrictModel):
     n: StrictInt = Field(ge=0, le=MAX_FIBONACCI_INDEX)
 
 
-class LinearRecurrenceEvaluationRequest(StrictModel):
-    """Evaluate a bounded exact constant-coefficient recurrence.
-
-    ``coefficients[j - 1]`` multiplies ``a[n - j]``. The initial vector is
-    exactly ``a[0], ..., a[d - 1]`` for recurrence order ``d``.
-    """
-
-    coefficients: tuple[CanonicalRational, ...] = Field(
-        min_length=1,
-        max_length=MAX_LINEAR_RECURRENCE_ORDER,
-    )
+class _RecurrenceEvaluationRequest(StrictModel):
     initial_values: tuple[CanonicalRational, ...] = Field(
         min_length=1,
         max_length=MAX_LINEAR_RECURRENCE_ORDER,
     )
-    coefficient_convention: Literal["A_N_EQUALS_SUM_C_J_TIMES_A_N_MINUS_J_FOR_J_FROM_1"]
     scope: Literal["PREFIX", "INDICES"]
     term_count: StrictInt | None = Field(
         default=None,
@@ -125,32 +119,54 @@ class LinearRecurrenceEvaluationRequest(StrictModel):
     )
 
     @model_validator(mode="after")
-    def require_bounded_explicit_scope(self) -> Self:
-        if len(self.initial_values) != len(self.coefficients):
-            raise _recurrence_validation_error(
-                "initial_values length must equal the recurrence order"
-            )
+    def require_explicit_scope(self) -> Self:
         if self.scope == "PREFIX":
             if self.term_count is None or self.indices:
-                raise _recurrence_validation_error(
-                    "PREFIX scope requires term_count and forbids indices"
+                raise PydanticCustomError(
+                    "combinatorics.recurrence_scope",
+                    "PREFIX scope requires term_count and forbids indices",
                 )
         else:
             if self.term_count is not None or not self.indices:
-                raise _recurrence_validation_error(
-                    "INDICES scope requires indices and forbids term_count"
+                raise PydanticCustomError(
+                    "combinatorics.recurrence_scope",
+                    "INDICES scope requires indices and forbids term_count",
                 )
             if any(
                 index < 0 or index > MAX_LINEAR_RECURRENCE_INDEX
                 for index in self.indices
             ):
-                raise _recurrence_validation_error(
-                    f"indices must lie between 0 and {MAX_LINEAR_RECURRENCE_INDEX}"
+                raise PydanticCustomError(
+                    "combinatorics.result_bound",
+                    f"indices must lie between 0 and {MAX_LINEAR_RECURRENCE_INDEX}",
                 )
             if any(left >= right for left, right in pairwise(self.indices)):
-                raise _recurrence_validation_error(
-                    "indices must be strictly increasing"
+                raise PydanticCustomError(
+                    "combinatorics.recurrence_scope",
+                    "indices must be strictly increasing",
                 )
+        return self
+
+
+class LinearRecurrenceEvaluationRequest(_RecurrenceEvaluationRequest):
+    """Evaluate a bounded exact constant-coefficient recurrence.
+
+    ``coefficients[j - 1]`` multiplies ``a[n - j]``. The initial vector is
+    exactly ``a[0], ..., a[d - 1]`` for recurrence order ``d``.
+    """
+
+    coefficients: tuple[CanonicalRational, ...] = Field(
+        min_length=1,
+        max_length=MAX_LINEAR_RECURRENCE_ORDER,
+    )
+    coefficient_convention: Literal["A_N_EQUALS_SUM_C_J_TIMES_A_N_MINUS_J_FOR_J_FROM_1"]
+
+    @model_validator(mode="after")
+    def require_initial_values_for_order(self) -> Self:
+        if len(self.initial_values) != len(self.coefficients):
+            raise _recurrence_validation_error(
+                "initial_values length must equal the recurrence order"
+            )
         return self
 
 
@@ -216,7 +232,7 @@ class LinearRecurrenceEvaluationResult(_RecurrenceProjection):
         )
 
 
-class PolynomialCoefficientRecurrenceEvaluationRequest(StrictModel):
+class PolynomialCoefficientRecurrenceEvaluationRequest(_RecurrenceEvaluationRequest):
     """Evaluate a bounded exact polynomial-coefficient linear recurrence.
 
     ``coefficient_polynomials[j]`` is the ascending coefficient vector of
@@ -224,52 +240,21 @@ class PolynomialCoefficientRecurrenceEvaluationRequest(StrictModel):
     exactly ``a[0], ..., a[d-1]``.
     """
 
-    coefficient_polynomials: tuple[tuple[CanonicalRational, ...], ...] = Field(
+    coefficient_polynomials: tuple[RecurrencePolynomial, ...] = Field(
         min_length=2, max_length=MAX_LINEAR_RECURRENCE_ORDER + 1
-    )
-    initial_values: tuple[CanonicalRational, ...] = Field(
-        min_length=1, max_length=MAX_LINEAR_RECURRENCE_ORDER
     )
     coefficient_convention: Literal[
         "SUM_P_J_OF_N_TIMES_A_N_MINUS_J_EQUALS_ZERO_FOR_J_FROM_0"
     ]
     polynomial_convention: Literal["ASCENDING_POWERS_OF_N"]
-    scope: Literal["PREFIX", "INDICES"]
-    term_count: StrictInt | None = Field(
-        default=None, ge=1, le=MAX_LINEAR_RECURRENCE_INDEX + 1
-    )
-    indices: tuple[StrictInt, ...] = Field(
-        default=(), max_length=MAX_LINEAR_RECURRENCE_REQUESTED_INDICES
-    )
 
     @model_validator(mode="after")
-    def require_bounded_regular_scope(self) -> Self:
+    def require_initial_values_for_order(self) -> Self:
         order = len(self.coefficient_polynomials) - 1
         if len(self.initial_values) != order:
             raise _recurrence_validation_error(
                 "initial_values length must equal the recurrence order"
             )
-        if self.scope == "PREFIX":
-            if self.term_count is None or self.indices:
-                raise _recurrence_validation_error(
-                    "PREFIX scope requires term_count and forbids indices"
-                )
-        else:
-            if self.term_count is not None or not self.indices:
-                raise _recurrence_validation_error(
-                    "INDICES scope requires indices and forbids term_count"
-                )
-            if any(
-                index < 0 or index > MAX_LINEAR_RECURRENCE_INDEX
-                for index in self.indices
-            ):
-                raise _recurrence_validation_error(
-                    "indices are outside the recurrence bound"
-                )
-            if any(left >= right for left, right in pairwise(self.indices)):
-                raise _recurrence_validation_error(
-                    "indices must be strictly increasing"
-                )
         return self
 
 

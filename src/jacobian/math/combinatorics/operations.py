@@ -36,6 +36,9 @@ from jacobian.math.combinatorics._recurrence_admission import (
 from jacobian.math.combinatorics._recurrence_models import (
     MAX_COMBINATORICS_INPUT_RATIONAL_DIGITS,
     MAX_COMBINATORICS_RESULT_RATIONAL_DIGITS,
+    MAX_LINEAR_RECURRENCE_INDEX,
+    MAX_LINEAR_RECURRENCE_ORDER,
+    MAX_LINEAR_RECURRENCE_REQUESTED_INDICES,
     MAX_RATIONAL_SERIES_TRUNCATION_ORDER,
     MAX_RATIONAL_SERIES_WORK_UNITS,
     IndexedRationalValue,
@@ -586,8 +589,20 @@ def _requested_indices(
     term_count: int | None,
     indices: tuple[int, ...],
 ) -> tuple[int, ...]:
+    if not isinstance(indices, tuple) or not all(
+        type(index) is int for index in indices
+    ):
+        raise OperationDomainValidationError(
+            location=("indices",),
+            code="combinatorics.recurrence_indices_required",
+            message="indices must be a tuple of integers",
+        )
     if scope == "PREFIX":
-        if type(term_count) is not int or not 1 <= term_count <= 513 or indices:
+        if (
+            type(term_count) is not int
+            or not 1 <= term_count <= MAX_LINEAR_RECURRENCE_INDEX + 1
+            or indices
+        ):
             raise OperationDomainValidationError(
                 location=("scope",),
                 code="combinatorics.recurrence_scope",
@@ -606,8 +621,8 @@ def _requested_indices(
             code="combinatorics.recurrence_scope",
             message="INDICES scope requires indices and forbids term_count",
         )
-    if len(indices) > 256 or any(
-        type(index) is not int or not 0 <= index <= 512 for index in indices
+    if len(indices) > MAX_LINEAR_RECURRENCE_REQUESTED_INDICES or any(
+        not 0 <= index <= MAX_LINEAR_RECURRENCE_INDEX for index in indices
     ):
         raise OperationDomainValidationError(
             location=("indices",),
@@ -643,7 +658,10 @@ def evaluate_linear_recurrence(
         )
     _require_rational_tuple(coefficients, name="coefficients")
     _require_rational_tuple(initial_values, name="initial_values")
-    if not 1 <= len(coefficients) <= 16 or not 1 <= len(initial_values) <= 16:
+    if (
+        not 1 <= len(coefficients) <= MAX_LINEAR_RECURRENCE_ORDER
+        or not 1 <= len(initial_values) <= MAX_LINEAR_RECURRENCE_ORDER
+    ):
         raise OperationDomainValidationError(
             location=("coefficients",),
             code="combinatorics.recurrence_invariant",
@@ -654,14 +672,6 @@ def evaluate_linear_recurrence(
             location=("initial_values",),
             code="combinatorics.recurrence_invariant",
             message="initial_values length must equal the recurrence order",
-        )
-    if not isinstance(indices, tuple) or not all(
-        type(index) is int for index in indices
-    ):
-        raise OperationDomainValidationError(
-            location=("indices",),
-            code="combinatorics.recurrence_indices_required",
-            message="indices must be a tuple of integers",
         )
     requested_indices = _requested_indices(
         scope=scope, term_count=term_count, indices=indices
@@ -723,7 +733,7 @@ def evaluate_polynomial_coefficient_recurrence(
             ),
         )
     _require_rational_tuple(initial_values, name="initial_values")
-    if not 2 <= len(coefficient_polynomials) <= 17:
+    if not 2 <= len(coefficient_polynomials) <= MAX_LINEAR_RECURRENCE_ORDER + 1:
         raise OperationDomainValidationError(
             location=("coefficient_polynomials",),
             code="combinatorics.recurrence_invariant",
@@ -734,14 +744,6 @@ def evaluate_polynomial_coefficient_recurrence(
             location=("initial_values",),
             code="combinatorics.recurrence_invariant",
             message="initial_values length must equal the recurrence order",
-        )
-    if not isinstance(indices, tuple) or not all(
-        type(index) is int for index in indices
-    ):
-        raise OperationDomainValidationError(
-            location=("indices",),
-            code="combinatorics.recurrence_indices_required",
-            message="indices must be a tuple of integers",
         )
     requested_indices = _requested_indices(
         scope=scope, term_count=term_count, indices=indices

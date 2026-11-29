@@ -145,7 +145,7 @@ class IntegerSidonResult(StrictModel):
     is_sidon: StrictBool
 
     @model_validator(mode="after")
-    def bind_cyclic_difference_profile(self) -> Self:
+    def require_canonical_profile_shape(self) -> Self:
         values = self.normalized_elements
         if values != tuple(sorted(set(values))):
             raise _difference_set_validation_error(

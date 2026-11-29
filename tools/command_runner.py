@@ -526,8 +526,11 @@ def _finish_tool_process(
     for reader in readers:
         reader.join(timeout=max(0.0, reader_deadline - time.monotonic()))
     if any(reader.is_alive() for reader in readers):
+        # A natural exit can leave live descendants holding the pipes. Other
+        # POSIX outcomes already signalled the entire group before reaping.
+        if status is ToolCommandStatus.EXITED or os.name != "posix":
+            _kill_tool_process_tree(process)
         status = ToolCommandStatus.TIMED_OUT
-        _kill_tool_process_tree(process)
         for reader in readers:
             reader.join(timeout=max(0.0, cleanup_deadline - time.monotonic()))
     if status is ToolCommandStatus.EXITED:

@@ -20,7 +20,7 @@ from jacobian.math.combinatorics._counting_process import (
     _COUNTING_WORKER,
     _decode_count_result,
 )
-from jacobian.process import ProcessPlatformTools, ProcessResourceLimits
+from jacobian.process import ProcessResourceLimits
 
 
 @pytest.mark.parametrize("checked", [False, True], ids=["raw", "checked"])
@@ -51,9 +51,8 @@ def test_setup_cancellation_is_checked_before_expiry_or_child_exit(
         child: subprocess.Popen[bytes],
         limits: ProcessResourceLimits | None,
         applied_before_exec: bool,
-        tools: ProcessPlatformTools | None,
     ) -> None:
-        apply_limits(child, limits, applied_before_exec, tools)
+        apply_limits(child, limits, applied_before_exec)
         children.append(child)
         if child_exited:
             # Finish the real first-party worker before monitoring starts.

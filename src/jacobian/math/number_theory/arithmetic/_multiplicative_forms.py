@@ -48,7 +48,32 @@ class PrimeExponentRow(StrictModel):
     """One prime base and its exponent in a prime factorization."""
 
     prime: ExactInteger
-    power: int = Field(ge=0)
+    power: int = Field(ge=1)
+
+
+def _require_factor_profile(
+    kind: str, factors: tuple[PrimeExponentRow, ...], reconstruction: int | None
+) -> None:
+    if kind != "NONUNIT":
+        if reconstruction is not None:
+            raise _validation_error(
+                "unexpected_reconstruction",
+                f"{kind} must not carry a nonunit reconstruction",
+            )
+        return
+    if reconstruction is None or abs(reconstruction) < 2 or not factors:
+        raise _validation_error(
+            "nonunit_factorization",
+            "a nonunit requires a nonunit reconstruction and prime factors",
+        )
+    previous = 1
+    for row in factors:
+        if row.prime <= previous:
+            raise _validation_error(
+                "factor_order",
+                "prime bases must be at least two and strictly increasing",
+            )
+        previous = row.prime
 
 
 class PerfectPowerProfileResult(StrictModel):
@@ -77,6 +102,11 @@ class PerfectPowerProfileResult(StrictModel):
                 raise _validation_error(
                     "perfect_power_exponent_invalid", "NONUNIT exponent must be >= 1"
                 )
+            if self.is_nontrivial_perfect_power != (self.exponent > 1):
+                raise _validation_error(
+                    "perfect_power_nontrivial",
+                    "nontrivial perfect powers have exponent greater than one",
+                )
         else:
             # ZERO, POSITIVE_UNIT, NEGATIVE_UNIT must not carry NONUNIT fields
             if self.base is not None or self.exponent is not None:
@@ -94,6 +124,7 @@ class PerfectPowerProfileResult(StrictModel):
                     "perfect_power_unexpected_claim",
                     f"{self.kind} must not claim a nontrivial perfect power",
                 )
+        _require_factor_profile(self.kind, self.factors, self.reconstruction)
         return self
 
 
@@ -118,26 +149,17 @@ class KFreeDecompositionResult(StrictModel):
                     "k_free_missing_fields",
                     "NONUNIT requires base, cofactor, and reconstruction",
                 )
-        elif self.kind == "UNIT":
+        else:
             if self.base is not None or self.cofactor is not None:
                 raise _validation_error(
                     "k_free_unexpected_base_cofactor",
-                    "UNIT must not carry base or cofactor",
+                    f"{self.kind} must not carry base or cofactor",
                 )
             if self.factors:
                 raise _validation_error(
-                    "k_free_unexpected_factors", "UNIT must not carry factors"
+                    "k_free_unexpected_factors", f"{self.kind} must not carry factors"
                 )
-        else:  # ZERO
-            if self.base is not None or self.cofactor is not None:
-                raise _validation_error(
-                    "k_free_unexpected_base_cofactor",
-                    "ZERO must not carry base or cofactor",
-                )
-            if self.factors:
-                raise _validation_error(
-                    "k_free_unexpected_factors", "ZERO must not carry factors"
-                )
+        _require_factor_profile(self.kind, self.factors, self.reconstruction)
         return self
 
 
@@ -162,26 +184,18 @@ class SquarefreeDecompositionResult(StrictModel):
                     "squarefree_missing_fields",
                     "NONUNIT requires square_factor, squarefree_part, and reconstruction",
                 )
-        elif self.kind == "UNIT":
+        else:
             if self.square_factor is not None or self.squarefree_part is not None:
                 raise _validation_error(
                     "squarefree_unexpected_parts",
-                    "UNIT must not carry square_factor or squarefree_part",
+                    f"{self.kind} must not carry square_factor or squarefree_part",
                 )
             if self.factors:
                 raise _validation_error(
-                    "squarefree_unexpected_factors", "UNIT must not carry factors"
+                    "squarefree_unexpected_factors",
+                    f"{self.kind} must not carry factors",
                 )
-        else:  # ZERO
-            if self.square_factor is not None or self.squarefree_part is not None:
-                raise _validation_error(
-                    "squarefree_unexpected_parts",
-                    "ZERO must not carry square_factor or squarefree_part",
-                )
-            if self.factors:
-                raise _validation_error(
-                    "squarefree_unexpected_factors", "ZERO must not carry factors"
-                )
+        _require_factor_profile(self.kind, self.factors, self.reconstruction)
         return self
 
 

@@ -84,12 +84,30 @@ def _as_python_integer(value: SupportsIndex | IntegerValue) -> int:
     return value.__index__()
 
 
-def _factorize_abs(value: int) -> list[tuple[int, int]]:
+def _factorize_abs(value: int) -> tuple[PrimeExponentRow, ...]:
     """Return the complete prime factorization of |value| in sorted order."""
 
     from sympy import factorint
 
-    return sorted(factorint(abs(value)).items())
+    return tuple(
+        PrimeExponentRow(prime=prime, power=power)
+        for prime, power in sorted(factorint(abs(value)).items())
+    )
+
+
+def _extract_power(
+    integer: int, degree: int
+) -> tuple[int, int, tuple[PrimeExponentRow, ...]]:
+    factors = _factorize_abs(integer)
+    base = 1
+    cofactor = -1 if integer < 0 else 1
+    for row in factors:
+        quotient, remainder = divmod(row.power, degree)
+        base *= row.prime**quotient
+        cofactor *= row.prime**remainder
+    if base**degree * cofactor != integer:
+        raise RuntimeError("power extraction disagreed with factorization")
+    return base, cofactor, factors
 
 
 def perfect_power_profile(value: IntegerValue) -> PerfectPowerProfileResult:
@@ -104,10 +122,8 @@ def perfect_power_profile(value: IntegerValue) -> PerfectPowerProfileResult:
     if integer == -1:
         return PerfectPowerProfileResult(kind="NEGATIVE_UNIT")
 
-    prime_exps = _factorize_abs(integer)
-    exponent = prime_exps[0][1]
-    for _, prime_exponent in prime_exps[1:]:
-        exponent = gcd(exponent, prime_exponent)
+    factors = _factorize_abs(integer)
+    exponent = gcd(*(row.power for row in factors))
 
     if integer < 0:
         while exponent % 2 == 0 and exponent > 1:
@@ -125,19 +141,13 @@ def perfect_power_profile(value: IntegerValue) -> PerfectPowerProfileResult:
         base=base,
         exponent=exponent,
         is_nontrivial_perfect_power=exponent > 1,
-        factors=tuple(
-            PrimeExponentRow(
-                prime=prime,
-                power=prime_exponent,
-            )
-            for prime, prime_exponent in prime_exps
-        ),
+        factors=factors,
         reconstruction=integer,
     )
 
 
 def _require_k(k: int) -> None:
-    if not 2 <= k <= MAX_K_VALUE:
+    if type(k) is not int or not 2 <= k <= MAX_K_VALUE:
         raise OperationDomainValidationError(
             location=("k",),
             code="arithmetic.k_out_of_range",
@@ -156,34 +166,12 @@ def k_free_decomposition(value: IntegerValue, k: int) -> KFreeDecompositionResul
     if integer == 1 or integer == -1:
         return KFreeDecompositionResult(kind="UNIT")
 
-    prime_exps = _factorize_abs(integer)
-    base_value = 1
-    cofactor_sign = 1 if integer > 0 else -1
-    cofactor_abs = 1
-    rows: list[PrimeExponentRow] = []
-
-    for prime, exponent in prime_exps:
-        quotient_value, remainder = divmod(exponent, k)
-        if quotient_value > 0:
-            base_value *= prime**quotient_value
-        if remainder > 0:
-            cofactor_abs *= prime**remainder
-        rows.append(
-            PrimeExponentRow(
-                prime=prime,
-                power=exponent,
-            )
-        )
-
-    cofactor = cofactor_sign * cofactor_abs
-    if base_value**k * cofactor != integer:
-        raise RuntimeError("k-free reconstruction disagreed with factorization")
-
+    base_value, cofactor, factors = _extract_power(integer, k)
     return KFreeDecompositionResult(
         kind="NONUNIT",
         base=base_value,
         cofactor=cofactor,
-        factors=tuple(rows),
+        factors=factors,
         reconstruction=integer,
     )
 
@@ -198,34 +186,12 @@ def squarefree_decomposition(value: IntegerValue) -> SquarefreeDecompositionResu
     if integer == 1 or integer == -1:
         return SquarefreeDecompositionResult(kind="UNIT")
 
-    prime_exps = _factorize_abs(integer)
-    square_factor = 1
-    squarefree_sign = 1 if integer > 0 else -1
-    squarefree_abs = 1
-    rows: list[PrimeExponentRow] = []
-
-    for prime, exponent in prime_exps:
-        quotient_value, remainder = divmod(exponent, 2)
-        if quotient_value > 0:
-            square_factor *= prime**quotient_value
-        if remainder > 0:
-            squarefree_abs *= prime
-        rows.append(
-            PrimeExponentRow(
-                prime=prime,
-                power=exponent,
-            )
-        )
-
-    squarefree_part = squarefree_sign * squarefree_abs
-    if square_factor**2 * squarefree_part != integer:
-        raise RuntimeError("squarefree reconstruction disagreed with factorization")
-
+    square_factor, squarefree_part, factors = _extract_power(integer, 2)
     return SquarefreeDecompositionResult(
         kind="NONUNIT",
         square_factor=square_factor,
         squarefree_part=squarefree_part,
-        factors=tuple(rows),
+        factors=factors,
         reconstruction=integer,
     )
 
@@ -252,20 +218,7 @@ def normalized_quadratic_radical(
             kind="RATIONAL_INTEGER", coefficient=1, radicand=1, reconstruction=1
         )
 
-    prime_exps = _factorize_abs(integer)
-    coefficient = 1
-    radicand = 1
-    for prime, exponent in prime_exps:
-        quotient_value, remainder = divmod(exponent, 2)
-        if quotient_value > 0:
-            coefficient *= prime**quotient_value
-        if remainder > 0:
-            radicand *= prime
-
-    if coefficient**2 * radicand != integer:
-        raise RuntimeError(
-            "quadratic-radical reconstruction disagreed with factorization"
-        )
+    coefficient, radicand, _ = _extract_power(integer, 2)
     return NormalizedQuadraticRadicalResult(
         kind="RATIONAL_INTEGER" if radicand == 1 else "IRRATIONAL_QUADRATIC",
         coefficient=coefficient,

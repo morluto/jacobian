@@ -411,20 +411,41 @@ class SubsetSumResidueProfileResult(StrictModel):
                 "result_shape",
                 "residue_counts must contain exactly modulus rows",
             )
+        item_count = len(self.source.items)
+        if (
+            item_count > MAX_RESIDUE_PROFILE_ITEMS
+            or sum(self.residue_counts)
+            != (1 << item_count) - (not self.include_empty_subset)
+            or any(count < 0 for count in self.residue_counts)
+        ):
+            raise _validation_error(
+                "result_shape",
+                "residue multiplicities must account for every permitted subset",
+            )
         if self.residue_witnesses is not None:
             if len(self.residue_witnesses) != self.modulus:
                 raise _validation_error(
                     "result_shape",
                     "residue_witnesses must contain exactly modulus rows",
                 )
-            item_count = len(self.source.items)
-            for witness in self.residue_witnesses:
-                if witness is not None and any(
-                    index >= item_count for index in witness.indices
+            residues = tuple(value % self.modulus for value in self.source.items)
+            for residue, (count, witness) in enumerate(
+                zip(self.residue_counts, self.residue_witnesses, strict=True)
+            ):
+                if (count > 0) != (witness is not None):
+                    raise _validation_error(
+                        "result_shape",
+                        "exactly the reachable residues must carry witnesses",
+                    )
+                if witness is not None and (
+                    any(index >= item_count for index in witness.indices)
+                    or (not witness.indices and not self.include_empty_subset)
+                    or sum(residues[index] for index in witness.indices) % self.modulus
+                    != residue
                 ):
                     raise _validation_error(
                         "result_shape",
-                        "residue witness index lies outside the retained source",
+                        "witness must attain its residue using permitted source indices",
                     )
         return self
 
@@ -466,6 +487,13 @@ class SubsetSumResidueProfileResult(StrictModel):
             raise _validation_error(
                 "result_shape",
                 "support and coverage must agree with complete row counts",
+            )
+        if sum(row.multiplicity for row in self.group_rows) != (
+            1 << len(self.sequence)
+        ) - (not self.include_empty_subset):
+            raise _validation_error(
+                "result_shape",
+                "group multiplicities must account for every permitted subset",
             )
         coordinates = tuple(row.element.coordinates for row in self.group_rows)
         if len(coordinates) != order or coordinates != tuple(sorted(set(coordinates))):

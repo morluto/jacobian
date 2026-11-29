@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import combinations
 from math import comb
 from typing import Annotated, Self
 
@@ -63,7 +64,16 @@ class MonochromaticCompleteSubhypergraphProfile(StrictModel):
             raise ValueError("candidate colors must align with target edges")
         if len(self.source_edge_witnesses) != len(edges):
             raise ValueError("source-edge witnesses must align with target edges")
-        source_ids = {edge_id for edge_id, _ in source.edges}
+        source_edges = {members: edge_id for edge_id, members in source.edges}
+        if len(source_edges) != len(source.edges) or any(
+            len(members) != self.source_uniformity for members in source_edges
+        ):
+            raise ValueError("source must be a simple uniform hypergraph")
+        colors = {row.edge_id: row.color_index for row in self.coloring.assignments}
+        if self.target_uniformity == self.source_uniformity and len(edges) != len(
+            source.edges
+        ):
+            raise ValueError("equal uniformities must retain every source edge")
         seen_members: set[frozenset[str]] = set()
         required_witness_size = comb(self.target_uniformity, self.source_uniformity)
         for (_, members), color, witness in zip(
@@ -71,8 +81,6 @@ class MonochromaticCompleteSubhypergraphProfile(StrictModel):
         ):
             if len(members) != self.target_uniformity:
                 raise ValueError("profile edges must have the target uniformity")
-            if tuple(sorted(set(members))) != members:
-                raise ValueError("profile edge members must be sorted and distinct")
             member_set = frozenset(members)
             if member_set in seen_members:
                 raise ValueError("profile target vertex sets must occur once")
@@ -81,10 +89,13 @@ class MonochromaticCompleteSubhypergraphProfile(StrictModel):
                 raise ValueError("candidate color must belong to the source palette")
             if len(witness) != required_witness_size:
                 raise ValueError("witnesses must cover every source subset")
-            if len(set(witness)) != len(witness) or any(
-                edge_id not in source_ids for edge_id in witness
+            for subset, edge_id in zip(
+                combinations(members, self.source_uniformity), witness, strict=True
             ):
-                raise ValueError("witnesses must reference distinct source edge IDs")
+                if source_edges.get(subset) != edge_id or colors[edge_id] != color:
+                    raise ValueError(
+                        "witnesses must bind each target subset to a source edge of the claimed color"
+                    )
         return self
 
 

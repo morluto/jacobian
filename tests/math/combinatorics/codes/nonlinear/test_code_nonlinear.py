@@ -727,3 +727,29 @@ class TestSerializedClaimVerifiers:
         assert not verify_constant_weight_profile(
             ConstantWeightProfileResult.model_validate(forged)
         )
+
+
+@pytest.mark.parametrize("length", range(1, 7))
+def test_weight_layers_bind_all_profile_axes(length: int) -> None:
+    for weight in range(length + 1):
+        generated = constant_weight_code(length, weight)
+        assert len(generated.code.codewords) == comb(length, weight)
+        explicit = explicit_profile(generated.code)
+        constant = constant_weight_profile(generated.code)
+        for field in ("length", "cardinality", "pair_count"):
+            assert not verify_explicit_profile(
+                explicit.model_copy(update={field: True})
+            )
+            assert not verify_constant_weight_profile(
+                constant.model_copy(update={field: True})
+            )
+        forged = generated.model_dump(mode="json")
+        forged["weight"] = (weight + 1) % (length + 1)
+        with pytest.raises(ValidationError):
+            ConstantWeightResult.model_validate(forged)
+
+
+@pytest.mark.parametrize("nonbit", (2, 3, -1, True))
+def test_native_distance_refuses_nonbinary_coordinates(nonbit: int) -> None:
+    with pytest.raises(OperationDomainValidationError):
+        word_distance((nonbit,), (1,))

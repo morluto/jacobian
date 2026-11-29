@@ -10,6 +10,7 @@ from pydantic_core import PydanticCustomError
 from jacobian._models import StrictModel
 from jacobian.math.combinatorics.codes.nonlinear._budget import (
     MAX_PROFILE_PAIRS,
+    require_constant_weight_admission,
 )
 from jacobian.math.combinatorics.codes.nonlinear.values import (
     MAX_EXPLICIT_CODE_LENGTH,
@@ -63,6 +64,13 @@ class ConstantWeightResult(StrictModel):
             raise _validation_error(
                 "nonlinear_code.cardinality_mismatch",
                 "count must equal the retained code cardinality",
+            )
+        if self.count != require_constant_weight_admission(
+            self.length, self.weight
+        ) or any(sum(word) != self.weight for word in self.code.codewords):
+            raise _validation_error(
+                "nonlinear_code.weight_layer",
+                "code must contain the complete declared weight layer",
             )
         return self
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from enum import Enum, auto
 from itertools import combinations
 from math import comb
 
@@ -36,13 +37,19 @@ MAX_PROFILE_WORK = 2_000_000
 MAX_PROFILE_ALLOCATION = 4_000_000
 
 
+class _Search(Enum):
+    SOURCE_EDGES = auto()
+    EMPTY = auto()
+    ENUMERATE = auto()
+
+
 @dataclass(frozen=True, slots=True)
 class _Admission:
     source_uniformity: int
     target_uniformity: int
     target_vertices: tuple[str, ...]
     source_lookup: dict[frozenset[str], tuple[str, int]]
-    shortcut: str | None = None
+    mode: _Search
 
 
 def _domain(location: tuple[str, ...], code: str, message: str) -> None:
@@ -210,7 +217,7 @@ def _admit(
             target_uniformity=target_uniformity,
             target_vertices=source.vertices,
             source_lookup=source_lookup,
-            shortcut="source_edges",
+            mode=_Search.SOURCE_EDGES,
         )
     if len(source_edges) < required_edges:
         return _Admission(
@@ -218,7 +225,7 @@ def _admit(
             target_uniformity=target_uniformity,
             target_vertices=source.vertices,
             source_lookup=source_lookup,
-            shortcut="empty",
+            mode=_Search.EMPTY,
         )
     _preflight_result(
         coloring,
@@ -233,6 +240,7 @@ def _admit(
         target_uniformity=target_uniformity,
         target_vertices=source.vertices,
         source_lookup=source_lookup,
+        mode=_Search.ENUMERATE,
     )
 
 
@@ -251,11 +259,28 @@ def construct(
     if execution.deadline is not None:
         deadline = min(deadline, execution.deadline)
     bind_request_deadline(deadline)
+    try:
+        if len(coloring.assignments) > MAX_EDGES:
+            raise ValueError("too many color assignments")
+        coloring = IndexedHyperedgeColoring.model_validate(
+            {
+                "hypergraph": dict(coloring.hypergraph),
+                "color_count": coloring.color_count,
+                "assignments": tuple(dict(row) for row in coloring.assignments),
+            },
+            strict=True,
+        )
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise OperationDomainValidationError(
+            location=("coloring",),
+            code="monochromatic_profile.coloring",
+            message="invalid native source coloring",
+        ) from exc
     admission = _admit(coloring, source_uniformity, target_uniformity)
     target_edges: tuple[tuple[str, tuple[str, ...]], ...]
     candidate_colors: tuple[int, ...]
     source_witnesses: tuple[tuple[str, ...], ...]
-    if admission.shortcut == "source_edges":
+    if admission.mode is _Search.SOURCE_EDGES:
         vertex_index = {
             vertex: index for index, vertex in enumerate(coloring.hypergraph.vertices)
         }
@@ -271,7 +296,7 @@ def construct(
             for _, members in source_edges
         )
         source_witnesses = tuple((edge_id,) for edge_id, _ in source_edges)
-    elif admission.shortcut == "empty":
+    elif admission.mode is _Search.EMPTY:
         target_edges = ()
         candidate_colors = ()
         source_witnesses = ()
@@ -308,7 +333,7 @@ def construct(
         source_witnesses = tuple(source_witnesses_list)
 
     request_checkpoint("before monochromatic profile construction")
-    result = MonochromaticCompleteSubhypergraphProfile(
+    result = MonochromaticCompleteSubhypergraphProfile.model_construct(
         coloring=coloring,
         source_uniformity=admission.source_uniformity,
         target_uniformity=admission.target_uniformity,

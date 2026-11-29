@@ -482,7 +482,8 @@ def _feasibility_outcome(
     except (ImportError, OSError):
         return "unknown"
     try:
-        solver = z3.Solver()
+        context = z3.Context()
+        solver = z3.Solver(ctx=context)
         proof_milliseconds = MAX_OPTIMUM_PROOF_MILLISECONDS
         execution = current_request_execution()
         if execution is not None and execution.deadline is not None:
@@ -493,10 +494,11 @@ def _feasibility_outcome(
                 max(1, int(1000 * (execution.deadline - time.monotonic()))),
             )
         solver.set(timeout=max(1, proof_milliseconds))
-        bits = [z3.Bool(f"b_{index}") for index in range(n)]
+        bits = [z3.Bool(f"b_{index}", ctx=context) for index in range(n)]
         signed_sums = [
             z3.Sum([z3.If(bits[element], 1, -1) for element in subset])
             for subset in set_system.sets
+            if subset
         ]
         for signed_sum in signed_sums:
             solver.add(signed_sum <= allowed)

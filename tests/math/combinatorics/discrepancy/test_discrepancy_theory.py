@@ -609,10 +609,12 @@ def test_decoded_optimum_rejects_a_feasible_but_suboptimal_coloring(pairs: int) 
         DiscrepancyOptimumResult.model_validate_json(json.dumps(payload))
 
 
-def test_explicit_verifier_checks_large_feasible_colorings() -> None:
+def test_explicit_verifier_checks_large_feasible_colorings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     system = FiniteSetSystem(
         ground_set_size=41,
-        sets=(*((2 * i, 2 * i + 1) for i in range(20)), (40,)),
+        sets=((), *((2 * i, 2 * i + 1) for i in range(20)), (40,)),
     )
     # The singleton forces discrepancy at least one; balanced pairs attain it.
     optimum = DiscrepancyOptimumResult(
@@ -623,6 +625,12 @@ def test_explicit_verifier_checks_large_feasible_colorings() -> None:
     )
     assert verify_optimal_discrepancy(optimum)
     assert not verify_optimal_discrepancy(false_claim)
+
+    monkeypatch.setattr(
+        discrepancy_models, "_feasibility_outcome", lambda *_: "unknown"
+    )
+    with pytest.raises(OperationExecutionTimeoutError):
+        verify_optimal_discrepancy(optimum)
 
 
 class TestDiscrepancyOptimum:

@@ -99,12 +99,10 @@ def run_operation(
 ) -> None:
     """Run one installed operation with one parsed JSON payload."""
 
-    if (json_payload is None) == (file is None):
-        raise _InvalidArgumentError("pass exactly one of --json or --file")
     source: str | bytes
-    if json_payload is not None:
+    if json_payload is not None and file is None:
         source = json_payload
-    elif file is not None:
+    elif file is not None and json_payload is None:
         with file.open("rb") as stream:
             source = stream.read(CanonicalLimits().max_input_bytes + 1)
     else:

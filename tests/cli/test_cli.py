@@ -113,6 +113,23 @@ def test_cli_run_requires_exactly_one_payload_source(
     assert error["message"] == ("pass exactly one of --json or --file")
 
 
+@pytest.mark.parametrize("source", ["--json", "--file"])
+def test_cli_rejects_unpaired_surrogate_keys_at_input(
+    source: str, tmp_path: Path
+) -> None:
+    document = r'{"\ud800": 0}'
+    path = tmp_path / "payload.json"
+    path.write_text(document, encoding="ascii")
+    value = str(path) if source == "--file" else document
+    result = CliRunner().invoke(
+        app, ["run", "integer.compute.extended_gcd", source, value]
+    )
+    assert result.exit_code == 1
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == "INVALID_ARGUMENT"
+    assert "UTF-8" in error["message"]
+
+
 def test_cli_backend_value_error_is_command_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

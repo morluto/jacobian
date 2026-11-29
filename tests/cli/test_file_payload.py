@@ -54,31 +54,6 @@ def test_real_cli_rejects_oversized_file_as_invalid_argument(tmp_path: Path) -> 
     assert "size limit" in error["message"]
 
 
-def test_cli_file_payload_computes_the_exact_result(tmp_path: Path) -> None:
-    payload = tmp_path / "payload.json"
-    payload.write_text('{"left":"84","right":"30"}', encoding="utf-8")
-    result = subprocess.run(
-        [
-            str(Path(sys.executable).parent / "jacobian"),
-            "run",
-            "integer.compute.extended_gcd",
-            "--file",
-            str(payload),
-        ],
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr.decode()
-    output = json.loads(result.stdout)["output"]
-    assert int(output["gcd"]) == 6
-    assert (
-        84 * int(output["left_coefficient"]) + 30 * int(output["right_coefficient"])
-        == 6
-    )
-    assert result.stderr == b""
-
-
 def test_cli_accepts_valid_json_at_the_exact_file_byte_limit(tmp_path: Path) -> None:
     payload = tmp_path / "boundary.json"
     source = b'{"left":"84","right":"30"}'

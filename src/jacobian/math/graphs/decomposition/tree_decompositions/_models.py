@@ -205,7 +205,7 @@ class RestrictRequest(StrictModel):
     """Restrict a tree decomposition to a source-vertex subset."""
 
     decomposition: TreeDecomposition
-    subset: tuple[str, ...] = Field(min_length=1)
+    subset: tuple[str, ...]
 
 
 class BagIntersectionGraphRequest(StrictModel):

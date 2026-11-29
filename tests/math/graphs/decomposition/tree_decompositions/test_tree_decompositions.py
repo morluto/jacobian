@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import combinations, product
+
 import pytest
 from pydantic import ValidationError
 
@@ -245,15 +247,76 @@ class TestReroot:
 
 
 class TestRestrict:
-    def test_restrict_to_ab(self) -> None:
-        td = _path_decomposition()
-        result = compute_restrict(RestrictRequest(decomposition=td, subset=("a", "b")))
-        # The restricted graph has vertices {a, b} and edge {(a,b)}.
-        assert result.graph.vertices == ("a", "b")
-        assert result.graph.edges == (("a", "b"),)
-        # The bag {b,c} restricted to {a,b} becomes {b}; bag {a,b} restricted to
-        # {a,b} becomes {a,b}. The redundant single-element bag {b} should be
-        # pruned if it is contained in its neighbor {a,b}.
+    def test_restrictions_of_branching_and_path_trees_remain_decompositions(
+        self,
+    ) -> None:
+        # A private vertex per bag and a shared vertex per edge exercise empty
+        # branches, surviving intersections and redundant leaves independently.
+        for tree_edges in (
+            (("t0", "t1"), ("t1", "t2"), ("t2", "t3")),
+            (("t0", "t1"), ("t0", "t2"), ("t0", "t3")),
+        ):
+            nodes = ("t0", "t1", "t2", "t3")
+            bags = tuple(
+                tuple(
+                    sorted(
+                        [
+                            node,
+                            *(
+                                f"v{i}"
+                                for i, edge in enumerate(tree_edges)
+                                if node in edge
+                            ),
+                        ]
+                    )
+                )
+                for node in nodes
+            )
+            vertices = tuple(sorted(set().union(*bags)))
+            graph = SimpleUndirectedGraph(
+                vertices=vertices,
+                edges=tuple(
+                    sorted({edge for bag in bags for edge in combinations(bag, 2)})
+                ),
+            )
+            td = TreeDecomposition(
+                graph=graph, tree_nodes=nodes, tree_edges=tree_edges, bags=bags
+            )
+            for mask in product((False, True), repeat=len(vertices)):
+                subset = tuple(
+                    v for v, keep in zip(vertices, mask, strict=True) if keep
+                )
+                result = compute_restrict(
+                    RestrictRequest(decomposition=td, subset=subset)
+                )
+                assert result.graph.vertices == subset
+                assert result.graph.edges == tuple(
+                    e for e in graph.edges if set(e) <= set(subset)
+                )
+                assert result.bags == tuple(
+                    tuple(v for v in bags[nodes.index(node)] if v in subset)
+                    for node in result.tree_nodes
+                )
+                assert len(result.tree_edges) == len(result.tree_nodes) - 1
+                # Each occurrence set is connected iff its nonempty induced
+                # forest has one fewer edge than vertices.
+                for vertex in subset:
+                    containing = {
+                        node
+                        for node, bag in zip(
+                            result.tree_nodes, result.bags, strict=True
+                        )
+                        if vertex in bag
+                    }
+                    assert containing
+                    assert (
+                        sum(
+                            a in containing and b in containing
+                            for a, b in result.tree_edges
+                        )
+                        == len(containing) - 1
+                    )
+                assert width(result).width == max(map(len, result.bags)) - 1
 
     def test_rejects_vertices_outside_the_source_graph(self) -> None:
         request = RestrictRequest(

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 from math import gcd
-from typing import Any
+from typing import Any, Literal
 
 from jacobian._exact import CanonicalRational, require_bounded_rational
 from jacobian.canonical import format_canonical_integer
@@ -58,6 +58,13 @@ MAX_CONVOLUTION_POWER_COEFFICIENT_PRODUCTS = 50_000_000
 
 
 @dataclass(frozen=True)
+class _PowerProduct:
+    target: Literal["accumulator", "base"]
+    left_terms: int
+    right_terms: int
+
+
+@dataclass(frozen=True)
 class _ConvolutionPowerPlan:
     positions: tuple[int, ...]
     weights: tuple[int, ...]
@@ -65,8 +72,7 @@ class _ConvolutionPowerPlan:
     step: Fraction
     powered_probability_denominator: int
     exponent: int
-    degree: int
-    multiplication_shapes: tuple[tuple[int, int], ...]
+    products: tuple[_PowerProduct, ...]
 
 
 @dataclass(frozen=True)
@@ -249,52 +255,6 @@ def _admit_pushforward(
         ) from exc
 
 
-def _admit_convolution(
-    left: FiniteRationalDistribution,
-    right: FiniteRationalDistribution,
-) -> None:
-    _admit_distribution(left.atoms, require_canonical=True)
-    _admit_distribution(right.atoms, require_canonical=True)
-    if len(left.atoms) * len(right.atoms) > MAX_FINITE_CONVOLUTION_PAIRS:
-        raise OperationDomainValidationError(
-            location=("left", "right"),
-            code="probability.convolution.pair_bound",
-            message=(
-                f"finite convolution exceeds the {MAX_FINITE_CONVOLUTION_PAIRS}-pair bound"
-            ),
-        )
-    try:
-        aggregated: dict[Fraction, Fraction] = {}
-        for left_atom in left.atoms:
-            for right_atom in right.atoms:
-                value = left_atom.value.as_fraction() + right_atom.value.as_fraction()
-                probability = (
-                    left_atom.probability.as_fraction()
-                    * right_atom.probability.as_fraction()
-                )
-                aggregated[value] = aggregated.get(value, Fraction()) + probability
-        if len(aggregated) > MAX_FINITE_CONVOLUTION_OUTPUT_ATOMS:
-            raise ValueError(
-                "finite convolution exceeds the "
-                f"{MAX_FINITE_CONVOLUTION_OUTPUT_ATOMS}-atom output bound"
-            )
-        for value, probability in aggregated.items():
-            _require_bounded_fraction(
-                value, max_digits=MAX_RESULT_RATIONAL_DIGITS, label="convolution atom"
-            )
-            _require_bounded_fraction(
-                probability,
-                max_digits=MAX_RESULT_RATIONAL_DIGITS,
-                label="convolution probability",
-            )
-    except ValueError as exc:
-        raise OperationDomainValidationError(
-            location=("left", "right"),
-            code="probability.convolution.output_bound",
-            message=str(exc),
-        ) from exc
-
-
 def _power_at_most(base: int, exponent: int, limit: int) -> int | None:
     """Return an exact nonnegative power, stopping once it exceeds ``limit``."""
 
@@ -415,24 +375,26 @@ def _plan_raw_moment(
     )
 
 
-def _power_multiplication_shapes(
-    base_degree: int, exponent: int
-) -> tuple[tuple[int, int], ...]:
-    """Plan every dense operand shape in binary polynomial exponentiation."""
+def _power_products(base_degree: int, exponent: int) -> tuple[_PowerProduct, ...]:
+    """Plan the accumulator multiplies and base squares, including their dense operand sizes."""
 
     result_degree = 0
     powered_degree = base_degree
     remaining = exponent
-    shapes: list[tuple[int, int]] = []
+    products: list[_PowerProduct] = []
     while remaining:
         if remaining & 1:
-            shapes.append((result_degree + 1, powered_degree + 1))
+            products.append(
+                _PowerProduct("accumulator", result_degree + 1, powered_degree + 1)
+            )
             result_degree += powered_degree
         remaining >>= 1
         if remaining:
-            shapes.append((powered_degree + 1, powered_degree + 1))
+            products.append(
+                _PowerProduct("base", powered_degree + 1, powered_degree + 1)
+            )
             powered_degree *= 2
-    return tuple(shapes)
+    return tuple(products)
 
 
 def _plan_convolution_power(
@@ -506,8 +468,8 @@ def _plan_convolution_power(
             ),
         )
 
-    multiplication_shapes = _power_multiplication_shapes(positions[-1], exponent)
-    products = sum(left * right for left, right in multiplication_shapes)
+    schedule = _power_products(positions[-1], exponent)
+    products = sum(step.left_terms * step.right_terms for step in schedule)
     if products > MAX_CONVOLUTION_POWER_COEFFICIENT_PRODUCTS:
         raise OperationDomainValidationError(
             location=("distribution", "exponent"),
@@ -556,26 +518,7 @@ def _plan_convolution_power(
         step=step,
         powered_probability_denominator=powered_probability_denominator,
         exponent=exponent,
-        degree=degree,
-        multiplication_shapes=multiplication_shapes,
-    )
-
-
-def _admit_convolution_power(
-    distribution: FiniteRationalDistribution,
-    exponent: int,
-) -> _ConvolutionPowerPlan:
-    return _plan_convolution_power(distribution, exponent)
-
-
-def _admit_convolution_peak(
-    distribution: FiniteRationalDistribution,
-    exponent: int,
-) -> _ConvolutionPowerPlan:
-    return _plan_convolution_power(
-        distribution,
-        exponent,
-        validate_profile_values=False,
+        products=schedule,
     )
 
 
@@ -771,29 +714,63 @@ def convolution(
     left: FiniteRationalDistribution,
     right: FiniteRationalDistribution,
 ) -> FiniteConvolutionResult:
-    from flint import fmpq
-
-    _admit_convolution(left, right)
-    aggregated: dict[Fraction, Any] = {}
+    _admit_distribution(left.atoms, require_canonical=True)
+    _admit_distribution(right.atoms, require_canonical=True)
+    if len(left.atoms) * len(right.atoms) > MAX_FINITE_CONVOLUTION_PAIRS:
+        raise OperationDomainValidationError(
+            location=("left", "right"),
+            code="probability.convolution.pair_bound",
+            message=(
+                f"finite convolution exceeds the {MAX_FINITE_CONVOLUTION_PAIRS}-pair bound"
+            ),
+        )
+    aggregated: dict[Fraction, Fraction] = {}
     contributions: list[FiniteConvolutionContribution] = []
-    for left_atom in left.atoms:
-        for right_atom in right.atoms:
-            sum_value = left_atom.value.as_fraction() + right_atom.value.as_fraction()
-            probability = _fmpq(left_atom.probability) * _fmpq(right_atom.probability)
-            aggregated[sum_value] = aggregated.get(sum_value, fmpq(0)) + probability
-            contributions.append(
-                FiniteConvolutionContribution(
-                    left_value=left_atom.value,
-                    right_value=right_atom.value,
-                    sum_value=CanonicalRational(
-                        num=sum_value.numerator,
-                        den=sum_value.denominator,
-                    ),
-                    probability=_wire(probability),
+    try:
+        for left_atom in left.atoms:
+            for right_atom in right.atoms:
+                value = left_atom.value.as_fraction() + right_atom.value.as_fraction()
+                probability = (
+                    left_atom.probability.as_fraction()
+                    * right_atom.probability.as_fraction()
                 )
+                aggregated[value] = aggregated.get(value, Fraction()) + probability
+                if len(aggregated) > MAX_FINITE_CONVOLUTION_OUTPUT_ATOMS:
+                    raise ValueError(
+                        f"finite convolution exceeds the {MAX_FINITE_CONVOLUTION_OUTPUT_ATOMS}-atom output bound"
+                    )
+                contributions.append(
+                    FiniteConvolutionContribution(
+                        left_value=left_atom.value,
+                        right_value=right_atom.value,
+                        sum_value=_fraction_wire(value),
+                        probability=_fraction_wire(probability),
+                    )
+                )
+        for value, probability in aggregated.items():
+            _require_bounded_fraction(
+                value, max_digits=MAX_RESULT_RATIONAL_DIGITS, label="convolution atom"
             )
+            _require_bounded_fraction(
+                probability,
+                max_digits=MAX_RESULT_RATIONAL_DIGITS,
+                label="convolution probability",
+            )
+    except ValueError as exc:
+        raise OperationDomainValidationError(
+            location=("left", "right"),
+            code="probability.convolution.output_bound",
+            message=str(exc),
+        ) from exc
     return FiniteConvolutionResult._from_kernel(
-        distribution=_distribution(aggregated),
+        distribution=FiniteRationalDistribution(
+            atoms=tuple(
+                FiniteDistributionAtom(
+                    value=_fraction_wire(value), probability=_fraction_wire(mass)
+                )
+                for value, mass in sorted(aggregated.items())
+            )
+        ),
         contributions=tuple(contributions),
     )
 
@@ -808,26 +785,14 @@ def _convolution_power_coefficients(plan: _ConvolutionPowerPlan) -> tuple[int, .
         coefficients[position] = weight
     powered = fmpz_poly([1])
     base = fmpz_poly(coefficients)
-    remaining = plan.exponent
-    shapes = iter(plan.multiplication_shapes)
-    while remaining:
-        if remaining & 1:
-            expected = next(shapes)
-            if (len(powered), len(base)) != expected:
-                raise RuntimeError(
-                    "FLINT polynomial shape disagrees with admission plan"
-                )
+    for step in plan.products:
+        left = powered if step.target == "accumulator" else base
+        if len(left) != step.left_terms or len(base) != step.right_terms:
+            raise RuntimeError("FLINT polynomial shape disagrees with admission plan")
+        if step.target == "accumulator":
             powered *= base
-        remaining >>= 1
-        if remaining:
-            expected = next(shapes)
-            if (len(base), len(base)) != expected:
-                raise RuntimeError(
-                    "FLINT polynomial shape disagrees with admission plan"
-                )
+        else:
             base *= base
-    if next(shapes, None) is not None:
-        raise RuntimeError("convolution-power admission plan contains unused work")
     return tuple(int(value) for value in powered.coeffs())
 
 
@@ -850,7 +815,7 @@ def convolution_power(
             exponent=exponent,
             distribution=distribution,
         )
-    plan = _admit_convolution_power(distribution, exponent)
+    plan = _plan_convolution_power(distribution, exponent)
     denominator = plan.powered_probability_denominator
     coefficients = _convolution_power_coefficients(plan)
     powered_distribution = FiniteRationalDistribution(
@@ -891,7 +856,9 @@ def convolution_peak(
                 if atom.probability.as_fraction() == maximum
             ),
         )
-    plan = _admit_convolution_peak(distribution, exponent)
+    plan = _plan_convolution_power(
+        distribution, exponent, validate_profile_values=False
+    )
     coefficients = _convolution_power_coefficients(plan)
     maximum_coefficient = max(coefficients)
     denominator = plan.powered_probability_denominator

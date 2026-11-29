@@ -16,7 +16,6 @@ from jacobian._execution import (
     lease_operation_phases,
     request_checkpoint,
     request_execution,
-    require_execution_deadline,
 )
 from jacobian.math.combinatorics.discrepancy._models import (
     MAX_OPTIMUM_PROOF_MILLISECONDS,
@@ -124,8 +123,7 @@ def compute_optimal_discrepancy_isolated(
         )
         if result.set_system != set_system:
             raise ValueError("worker result is not bound to the submitted set system")
-        request_checkpoint("after validating the discrepancy witness")
-        require_execution_deadline(deadline)
+        request_checkpoint("after validating the discrepancy witness", lease=lease)
         return result
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
         raise RuntimeError(

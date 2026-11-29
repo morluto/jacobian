@@ -102,6 +102,14 @@ Legacy native-only helpers that have not yet been audited may violate this
 boundary; each such violation is migration debt. Audit and repair them before
 publishing them as public-operation implementations.
 
+## Graph indexing
+
+The graph owner exports `index_simple_undirected_graph`, which converts a
+`SimpleUndirectedGraph` to the shared `IndexedSimpleUndirectedGraph` using the
+declared source vertex order and retains the source graph and label-to-index map.
+Sources with more than 1,024 vertices are refused with
+`OperationResourceAdmissionError`.
+
 Pydantic request models are transport contracts, not containers for hidden
 execution state. They may enforce typed shape, canonical representation, and
 cheap intrinsic cross-field consistency. They must not store admission plans in

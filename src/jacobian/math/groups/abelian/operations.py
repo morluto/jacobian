@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from math import gcd, lcm, prod
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.groups.abelian._models import (
     MAX_ORDERS,
     AbelianElement,
@@ -44,13 +45,51 @@ def normalize_presentation(
 _COORDINATES = TypeAdapter(_Coordinates)
 
 
+def _admit_parent(group: AbelianPresentation) -> AbelianPresentation:
+    factors = getattr(group, "invariant_factors", None)
+    if (
+        not isinstance(group, AbelianPresentation)
+        or not isinstance(factors, tuple)
+        or len(factors) > MAX_ORDERS
+    ):
+        raise OperationDomainValidationError(
+            location=("group",),
+            code="abelian_presentation.invalid_parent",
+            message="expected a bounded finite abelian group presentation",
+        )
+    try:
+        return AbelianPresentation(invariant_factors=factors)
+    except ValidationError as exc:
+        issue = exc.errors(include_input=False)[0]
+        raise OperationDomainValidationError(
+            location=("group", *issue["loc"]),
+            code=issue["type"],
+            message=issue["msg"],
+        ) from exc
+
+
 def _canonical_element(
-    group: AbelianPresentation, coordinates: tuple[int, ...]
+    group: AbelianPresentation,
+    coordinates: tuple[int, ...],
+    location: tuple[str | int, ...],
 ) -> AbelianElement:
-    group = AbelianPresentation(invariant_factors=group.invariant_factors)
-    if len(coordinates) != len(group.invariant_factors):
-        raise ValueError("coordinates must match the parent invariant-factor axis")
-    coordinates = _COORDINATES.validate_python(coordinates)
+    if not isinstance(coordinates, (list, tuple)) or len(coordinates) != len(
+        group.invariant_factors
+    ):
+        raise OperationDomainValidationError(
+            location=location,
+            code="abelian_presentation.coordinate_length",
+            message="coordinates must match the parent invariant-factor axis",
+        )
+    try:
+        coordinates = _COORDINATES.validate_python(coordinates)
+    except ValidationError as exc:
+        issue = exc.errors(include_input=False)[0]
+        raise OperationDomainValidationError(
+            location=(*location, *issue["loc"]),
+            code=issue["type"],
+            message=issue["msg"],
+        ) from exc
     return AbelianElement(
         group=group,
         coordinates=tuple(
@@ -62,10 +101,11 @@ def _canonical_element(
 def reduce_element(
     group: AbelianPresentation, coordinates: tuple[int, ...]
 ) -> ElementReduceResult:
+    group = _admit_parent(group)
     return ElementReduceResult(
         group=group,
         coordinates=coordinates,
-        reduced=_canonical_element(group, coordinates),
+        reduced=_canonical_element(group, coordinates, ("coordinates",)),
     )
 
 
@@ -74,8 +114,9 @@ def elements_equal(
     coordinates_a: tuple[int, ...],
     coordinates_b: tuple[int, ...],
 ) -> ElementEqualResult:
-    left = _canonical_element(group, coordinates_a)
-    right = _canonical_element(group, coordinates_b)
+    group = _admit_parent(group)
+    left = _canonical_element(group, coordinates_a, ("coordinates_a",))
+    right = _canonical_element(group, coordinates_b, ("coordinates_b",))
     return ElementEqualResult(
         group=group, elements_a=left, elements_b=right, equal=left == right
     )
@@ -107,7 +148,8 @@ def verify_element_reduction(claim: ElementReduceResult) -> bool:
 def element_order(
     group: AbelianPresentation, coordinates: tuple[int, ...]
 ) -> ElementOrderResult:
-    element = _canonical_element(group, coordinates)
+    group = _admit_parent(group)
+    element = _canonical_element(group, coordinates, ("coordinates",))
     order = lcm(
         *(
             d // gcd(x, d)
@@ -131,13 +173,24 @@ def verify_element_order(claim: ElementOrderResult) -> bool:
 
 
 def _subgroup_and_quotient_factors(
-    group: AbelianPresentation, generators: tuple[tuple[int, ...], ...]
+    group: AbelianPresentation, generators: tuple[tuple[int, ...], ...], field: str
 ) -> tuple[AbelianSubgroup, tuple[int, ...]]:
-    if not 1 <= len(generators) <= MAX_ORDERS:
-        raise ValueError(f"expected between 1 and {MAX_ORDERS} subgroup generators")
+    group = _admit_parent(group)
+    if (
+        not isinstance(generators, (list, tuple))
+        or not 1 <= len(generators) <= MAX_ORDERS
+    ):
+        raise OperationDomainValidationError(
+            location=(field,),
+            code="abelian_presentation.generator_count",
+            message=f"expected between 1 and {MAX_ORDERS} subgroup generators",
+        )
     subgroup = AbelianSubgroup(
         group=group,
-        generators=tuple(_canonical_element(group, row) for row in generators),
+        generators=tuple(
+            _canonical_element(group, row, (field, index))
+            for index, row in enumerate(generators)
+        ),
     )
     factors = subgroup.group.invariant_factors
     if not factors:
@@ -162,7 +215,7 @@ def generated_subgroup(
     group: AbelianPresentation, generators: tuple[tuple[int, ...], ...]
 ) -> SubgroupGeneratedResult:
     """Compute the index of a subgroup generated by the given elements."""
-    subgroup, factors = _subgroup_and_quotient_factors(group, generators)
+    subgroup, factors = _subgroup_and_quotient_factors(group, generators, "generators")
     return SubgroupGeneratedResult(subgroup=subgroup, index=prod(factors))
 
 
@@ -171,7 +224,9 @@ def quotient_group(
     subgroup_generators: tuple[tuple[int, ...], ...],
 ) -> QuotientResult:
     """Compute the quotient group via Smith normal form."""
-    subgroup, factors = _subgroup_and_quotient_factors(group, subgroup_generators)
+    subgroup, factors = _subgroup_and_quotient_factors(
+        group, subgroup_generators, "subgroup_generators"
+    )
     return QuotientResult(
         quotient=AbelianQuotient(
             group=subgroup.group, subgroup=subgroup, invariant_factors=factors

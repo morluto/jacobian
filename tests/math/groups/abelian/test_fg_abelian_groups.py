@@ -5,6 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.groups.abelian._models import (
     AbelianPresentation,
     CyclicFactorPresentation,
@@ -123,13 +124,13 @@ def test_element_order_identity() -> None:
 def test_generators_validate_on_the_parent_coordinate_axis_before_reduction() -> None:
     group = AbelianPresentation(invariant_factors=(6,))
     for generators in [((1, 2),), ((),), ((True,),), ((1,),) * 33]:
-        with pytest.raises(ValueError):
+        with pytest.raises(OperationDomainValidationError):
             generated_subgroup(group, generators)
-        with pytest.raises(ValueError):
+        with pytest.raises(OperationDomainValidationError):
             quotient_group(group, generators)
-    with pytest.raises(ValueError):
+    with pytest.raises(OperationDomainValidationError):
         element_order(group, (True,))
-    with pytest.raises(ValueError):
+    with pytest.raises(OperationDomainValidationError):
         elements_equal(group, (True,), (1,))
 
 

@@ -130,11 +130,18 @@ class TestKnownAnswer:
         for vertex in (("a",), ("b",), ("c",)):
             assert derived[(vertex, ("a", "b", "c"))] == ((_q("6"),),)
 
-    def test_prime_field_reduction_is_exact(self) -> None:
-        request = _rank_one_request(_TRIANGLE, field=SheafField.PRIME_FIELD, prime=5)
+    @pytest.mark.parametrize("prime", [2, 5, 1_000_003])
+    def test_prime_field_reduction_is_exact(self, prime: int) -> None:
+        request = _rank_one_request(
+            _TRIANGLE, field=SheafField.PRIME_FIELD, prime=prime
+        )
         scaled = tuple(
             map_.model_copy(
-                update={"entries": ((3,),) if len(map_.target) == 3 else ((2,),)}
+                update={
+                    "entries": ((prime - 1,),)
+                    if len(map_.target) == 3
+                    else ((2 % prime,),)
+                }
             )
             for map_ in request.cover_maps
         )
@@ -146,8 +153,7 @@ class TestKnownAnswer:
             (restriction.source, restriction.target): restriction.entries
             for restriction in sheaf.derived_restrictions
         }
-        # 2 * 3 = 6 = 1 mod 5
-        assert derived[(("a",), ("a", "b", "c"))] == ((1,),)
+        assert derived[(("a",), ("a", "b", "c"))] == ((-2 % prime,),)
 
 
 class TestBoundaryDegenerate:
@@ -258,21 +264,26 @@ class TestAdversarial:
         assert obstruction.source == ("a",)
         assert obstruction.target == ("a", "b")
 
-    def test_nonprime_modulus_is_a_domain_rejection(self) -> None:
-        request = _rank_one_request(_INTERVAL, field=SheafField.PRIME_FIELD, prime=4)
+    @pytest.mark.parametrize(
+        ("prime", "reason"),
+        [
+            (None, "prime_required"),
+            (4, "prime_not_admitted"),
+            (1_000_004, "prime_not_admitted"),
+            (10**5000, "prime_not_admitted"),
+        ],
+        ids=["missing", "composite", "above-envelope", "large-native-integer"],
+    )
+    def test_invalid_modulus_has_a_bounded_domain_rejection(
+        self, prime: int | None, reason: str
+    ) -> None:
+        request = _rank_one_request(_INTERVAL, field=SheafField.PRIME_FIELD, prime=5)
         with pytest.raises(OperationDomainValidationError) as excinfo:
-            _native(request)
-        assert excinfo.value.errors()[0]["type"] == (
-            "topology.cellular_sheaf.prime_not_admitted"
-        )
-
-    def test_missing_prime_is_a_domain_rejection(self) -> None:
-        request = _rank_one_request(_INTERVAL, field=SheafField.PRIME_FIELD, prime=None)
-        with pytest.raises(OperationDomainValidationError) as excinfo:
-            _native(request)
-        assert excinfo.value.errors()[0]["type"] == (
-            "topology.cellular_sheaf.prime_required"
-        )
+            _native(request.model_copy(update={"prime": prime}))
+        (error,) = excinfo.value.errors()
+        assert error["loc"] == ("prime",)
+        assert error["type"] == f"topology.cellular_sheaf.{reason}"
+        assert len(error["msg"]) < 160
 
     def test_incomplete_stalk_domain_is_a_domain_rejection(self) -> None:
         request = _rank_one_request(_INTERVAL)

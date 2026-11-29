@@ -344,10 +344,7 @@ def cohomology_map(value: SheafMorphismResult) -> SheafCohomologyMapResult:
             induced_cochains.source_bases, induced_cochains.target_bases, strict=True
         )
     )
-    field = _ExactField(
-        induced_cochains.morphism.source.coefficient_field,
-        induced_cochains.morphism.source.prime,
-    )
+    field = _ExactField(induced_cochains.morphism.source.prime)
     # Admit a conservative upper bound before either full cohomology reduction.
     # Betti and cocycle ranks are bounded by their cochain dimensions; using
     # those maxima prevents an oversized quotient from reaching elimination.

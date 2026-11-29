@@ -12,13 +12,13 @@ commutativity or composition mathematics.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from fractions import Fraction
 from itertools import pairwise
 
 from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
-from jacobian._execution import BackendFailureReason, OperationBackendError
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
@@ -89,12 +89,15 @@ def _is_prime(value: int) -> bool:
     return True
 
 
+@dataclass(frozen=True, slots=True)
 class _ExactField:
     """One declared exact scalar field with typed scalar round trips."""
 
-    def __init__(self, field: SheafField, prime: int | None) -> None:
-        self.field = field
-        self.prime = prime
+    prime: int | None
+
+    @property
+    def field(self) -> SheafField:
+        return SheafField.RATIONAL if self.prime is None else SheafField.PRIME_FIELD
 
     def prime_modulus(self) -> int:
         if self.prime is None:
@@ -142,7 +145,7 @@ class _ExactField:
                 rational_product,
             )
 
-            if self.field is SheafField.RATIONAL:
+            if self.prime is None:
                 rational_left = tuple(
                     tuple(
                         value if isinstance(value, Fraction) else Fraction(value)
@@ -158,8 +161,6 @@ class _ExactField:
                     for row in right
                 )
                 return rational_product(rational_left, rational_right)
-            if self.prime is None:
-                raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
             integer_left = tuple(tuple(int(value) for value in row) for row in left)
             integer_right = tuple(tuple(int(value) for value in row) for row in right)
             return prime_field_product(integer_left, integer_right, self.prime)
@@ -242,11 +243,10 @@ def _admit_field(coefficient_field: SheafField, prime: int | None) -> _ExactFiel
                 "GF(p) sheaves must declare their prime modulus",
                 ("prime",),
             )
-        if not _is_prime(prime) or not 2 <= prime <= MAX_SHEAF_PRIME:
+        if not 2 <= prime <= MAX_SHEAF_PRIME or not _is_prime(prime):
             raise _domain(
                 "prime_not_admitted",
-                f"the declared modulus {prime} is not a prime within the "
-                f"bounded sheaf envelope",
+                f"the declared modulus must be a prime between 2 and {MAX_SHEAF_PRIME}",
                 ("prime",),
             )
     elif prime is not None:
@@ -255,7 +255,7 @@ def _admit_field(coefficient_field: SheafField, prime: int | None) -> _ExactFiel
             "QQ sheaves must not declare a prime modulus",
             ("prime",),
         )
-    return _ExactField(coefficient_field, prime)
+    return _ExactField(prime)
 
 
 def _admit_resources(

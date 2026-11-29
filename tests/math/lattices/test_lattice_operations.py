@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import random
 from collections.abc import Callable
 from fractions import Fraction
 from functools import reduce
-from itertools import combinations, pairwise, permutations
+from itertools import combinations, pairwise, permutations, product
 from math import gcd
 
 import pytest
@@ -21,6 +22,7 @@ from jacobian.math.lattices._models import (
     HermiteNormalFormRequest,
     IntegerLattice,
     LatticeReductionRequest,
+    LatticeReductionResult,
     SublatticeIndexRequest,
 )
 from jacobian.math.lattices.operations import (
@@ -475,12 +477,51 @@ def test_integer_matrix_still_parses_order_33_identity() -> None:
     assert len(matrix.entries[0]) == MAX_MATRIX_DIMENSION + 1
 
 
-def test_lattice_reduction_request_rejects_order_33_identity() -> None:
-    with pytest.raises(ValidationError) as exc_info:
-        LatticeReductionRequest.model_validate(
-            {"basis": {"entries": _identity_entries(MAX_MATRIX_DIMENSION + 1)}}
-        )
-    assert exc_info.value.errors()[0]["type"] == "lattice.budget_exceeded"
+def test_single_row_lll_retains_the_generator_and_its_rank() -> None:
+    for width in range(1, 5):
+        for row in product((-2, 0, 3), repeat=width):
+            basis = IntegerMatrix(entries=(row,))
+            reduced = reduce_lattice_basis(LatticeReductionRequest(basis=basis))
+            assert reduced.reduced_basis == basis
+            assert reduced.transformation.entries == ((1,),)
+            assert reduced.rank == int(any(row))
+
+
+@pytest.mark.parametrize(
+    "delta, eta, field",
+    [
+        (0.25, 0.5, "delta"),
+        (1.0, 0.51, "delta"),
+        (float("nan"), 0.51, "delta"),
+        (0.75, 0.49, "eta"),
+        (0.5625, 0.75, "eta"),
+        (0.75, float("nan"), "eta"),
+    ],
+)
+def test_native_lll_parameter_domain_is_independent_of_matrix_shape(
+    delta: float, eta: float, field: str
+) -> None:
+    from jacobian.math.lattices import reduce_basis
+
+    for size in (1, 2):
+        with pytest.raises(OperationDomainValidationError) as caught:
+            reduce_basis(_identity_entries(size), delta=delta, eta=eta)
+        assert caught.value.errors()[0]["loc"] == (field,)
+
+
+@pytest.mark.parametrize("rows, columns", [(1, 3), (3, 1), (2, 2)])
+def test_result_rank_cannot_exceed_either_matrix_dimension(
+    rows: int, columns: int
+) -> None:
+    entries = tuple(tuple(int(i == j) for j in range(columns)) for i in range(rows))
+    result = reduce_lattice_basis(
+        LatticeReductionRequest(basis=IntegerMatrix(entries=entries))
+    )
+    payload = result.model_dump(mode="json")
+    payload["rank"] = min(rows, columns) + 1
+    with pytest.raises(ValidationError) as caught:
+        LatticeReductionResult.model_validate_json(json.dumps(payload))
+    assert error_code(caught.value) == "lattice.lll_rank_exceeds_shape"
 
 
 def test_hermite_accepts_order_33_identity() -> None:

@@ -103,6 +103,18 @@ def reduce_basis(
     transformation.
     """
 
+    if not 0.25 < delta < 1:
+        raise OperationDomainValidationError(
+            location=("delta",),
+            code="lattice.lll_delta",
+            message="LLL delta must lie strictly between 1/4 and 1",
+        )
+    if not (0.5 <= eta < 1 and Fraction(eta) ** 2 < Fraction(delta)):
+        raise OperationDomainValidationError(
+            location=("eta",),
+            code="lattice.lll_eta",
+            message="LLL eta must be at least 1/2 and its square must be below delta",
+        )
     basis = IntegerMatrix(entries=tuple(tuple(row) for row in entries))
     _run_admission(
         lambda: _require_lattice_matrix_envelope(basis, label="basis input"),

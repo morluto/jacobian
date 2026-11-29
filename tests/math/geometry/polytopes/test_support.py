@@ -870,18 +870,23 @@ def test_result_preflight_binding_defers_unparsed_structural_faults(
         PolytopeSupportResult.model_validate(payload)
 
 
+@pytest.mark.parametrize("coordinates", [3, None, False, 2.5])
 def test_result_defers_malformed_coordinate_containers_to_nested_validation(
     square_result: PolytopeSupportResult,
+    coordinates: object,
 ) -> None:
-    """A retained vertex whose coordinates are not a sequence is reported
-    as the model's typed validation error, never as a host exception from
-    the preflight assembly."""
-
-    payload = square_result.model_dump(mode="json")
-    payload["polytope"]["vertices"][0]["coordinates"] = 3
-
-    with pytest.raises(ValidationError):
-        PolytopeSupportResult.model_validate(payload)
+    assert (
+        PolytopeSupportResult.model_validate(square_result.model_dump(mode="python"))
+        == square_result
+    )
+    for index in range(len(square_result.polytope.vertices)):
+        payload = square_result.model_dump(mode="python")
+        payload["polytope"]["vertices"][index]["coordinates"] = coordinates
+        with pytest.raises(ValidationError) as exc:
+            PolytopeSupportResult.model_validate(payload)
+        assert {error["loc"] for error in exc.value.errors()} == {
+            ("polytope", "vertices", index, "coordinates")
+        }
 
 
 def test_constructed_result_rejects_foreign_exposed_face_space_at_construction(

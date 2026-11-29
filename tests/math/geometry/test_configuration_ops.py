@@ -3,6 +3,7 @@
 import json
 import time
 from fractions import Fraction
+from itertools import permutations
 
 import pytest
 from pydantic import ValidationError
@@ -115,11 +116,21 @@ class TestGeneralPosition:
         assert not result.has_collinear_triple
         assert not result.has_concyclic_quadruple
 
-    def test_duplicate_points_rejected(self) -> None:
-        """Duplicate points should be rejected."""
-        with pytest.raises(ValueError):
-            GeneralPositionRequest(
-                points=(_point("0", "0"), _point("0", "0"), _point("1", "0"))
+
+@pytest.mark.parametrize("model", [GeneralPositionRequest, CircumradiusProfileRequest])
+def test_point_request_uniqueness_is_independent_of_order(
+    model: type[GeneralPositionRequest] | type[CircumradiusProfileRequest],
+) -> None:
+    points = (_point("1/3", "2"), _point("1/3", "-1"), _point("-5", "2"))
+    for order in permutations(points):
+        assert model(points=order).points == order
+        for index in range(len(order)):
+            repeated = list(order)
+            repeated[index] = order[(index + 1) % len(order)]
+            with pytest.raises(ValidationError) as exc:
+                model(points=tuple(repeated))
+            assert (
+                exc.value.errors()[0]["type"] == "geometry.point_set_coordinates_unique"
             )
 
 

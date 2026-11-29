@@ -22,11 +22,6 @@ MAX_STRUCTURE_NONZEROS = 256
 MAX_STRUCTURE_COEFFICIENT_DIGITS = 64
 MAX_ELEMENT_COEFFICIENT_DIGITS = 64
 MAX_BRACKET_LEDGER_ROWS = MAX_LIE_DIMENSION * (MAX_LIE_DIMENSION - 1) // 2
-# A bracket pair performs two coordinate products and every retained ledger
-# term performs one scaling and one accumulation.  Keep this derived envelope
-# explicit so the native operation admits its complete ledger before doing
-# exact result construction.
-MAX_BRACKET_WORK = 2 * MAX_BRACKET_LEDGER_ROWS + 2 * MAX_STRUCTURE_NONZEROS
 MAX_BRACKET_RESULT_COEFFICIENT_DIGITS = MAX_CANONICAL_RATIONAL_DIGITS
 MAX_UPPER_CENTRAL_WORK = (MAX_LIE_DIMENSION + 1) * MAX_LIE_DIMENSION**4
 MAX_UPPER_CENTRAL_RESULT_COEFFICIENTS = (MAX_LIE_DIMENSION + 1) * MAX_LIE_DIMENSION**2
@@ -128,7 +123,8 @@ class LieAlgebraElement(StrictModel):
         description="The source basis axis; empty only for the zero algebra.",
     )
     coordinates: tuple[CanonicalRational, ...] = Field(
-        description="Coordinates on the source basis axis, empty only for the zero algebra."
+        max_length=MAX_LIE_DIMENSION,
+        description="Coordinates on the source basis axis, empty only for the zero algebra.",
     )
 
     @model_validator(mode="after")

@@ -1,6 +1,7 @@
 """Tests for the exact finite-dimensional Lie bracket."""
 
 from fractions import Fraction
+from itertools import product
 
 import pytest
 from pydantic import ValidationError
@@ -177,33 +178,34 @@ class TestBracketInvariants:
         )
         assert direct == replay
 
-    @pytest.mark.parametrize(
-        "algebra_basis",
-        (
-            (SL2, SL2_BASIS),
-            (HEISENBERG, HEISENBERG_BASIS),
-            (AXB, AXB_BASIS),
-        ),
-    )
-    def test_jacobi_on_elements(
-        self, algebra_basis: tuple[FiniteDimensionalLieAlgebra, tuple[str, ...]]
+    def test_jacobi_admission_for_all_binary_cyclic_bracket_tables_in_dimension_three(
+        self,
     ) -> None:
-        algebra, basis = algebra_basis
-        dimension = len(basis)
-        vectors = [
-            _element(basis, tuple(index + offset for index in range(dimension)))
-            for offset in (1, 2, 3)
-        ]
-        totals = [Fraction(0)] * dimension
-        for first, second, third in (
-            (vectors[0], vectors[1], vectors[2]),
-            (vectors[1], vectors[2], vectors[0]),
-            (vectors[2], vectors[0], vectors[1]),
-        ):
-            inner = lie_bracket(algebra, first, second).bracket
-            outer = _coords(lie_bracket(algebra, inner, third).bracket)
-            totals = [total + value for total, value in zip(totals, outer, strict=True)]
-        assert tuple(totals) == tuple(Fraction(0) for _ in range(dimension))
+        # Columns A=[y,z], B=[z,x], C=[x,y]. Expanding the cyclic sum gives
+        # (C_y-B_z) A + (A_z-C_x) B + (B_x-A_y) C.
+        basis = ("x", "y", "z")
+        zero = _element(basis, (0, 0, 0))
+        for entries in product((0, 1), repeat=9):
+            a, b, c = entries[:3], entries[3:6], entries[6:]
+            constants = tuple(
+                (i, j, k, sign * value)
+                for i, j, sign, column in ((0, 1, 1, c), (0, 2, -1, b), (1, 2, 1, a))
+                for k, value in enumerate(column)
+                if value
+            )
+            algebra = _algebra(basis, constants)
+            jacobi = tuple(
+                (c[1] - b[2]) * ai + (a[2] - c[0]) * bi + (b[0] - a[1]) * ci
+                for ai, bi, ci in zip(a, b, c, strict=True)
+            )
+            if any(jacobi):
+                with pytest.raises(OperationDomainValidationError) as exc_info:
+                    lie_bracket(algebra, zero, zero)
+                assert (
+                    exc_info.value.errors()[0]["type"] == "lie_algebra.jacobi_identity"
+                )
+            else:
+                assert lie_bracket(algebra, zero, zero).bracket == zero
 
     def test_ledger_replays_bracket(self) -> None:
         left = _element(SL2_BASIS, (1, 2, 3))

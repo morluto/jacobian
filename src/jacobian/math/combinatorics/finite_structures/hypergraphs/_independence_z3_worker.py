@@ -5,22 +5,31 @@ from __future__ import annotations
 import json
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from jacobian._execution import (
     BackendFailureReason,
     OperationBackendError,
+    OperationExecutionTimeoutError,
     request_execution,
 )
 from jacobian._worker_errors import bind_worker_deadline, worker_execution_errors
 from jacobian._worker_protocol import encode_worker_result_frame
-from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_z3 import (
-    _solve_independence_number_kernel,
-    _verify_independence_upper_bound_kernel,
+from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_search import (
+    search_independence,
+)
+from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_threshold import (
+    IndependenceThresholdPlan,
 )
 from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
     FiniteHypergraph,
     HypergraphIndependenceBudget,
+)
+from jacobian.math.logic._rup_solver import (
+    FeasibleSelection,
+    UnfinishedSelection,
+    decide_selection,
 )
 
 
@@ -36,26 +45,30 @@ def main() -> int:
             bound = payload["upper_bound"]
             if type(bound) is not int or not 0 <= bound <= len(source.vertices):
                 raise ValueError("upper bound must be a cardinality in the hypergraph")
-            sys.stdout.buffer.write(
-                encode_worker_result_frame(
-                    _verify_independence_upper_bound_kernel(source, bound)
-                )
+            plan = IndependenceThresholdPlan.from_source(source)
+            axis, clauses = plan.cnf(bound + 1)
+            decision = decide_selection(
+                axis, clauses, len(source.vertices), Path("upper.drat")
             )
+            if isinstance(decision, UnfinishedSelection):
+                raise OperationExecutionTimeoutError(
+                    "hypergraph independence verification did not finish"
+                )
+            reply = (
+                {"larger_indices": decision.indices}
+                if isinstance(decision, FeasibleSelection)
+                else {"refutation": decision.additions}
+            )
+            sys.stdout.buffer.write(encode_worker_result_frame(reply))
             return 0
         if kind == "solve":
             resource_budget = HypergraphIndependenceBudget.model_validate(
                 payload["resource_budget"]
             )
-            result = _solve_independence_number_kernel(source, resource_budget)
+            result = search_independence(source, resource_budget, Path("upper.drat"))
             sys.stdout.buffer.write(
                 encode_worker_result_frame(
-                    result.model_dump(
-                        mode="json",
-                        exclude={
-                            "hypergraph",
-                            "resource_budget",
-                        },
-                    ),
+                    result.model_dump(mode="json"),
                 )
             )
             return 0

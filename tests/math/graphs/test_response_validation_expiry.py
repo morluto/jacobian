@@ -147,29 +147,27 @@ def test_hypergraph_response_validation_control_outcome(
 
     source = FiniteHypergraph(vertices=("a", "b", "c"), edges=(("edge", ("a", "b")),))
     budget = HypergraphIndependenceBudget(wall_seconds=1)
-    expected = module._solve_independence_number_kernel(source, budget)
+    response = {
+        "status": "EXACT",
+        "witness_indices": [0, 2],
+        "solver_calls": 1,
+        "refutation": "0",
+    }
     monkeypatch.setattr(
-        module,
-        "_run_independence_worker",
-        lambda *a, **_kwargs: expected.model_dump(
-            mode="json", exclude={"hypergraph", "resource_budget"}
-        ),
+        module, "_run_independence_worker", lambda *a, **_kwargs: response
     )
     now = [0.0]
     event = Event()
-    original = HypergraphIndependenceResult.model_validate
+    original = HypergraphIndependenceResult._require_source_claim
 
-    def delayed(cls: Any, value: Any, *args: Any, **kwargs: Any) -> Any:
-        result = original(value, *args, **kwargs)
+    def delayed(result: HypergraphIndependenceResult) -> None:
+        original(result)
         if cancel:
             event.set()
         else:
             now[0] = 2.0
-        return result
 
-    monkeypatch.setattr(
-        HypergraphIndependenceResult, "model_validate", classmethod(delayed)
-    )
+    monkeypatch.setattr(HypergraphIndependenceResult, "_require_source_claim", delayed)
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     with request_cancellation(event):
         if cancel:

@@ -265,10 +265,17 @@ def verify_independence_number(claim: HypergraphIndependenceResult) -> bool:
         claim.resource_budget, HypergraphIndependenceBudget
     ):
         return False
+    from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_z3 import (
+        EVIDENCE_RESPONSE_BYTES,
+        refutation_work_budget,
+        verify_independence_upper_bound,
+    )
+
+    work_limit = refutation_work_budget(claim.resource_budget.wall_seconds)
     lease = lease_operation_phases(
         claim.resource_budget.wall_seconds,
-        admitted_response_bytes=8192,
-        validation_work=0,
+        admitted_response_bytes=EVIDENCE_RESPONSE_BYTES,
+        validation_work=work_limit,
     )
     try:
         claim._require_source_claim()
@@ -283,12 +290,8 @@ def verify_independence_number(claim: HypergraphIndependenceResult) -> bool:
     if evidence is not _ThresholdEvidence.REQUIRES_SOLVER:
         return evidence is _ThresholdEvidence.NO_LARGER_WITNESS
     _admit_independence(claim.hypergraph)
-    from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_z3 import (
-        verify_independence_upper_bound,
-    )
-
     proven = verify_independence_upper_bound(
-        claim.hypergraph, claim.upper_bound, deadline=lease.backend_deadline
+        claim.hypergraph, claim.upper_bound, lease=lease, work_limit=work_limit
     )
     require_execution_deadline(lease.operation_deadline)
     return proven

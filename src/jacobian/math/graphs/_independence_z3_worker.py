@@ -18,11 +18,13 @@ from jacobian._worker_errors import bind_worker_deadline, worker_execution_error
 from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian.math.graphs._independence_search import search_maximum
 from jacobian.math.graphs._independence_threshold import (
-    FeasibleSelection,
-    UnfinishedSelection,
     decide_threshold,
 )
 from jacobian.math.graphs.values import SimpleUndirectedGraph
+from jacobian.math.logic._rup_solver import (
+    FeasibleSelection,
+    UnfinishedSelection,
+)
 
 
 def main() -> int:

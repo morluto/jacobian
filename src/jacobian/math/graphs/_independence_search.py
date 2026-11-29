@@ -9,13 +9,15 @@ from jacobian._execution import BackendFailureReason, OperationBackendError
 from jacobian._models import StrictModel
 from jacobian.math.graphs._independence_checks import _greedy_independent_vertices
 from jacobian.math.graphs._independence_threshold import (
-    MAX_REFUTATION_BYTES,
-    FeasibleSelection,
-    UnfinishedSelection,
     decide_threshold,
     earlier_selection,
 )
 from jacobian.math.graphs.values import SimpleUndirectedGraph
+from jacobian.math.logic._rup_solver import (
+    MAX_REFUTATION_BYTES,
+    FeasibleSelection,
+    UnfinishedSelection,
+)
 
 _Proof = Annotated[str, Field(min_length=1, max_length=MAX_REFUTATION_BYTES)]
 _Witness = Annotated[tuple[StrictInt, ...], Field(max_length=128)]

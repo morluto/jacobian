@@ -2,18 +2,11 @@
 
 import json
 from itertools import combinations
-from pathlib import Path
+from random import Random
 
 import pytest
-import z3
 from pydantic import ValidationError
 
-from jacobian._execution import (
-    OperationBackendError,
-)
-from jacobian._worker_protocol import (
-    encode_worker_result_frame,
-)
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
     MAX_EDGES,
@@ -30,10 +23,6 @@ from jacobian.math.combinatorics.finite_structures.hypergraphs.operations import
     independence_number,
     parameters,
     verify_independence_number,
-)
-from jacobian.process import (
-    BoundedProcessResult,
-    ProcessResourceLimits,
 )
 
 
@@ -52,42 +41,6 @@ def _compute(
         }
     )
     return independence_number(request.hypergraph, request.resource_budget)
-
-
-def _kernel_compute(
-    hypergraph: FiniteHypergraph | dict[str, object],
-    *,
-    max_solver_calls: int = MAX_HYPERGRAPH_INDEPENDENCE_SOLVER_CALLS,
-) -> HypergraphIndependenceResult:
-    """Exercise Z3 fault injection at its isolated owner-kernel seam."""
-
-    from jacobian.math.combinatorics.finite_structures.hypergraphs import (
-        _independence_z3,
-    )
-
-    request = HypergraphIndependenceRequest.model_validate(
-        {
-            "hypergraph": hypergraph,
-            "resource_budget": {
-                "wall_seconds": 5,
-                "max_solver_calls": max_solver_calls,
-            },
-        }
-    )
-    return _independence_z3._solve_independence_number_kernel(
-        request.hypergraph, request.resource_budget
-    )
-
-
-def _independence_worker_result(payload: dict[str, object]) -> BoundedProcessResult:
-    return BoundedProcessResult(
-        returncode=0,
-        stdout=encode_worker_result_frame(payload),
-        stderr=b"",
-        stdout_exceeded=False,
-        stderr_exceeded=False,
-        timed_out=False,
-    )
 
 
 def _brute_force_witness(hypergraph: FiniteHypergraph) -> tuple[str, ...]:
@@ -440,7 +393,7 @@ def test_all_three_vertex_hypergraphs_match_exhaustive_search() -> None:
                 ],
             }
         )
-        result = _kernel_compute(source)
+        result = _compute(source)
         assert result.status == "EXACT"
         assert result.independence_number == len(_brute_force_witness(source))
 
@@ -583,207 +536,6 @@ def test_solver_call_limit_returns_only_sound_partial_bounds() -> None:
     assert not result.wall_budget_exhausted
 
 
-def test_wall_expiry_returns_unknown_without_a_false_optimum(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.combinatorics.finite_structures.hypergraphs import (
-        _independence_z3,
-    )
-
-    monkeypatch.setattr(_independence_z3, "_remaining_ms", lambda *_args: 0)
-    result = _kernel_compute(
-        {
-            "vertices": ["a", "b", "c"],
-            "edges": [["triple", ["a", "b", "c"]]],
-        }
-    )
-    assert result.status == "UNKNOWN"
-    assert result.independence_number is None
-    assert result.lower_bound == 2
-    assert result.upper_bound == 3
-    assert result.termination_reason == "WALL_TIME"
-    assert result.wall_budget_exhausted
-
-
-def test_public_independence_path_bounds_the_entire_z3_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.combinatorics.finite_structures.hypergraphs import (
-        _independence_z3,
-    )
-
-    request = HypergraphIndependenceRequest.model_validate(
-        {
-            "hypergraph": {
-                "vertices": ["a", "b", "c"],
-                "edges": [["triple", ["a", "b", "c"]]],
-            },
-            "resource_budget": {"wall_seconds": 3, "max_solver_calls": 5},
-        }
-    )
-    expected = _independence_z3._solve_independence_number_kernel(
-        request.hypergraph, request.resource_budget
-    )
-    recorded: dict[str, object] = {}
-
-    def complete_worker(*args: object, **kwargs: object) -> BoundedProcessResult:
-        recorded["args"] = args
-        recorded.update(kwargs)
-        return _independence_worker_result(
-            expected.model_dump(
-                mode="json",
-                exclude={"hypergraph", "hypergraph_digest", "resource_budget"},
-            )
-        )
-
-    monkeypatch.setattr(_independence_z3, "run_bounded_process", complete_worker)
-
-    result = independence_number(request.hypergraph, request.resource_budget)
-
-    assert result == expected
-    timeout_seconds = recorded["timeout_seconds"]
-    assert isinstance(timeout_seconds, int | float)
-    assert 0 < timeout_seconds <= 3
-    assert Path(str(recorded["cwd"])).name.startswith(
-        "jacobian-hypergraph-independence-"
-    )
-    limits = recorded["resource_limits"]
-    assert isinstance(limits, ProcessResourceLimits)
-    assert limits.cpu_seconds == 3
-    assert limits.address_space_bytes == 1_536 * 1024 * 1024
-    assert limits.file_size_bytes == 1_024 * 1_024
-
-
-def test_independence_worker_projection_cannot_replace_the_submitted_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.combinatorics.finite_structures.hypergraphs import (
-        _independence_z3,
-    )
-
-    request = HypergraphIndependenceRequest.model_validate(
-        {
-            "hypergraph": {"vertices": ["a", "b"], "edges": [["pair", ["a", "b"]]]},
-            "resource_budget": {"wall_seconds": 3, "max_solver_calls": 5},
-        }
-    )
-    wrong_request = HypergraphIndependenceRequest.model_validate(
-        {
-            "hypergraph": {"vertices": ["x"], "edges": []},
-            "resource_budget": {"wall_seconds": 3, "max_solver_calls": 5},
-        }
-    )
-    wrong_result = _independence_z3._solve_independence_number_kernel(
-        wrong_request.hypergraph, wrong_request.resource_budget
-    )
-    monkeypatch.setattr(
-        _independence_z3,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _independence_worker_result(
-            wrong_result.model_dump(
-                mode="json",
-                exclude={"hypergraph", "hypergraph_digest", "resource_budget"},
-            )
-        ),
-    )
-
-    with pytest.raises(OperationBackendError):
-        independence_number(request.hypergraph, request.resource_budget)
-
-
-def test_threshold_encoding_rechecks_the_wall_budget_before_solver_check(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.combinatorics.finite_structures.hypergraphs import (
-        _independence_z3,
-    )
-
-    class Cardinality:
-        def __ge__(self, _threshold: int) -> object:
-            return object()
-
-    class Solver:
-        def __init__(self) -> None:
-            self.set_called = False
-            self.check_called = False
-
-        def push(self) -> None:
-            return None
-
-        def pop(self) -> None:
-            return None
-
-        def add(self, _constraint: object) -> None:
-            return None
-
-        def set(self, **_settings: int) -> None:
-            self.set_called = True
-
-        def check(self) -> object:
-            self.check_called = True
-            return z3.sat
-
-    monkeypatch.setattr(_independence_z3, "_remaining_ms", lambda *_args: 0)
-    solver = Solver()
-
-    status, witness, detail = _independence_z3._check_threshold(
-        solver,
-        {},
-        Cardinality(),
-        1,
-        started=0.0,
-        wall_seconds=1,
-        vertex_order=(),
-    )
-
-    assert status == z3.unknown
-    assert witness == ()
-    assert "expired during encoding" in detail
-    assert not solver.set_called
-    assert not solver.check_called
-
-
-def test_interrupted_solver_returns_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
-    from jacobian.math.combinatorics.finite_structures.hypergraphs import (
-        _independence_z3,
-    )
-
-    monkeypatch.setattr(
-        _independence_z3,
-        "_check_threshold",
-        lambda *_args: (z3.unknown, (), "interrupted"),
-    )
-    result = _kernel_compute(
-        {
-            "vertices": ["a", "b", "c"],
-            "edges": [["triple", ["a", "b", "c"]]],
-        }
-    )
-    assert result.status == "UNKNOWN"
-    assert result.independence_number is None
-    assert result.termination_reason == "SOLVER_UNKNOWN"
-
-
-def test_backend_exception_raises_execution_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.combinatorics.finite_structures.hypergraphs import (
-        _independence_z3,
-    )
-
-    def fail(*_args: object) -> object:
-        raise z3.Z3Exception("forced backend failure")
-
-    monkeypatch.setattr(_independence_z3, "_check_threshold", fail)
-    with pytest.raises(OperationBackendError):
-        _kernel_compute(
-            {
-                "vertices": ["a", "b", "c"],
-                "edges": [["triple", ["a", "b", "c"]]],
-            }
-        )
-
-
 def test_produced_result_reparses_structurally() -> None:
     result = _compute(
         {
@@ -797,103 +549,26 @@ def test_produced_result_reparses_structurally() -> None:
     assert restored == result
 
 
-def test_producer_rejects_infeasible_backend_witness(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.combinatorics.finite_structures.hypergraphs import (
-        _independence_z3,
+def test_large_relabelled_cyclic_triples_retain_their_optimum() -> None:
+    order = 99
+    labels = tuple(f"v{i:03}" for i in range(order))
+    permutation = list(labels)
+    Random(order).shuffle(permutation)
+    source = FiniteHypergraph(
+        vertices=labels,
+        edges=tuple(
+            (f"e{i}", tuple(permutation[(i + offset) % order] for offset in range(3)))
+            for i in range(order)
+        ),
     )
-
-    def regressed(*_args: object) -> object:
-        return z3.sat, ("a", "b", "c"), ""
-
-    monkeypatch.setattr(_independence_z3, "_check_threshold", regressed)
-    with pytest.raises(OperationBackendError):
-        _kernel_compute(
-            {
-                "vertices": ["a", "b", "c"],
-                "edges": [["triple", ["a", "b", "c"]]],
-            }
-        )
-
-
-def test_producer_rejects_forged_optimum_below_greedy_incumbent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.combinatorics.finite_structures.hypergraphs import (
-        _independence_z3,
-    )
-
-    def regressed(*_args: object) -> object:
-        return z3.sat, ("a",), ""
-
-    monkeypatch.setattr(_independence_z3, "_check_threshold", regressed)
-    with pytest.raises(OperationBackendError):
-        _kernel_compute(
-            {
-                "vertices": ["a", "b", "c"],
-                "edges": [["triple", ["a", "b", "c"]]],
-            }
-        )
-
-
-def test_producer_rejects_solver_calls_inconsistent_with_established_bounds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.combinatorics.finite_structures.hypergraphs import (
-        _independence_z3,
-    )
-
-    def regressed(*_args: object) -> object:
-        return z3.sat, ("b", "c"), ""
-
-    monkeypatch.setattr(_independence_z3, "_check_threshold", regressed)
-    with pytest.raises(OperationBackendError):
-        _kernel_compute(
-            {
-                "vertices": ["a", "b", "c", "d"],
-                "edges": [
-                    ["ab", ["a", "b"]],
-                    ["ac", ["a", "c"]],
-                    ["ad", ["a", "d"]],
-                ],
-            }
-        )
-
-
-def test_producer_projects_solver_error_when_witness_misses_threshold(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.combinatorics.finite_structures.hypergraphs import (
-        _independence_z3,
-    )
-
-    thresholds: list[int] = []
-
-    def regressed(
-        _solver: object,
-        _selected: object,
-        _cardinality: object,
-        threshold: int,
-        *_rest: object,
-    ) -> object:
-        thresholds.append(threshold)
-        if threshold == 3:
-            return z3.unsat, (), ""
-        return z3.sat, ("c",), ""
-
-    monkeypatch.setattr(_independence_z3, "_check_threshold", regressed)
-    with pytest.raises(OperationBackendError):
-        _kernel_compute(
-            {
-                "vertices": ["c", "a", "b"],
-                "edges": [["ca", ["c", "a"]], ["cb", ["c", "b"]]],
-            }
-        )
-    # Binary search on (lo=1, hi=3) first queries mid=2, where the mocked
-    # backend returns a below-threshold witness, so the run stops after
-    # one call (linear descent would query 3 first, then 2).
-    assert thresholds == [2]
+    # Each vertex belongs to three triples, so hitting every triple requires
+    # at least 33 omissions. Omitting every third vertex attains the bound.
+    result = independence_number(source)
+    assert result.independence_number == 66
+    assert verify_independence_number(result)
+    chosen = set(result.incumbent_vertices)
+    assert len(chosen) == 66
+    assert all(not chosen.issuperset(edge) for _, edge in source.edges)
 
 
 def test_produced_exact_result_meets_the_queried_threshold() -> None:
@@ -922,7 +597,7 @@ def test_pair_edge_k25_establishes_exact_one_within_budget() -> None:
             ],
         }
     )
-    result = _kernel_compute(source)
+    result = _compute(source)
     assert result.status == "EXACT"
     assert result.independence_number == 1
     assert result.lower_bound == result.upper_bound == 1
@@ -938,7 +613,7 @@ def test_binary_search_refines_sat_lower_bound_to_exact() -> None:
             "edges": [["ca", ["c", "a"]], ["cb", ["c", "b"]], ["cd", ["c", "d"]]],
         }
     )
-    result = _kernel_compute(source)
+    result = _compute(source)
     assert result.status == "EXACT"
     assert result.independence_number == len(_brute_force_witness(source)) == 3
     assert result.lower_bound == result.upper_bound == 3

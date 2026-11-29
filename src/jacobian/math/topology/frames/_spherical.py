@@ -35,6 +35,40 @@ def _axis_and_sign(vector: tuple[int, ...]) -> tuple[int, int]:
     )
 
 
+def _weight_fraction(weight: CanonicalRational) -> Fraction:
+    if (
+        type(weight) is not CanonicalRational
+        or type(getattr(weight, "num", None)) is not int
+        or type(getattr(weight, "den", None)) is not int
+        or not 0 <= weight.num <= weight.den
+        or weight.den < 1
+    ):
+        raise OperationDomainValidationError(
+            location=("weights",),
+            code="frames.design_weight_normalization",
+            message="weights must be canonical probabilities",
+        )
+    try:
+        require_bounded_rational(
+            weight,
+            max_digits=MAX_CANONICAL_RATIONAL_DIGITS,
+            label="spherical weight",
+        )
+    except ValueError as exc:
+        raise OperationResourceAdmissionError(
+            location=("weights",),
+            code="frames.design_weight_height",
+            message="spherical weight exceeds the exact arithmetic bound",
+        ) from exc
+    if gcd(weight.num, weight.den) != 1:
+        raise OperationDomainValidationError(
+            location=("weights",),
+            code="frames.design_weight_normalization",
+            message="weights must be reduced",
+        )
+    return weight.as_fraction()
+
+
 def signed_axis_moments(
     family: VectorFamily, weights: tuple[CanonicalRational, ...], strength: int
 ) -> tuple[int, tuple[int, ...] | None]:
@@ -69,27 +103,7 @@ def signed_axis_moments(
     denominator = 1
     for vector, weight in zip(family.vectors, weights, strict=True):
         axis, sign = _axis_and_sign(vector)
-        if (
-            type(weight) is not CanonicalRational
-            or type(weight.num) is not int
-            or type(weight.den) is not int
-            or not 0 <= weight.num <= weight.den
-            or weight.den < 1
-        ):
-            raise OperationDomainValidationError(
-                location=("weights",),
-                code="frames.design_weight_normalization",
-                message="weights must be canonical probabilities",
-            )
-        require_bounded_rational(
-            weight, max_digits=MAX_CANONICAL_RATIONAL_DIGITS, label="spherical weight"
-        )
-        if gcd(weight.num, weight.den) != 1:
-            raise OperationDomainValidationError(
-                location=("weights",),
-                code="frames.design_weight_normalization",
-                message="weights must be reduced",
-            )
+        w = _weight_fraction(weight)
         denominator = lcm(denominator, weight.den)
         if decimal_digit_width(denominator) > MAX_CANONICAL_RATIONAL_DIGITS:
             raise OperationResourceAdmissionError(
@@ -97,7 +111,6 @@ def signed_axis_moments(
                 code="frames.design_weight_height",
                 message="combined weight denominator exceeds the exact arithmetic bound",
             )
-        w = weight.as_fraction()
         mass[axis] = mass.get(axis, Fraction()) + w
         balance[axis] = balance.get(axis, Fraction()) + sign * w
     if sum(mass.values()) != 1:

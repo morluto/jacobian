@@ -279,3 +279,40 @@ def test_empty_recall_probe_does_not_claim_success() -> None:
     assert report.owner_phrase_count == report.first_page_hits == 0
     assert report.owner_recall is None
     assert report.rows == ()
+
+
+@pytest.mark.parametrize(
+    ("namespace", "operation_id", "need"),
+    [
+        ("polynomial", "polynomial.expression.normalize", "polynomial expansion"),
+        (
+            "polynomial",
+            "polynomial.expression.normalize",
+            "expand products and powers into polynomial coefficients",
+        ),
+        (
+            "polynomial",
+            "polynomial.compute.resultant",
+            "resultant of two rational polynomials",
+        ),
+        (
+            "combinatorics",
+            "combinatorics.recurrence.p_recursive.evaluate",
+            "compute terms of a P-recursive sequence",
+        ),
+        (
+            "probability",
+            "probability.finite_distribution.raw_moment.compute",
+            "expected value of a finite distribution",
+        ),
+    ],
+)
+def test_mathematical_needs_retrieve_the_operation_on_the_first_page(
+    namespace: str, operation_id: str, need: str
+) -> None:
+    catalog = Catalog.open()
+    for scope in (None, namespace):
+        matches = catalog.match(
+            OperationMatchRequest(need=need, namespace=scope, limit=5)
+        ).matches
+        assert operation_id in {match.operation_id for match in matches}

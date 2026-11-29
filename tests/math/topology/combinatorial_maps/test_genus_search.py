@@ -24,6 +24,7 @@ from jacobian.math.topology.combinatorial_maps import (
     check_orientable_embedding,
     find_rotation_system,
     minimum_orientable_genus,
+    verify_minimum_orientable_genus,
     verify_orientable_embedding,
     verify_rotation_system_find,
 )
@@ -340,3 +341,18 @@ class TestAdmissionAndParity:
         forged["candidates_examined"] = result.candidates_examined + 1
         forged_claim = RotationSystemFindResult.model_validate_json(json.dumps(forged))
         assert not verify_rotation_system_find(forged_claim)
+
+
+def test_disconnected_genus_claim_preserves_the_source_order_refusal() -> None:
+    def isolated(order: int) -> SimpleUndirectedGraph:
+        return SimpleUndirectedGraph(
+            vertices=tuple(f"v{i:03}" for i in range(order)), edges=()
+        )
+
+    admitted = minimum_orientable_genus(isolated(MAX_EMBEDDING_VERTICES))
+    assert admitted.reason == "GRAPH_DISCONNECTED" and verify_minimum_orientable_genus(
+        admitted
+    )
+    larger = admitted.model_copy(update={"graph": isolated(MAX_EMBEDDING_VERTICES + 1)})
+    with pytest.raises(OperationResourceAdmissionError):
+        verify_minimum_orientable_genus(larger)

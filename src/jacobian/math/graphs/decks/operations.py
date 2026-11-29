@@ -1199,6 +1199,8 @@ def verify_vertex_deletion_family(claim: VertexDeletionFamily) -> bool:
     """Replay deletion and counting identities for a serialized family."""
     try:
         return vertex_deletion_family(claim.source) == claim
+    except OperationResourceAdmissionError:
+        raise
     except (OperationDomainValidationError, TypeError, ValueError):
         return False
 

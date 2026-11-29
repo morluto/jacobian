@@ -190,7 +190,9 @@ def verify_minimum_orientable_genus(claim: MinimumGenusResult) -> bool:
         return False
     try:
         expected = minimum_orientable_genus(claim.graph, claim.max_candidates)
-    except (OperationDomainValidationError, OperationResourceAdmissionError):
+    except OperationResourceAdmissionError:
+        raise
+    except OperationDomainValidationError:
         return False
     return expected == claim
 

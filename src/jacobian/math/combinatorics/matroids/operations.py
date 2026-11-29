@@ -8,6 +8,7 @@ from jacobian.catalog.models import (
 )
 from jacobian.math.combinatorics.matroids._models import (
     MAX_GROUND_AXIS_CODEPOINTS,
+    MAX_GROUND_SIZE,
     MAX_INDEPENDENT_SET_OUTPUT_UNITS,
     MAX_SPLIT_WEIGHT_DIGITS,
     MAX_WEIGHT_DIGITS,
@@ -22,6 +23,7 @@ from jacobian.math.combinatorics.matroids._models import (
 )
 from jacobian.math.matrices.finite_fields.linear_algebra import (
     PrimeFieldMatrix,
+    _admit_prime,
 )
 from jacobian.math.matrices.finite_fields.linear_algebra import (
     rank as pf_rank,
@@ -68,7 +70,7 @@ def _require_closure_work(matroid: LinearMatroid, subset_size: int) -> None:
         rows, subset_size + 1
     )
     if work > MAX_CLOSURE_RANK_WORK:
-        raise OperationDomainValidationError(
+        raise OperationResourceAdmissionError(
             location=("matroid", "subset"),
             code="matroid.closure.work_bound",
             message="closure rank computations exceed the exact work bound",
@@ -127,13 +129,16 @@ def matroid_closure(
     """
     canonical_subset = tuple(subset)
     try:
-        validate_subset_indices(matroid, list(canonical_subset))
+        validate_subset_indices(matroid, canonical_subset)
     except ValueError as exc:
         raise OperationDomainValidationError(
             location=("subset",),
             code="matroid.subset.invalid",
             message=str(exc),
         ) from exc
+    if not any(any(row) for row in matroid.matrix.entries):
+        _admit_prime(matroid.matrix.prime)
+        return tuple(range(matroid.ground_size)), 0
     _require_closure_work(matroid, len(canonical_subset))
     return _closure_invariant(matroid, list(canonical_subset))
 
@@ -153,8 +158,18 @@ def closure_result(
 def verify_closure(claim: MatroidClosureResult) -> bool:
     """Verify a serialized closure and rank against its retained matroid."""
 
+    if (
+        type(claim) is not MatroidClosureResult
+        or type(claim.rank) is not int
+        or type(claim.closure) is not tuple
+        or len(claim.closure) > MAX_GROUND_SIZE
+        or any(type(index) is not int for index in claim.closure)
+    ):
+        return False
     try:
         return closure_result(claim.matroid, claim.subset) == claim
+    except OperationResourceAdmissionError:
+        raise
     except (OperationDomainValidationError, TypeError, ValueError):
         return False
 
@@ -369,6 +384,8 @@ def verify_maximum_weight_basis(claim: MaximumWeightBasisResult) -> bool:
         return (
             maximum_weight_basis_result(claim.matroid, claim.weight_function) == claim
         )
+    except OperationResourceAdmissionError:
+        raise
     except (OperationDomainValidationError, TypeError, ValueError):
         return False
 
@@ -507,12 +524,9 @@ def verify_maximum_weight_independent_set(
             )
             == claim
         )
-    except (
-        OperationDomainValidationError,
-        OperationResourceAdmissionError,
-        TypeError,
-        ValueError,
-    ):
+    except OperationResourceAdmissionError:
+        raise
+    except (OperationDomainValidationError, TypeError, ValueError):
         return False
 
 

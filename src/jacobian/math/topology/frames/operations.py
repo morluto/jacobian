@@ -852,6 +852,8 @@ def verify_gram(claim: GramResult) -> bool:
             or any(len(vector) != claim.dimension for vector in claim.vectors)
         ):
             return False
+    except OperationResourceAdmissionError:
+        raise
     except (AttributeError, IndexError, TypeError, OperationDomainValidationError):
         return False
     _require_gram_work_budget(claim)

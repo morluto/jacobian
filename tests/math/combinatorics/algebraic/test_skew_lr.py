@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics.algebraic._models import (
     SkewLittlewoodRichardsonCheckRequest,
     SkewLittlewoodRichardsonCheckResult,
@@ -103,3 +106,12 @@ def test_declaration_example_executes() -> None:
 
     assert isinstance(result, SkewLittlewoodRichardsonCheckResult)
     assert result.is_member
+
+
+def test_native_reading_convention_must_match_the_claim_grammar() -> None:
+    args = _args((1,), (1,), [], ())
+    good = check_skew_littlewood_richardson(*args)
+    invalid = good.model_copy(update={"convention": "DOWN"})
+    with pytest.raises(OperationDomainValidationError, match="reading convention"):
+        check_skew_littlewood_richardson(*args, invalid.convention)
+    assert not verify_skew_littlewood_richardson(invalid)

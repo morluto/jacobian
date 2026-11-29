@@ -293,6 +293,22 @@ async function writeAtomic(selectedPath, content) {
   }
 }
 
+async function restoreExclusive(saved, destination) {
+  try {
+    await fs.link(saved, destination);
+  } catch (error) {
+    if (!["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM", "EXDEV"].includes(error.code)) throw error;
+    const stat = await fs.lstat(saved);
+    if (stat.isSymbolicLink()) {
+      await fs.symlink(await fs.readlink(saved), destination);
+    } else if (stat.isFile()) {
+      await fs.copyFile(saved, destination, fs.constants.COPYFILE_EXCL);
+    } else {
+      throw error;
+    }
+  }
+}
+
 async function restore(entry) {
   const current = await readOptional(entry.path);
   if (current === entry.original) return;
@@ -308,7 +324,7 @@ async function restore(entry) {
     preserve = true;
     const stat = await fs.lstat(displaced);
     if (!stat.isFile() || await readOptional(displaced) !== entry.updated) {
-      await fs.link(displaced, entry.path);
+      await restoreExclusive(displaced, entry.path);
       preserve = false;
       throw new SetupError("changed since setup wrote it");
     }
@@ -316,7 +332,7 @@ async function restore(entry) {
       const original = path.join(directory, "original");
       await fs.writeFile(original, entry.original, { flag: "wx", mode: 0o600 });
       await fs.chmod(original, stat.mode & 0o777);
-      await fs.link(original, entry.path);
+      await restoreExclusive(original, entry.path);
     }
     preserve = false;
   } catch (error) {

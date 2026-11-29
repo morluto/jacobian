@@ -418,6 +418,41 @@ fs.rename = async (from, to) => {
   });
 }
 
+test("rollback restores a config on filesystems without hard links", async () => {
+  const base = await mkdtemp(join(tmpdir(), "jacobian-linkless-"));
+  try {
+    const env = await setupEnvironment(base);
+    const config = join(env.HOME, ".claude.json");
+    const skill = join(env.HOME, ".claude", "skills", "jacobian-math", "SKILL.md");
+    await mkdir(env.HOME, { recursive: true });
+    await writeFile(config, '{"local":true}', {mode: 0o600});
+    const preload = join(base, "unsupported.cjs");
+    await writeFile(preload, `
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const rename = fs.rename;
+fs.link = async () => { throw Object.assign(new Error("hard links unsupported"), {code: "ENOTSUP"}); };
+fs.rename = async (from, to) => {
+  await rename(from, to);
+  if (path.basename(to) === ".claude.json") {
+    await fs.mkdir(path.dirname(process.env.SKILL_PATH), {recursive: true});
+    await fs.writeFile(process.env.SKILL_PATH, "independent skill");
+  }
+};
+`);
+    const result = runCarrier(["setup", "--claude", "--yes", "--json"], {
+      ...env, SKILL_PATH: skill, NODE_OPTIONS: `--require=${preload}`,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(await readFile(config, "utf8"), '{"local":true}');
+    assert.equal((await stat(config)).mode & 0o777, 0o600);
+    assert.equal(await readFile(skill, "utf8"), "independent skill");
+    assert.doesNotMatch(result.stderr, /rollback requires recovery/);
+  } finally {
+    await rm(base, {recursive: true, force: true});
+  }
+});
+
 test("setup verifies the path the client will read after writes", async () => {
   const base = await mkdtemp(join(tmpdir(), "jacobian-repoint-"));
   try {

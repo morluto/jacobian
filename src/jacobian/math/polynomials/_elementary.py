@@ -37,7 +37,7 @@ def _run_rational_derivative(
 INTEGER_POLYNOMIAL_OPERATIONS = (
     MathTool(
         operation_id="polynomial.integer.compute.gcd",
-        title="Compute an integer-polynomial GCD",
+        title="Compute an integer-polynomial GCD (greatest common divisor)",
         description=(
             "Compute the nonnegative-leading GCD in ZZ[x], including the content "
             "of both inputs and the result."

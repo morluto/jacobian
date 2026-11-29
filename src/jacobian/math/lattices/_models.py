@@ -183,7 +183,7 @@ class LatticeReductionResult(StrictModel):
     eta: Literal["0.51"] = "0.51"
 
     @model_validator(mode="after")
-    def require_transformation_shape(self) -> Self:
+    def require_reduction_dimensions(self) -> Self:
         rows = len(self.reduced_basis.entries)
         if (
             self.basis.row_count != rows
@@ -192,6 +192,16 @@ class LatticeReductionResult(StrictModel):
             raise _validation_error(
                 "lll_source_shape",
                 "reduced basis must retain the source basis dimensions",
+            )
+        if self.rank > min(rows, self.basis.column_count):
+            raise _validation_error(
+                "lll_rank_exceeds_shape",
+                "LLL rank cannot exceed either source basis dimension",
+            )
+        if self.rank != sum(any(row) for row in self.reduced_basis.entries):
+            raise _validation_error(
+                "lll_rank_mismatch",
+                "LLL rank must count the nonzero rows of the reduced basis",
             )
         if len(self.transformation.entries) != rows:
             raise _validation_error(

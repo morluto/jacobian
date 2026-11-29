@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from fractions import Fraction
 from heapq import heappop, heappush
+from itertools import pairwise
 from time import monotonic
 from typing import Annotated, Any, Literal, Self
 
@@ -415,9 +416,10 @@ def _split_box(
 
 
 def _paths_are_complete(paths: tuple[tuple[int, ...], ...]) -> bool:
-    for index, path in enumerate(paths):
-        if any(other[: len(path)] == path for other in paths[index + 1 :]):
-            return False
+    """Check coverage of strictly lexicographically ordered binary paths."""
+    # A path and all its extensions form a contiguous lexicographic interval.
+    if any(right[: len(left)] == left for left, right in pairwise(paths)):
+        return False
     depth = max(map(len, paths), default=0)
     return sum(1 << (depth - len(path)) for path in paths) == 1 << depth
 
@@ -451,7 +453,7 @@ def _bind_leaf_partition(result: AdaptiveRangeEnclosureResult) -> None:
     if len(result.leaves) > result.max_leaves:
         raise _validation_error("adaptive result exceeds the requested leaf budget")
     paths = tuple(leaf.path for leaf in result.leaves)
-    if paths != tuple(sorted(paths)) or len(set(paths)) != len(paths):
+    if any(left >= right for left, right in pairwise(paths)):
         raise _validation_error(
             "adaptive leaves must have unique lexicographically ordered paths"
         )

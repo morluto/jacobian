@@ -201,3 +201,19 @@ def test_native_integer_arguments_reject_booleans() -> None:
     ):
         with pytest.raises(OperationDomainValidationError):
             call()
+
+
+@pytest.mark.parametrize(
+    "forms",
+    [
+        (_form("a", 1, 0), _form("a", 1, 1)),
+        (_form("a", 1, 0), _form("b", 1, 0)),
+        (_form("a", 1, 0).model_copy(update={"coefficient": True}),),
+    ],
+)
+def test_native_decision_rejects_unchecked_affine_families(
+    forms: tuple[PrimitiveIntegerAffineForm, ...],
+) -> None:
+    source = PrimeAffineTuple.model_construct(forms=forms)
+    with pytest.raises(OperationDomainValidationError):
+        local_admissibility(source)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from math import gcd
 from typing import Self
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel
@@ -38,6 +38,8 @@ def _component_digits(value: int) -> int:
 
 class PrimitiveIntegerAffineForm(IntegerAffineForm):
     """One labelled primitive nonconstant form ``a*n+b`` over the integers."""
+
+    model_config = ConfigDict(revalidate_instances="always")
 
     @model_validator(mode="after")
     def require_primitive_nonconstant_form(self) -> Self:

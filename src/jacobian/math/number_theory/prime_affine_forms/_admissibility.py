@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from math import gcd
 from typing import Literal, Self
 
-from pydantic import Field, StrictInt, model_validator
+from pydantic import Field, StrictInt, ValidationError, model_validator
 
 from jacobian._models import StrictModel
 from jacobian.math.number_theory._prime_sieve import primes_through
@@ -37,13 +36,13 @@ def _admit_primitive_tuple(source: PrimeAffineTuple) -> None:
         raise _validation_error(
             f"affine tuple must have one to {MAX_AFFINE_FORMS} forms"
         )
-    for form in source.forms:
-        coefficient = form.coefficient
-        constant = form.constant
-        if coefficient == 0:
-            raise _validation_error("primitive affine form coefficient must be nonzero")
-        if gcd(abs(coefficient), abs(constant)) != 1:
-            raise _validation_error("affine coefficient and constant must be coprime")
+    try:
+        checked = PrimeAffineTuple(forms=source.forms)
+    except ValidationError as exc:
+        detail = exc.errors(include_url=False)[0]
+        raise _validation_error(str(detail["msg"])) from exc
+    if checked.forms != source.forms:
+        raise _validation_error("affine tuple must retain its canonical form order")
 
 
 def _admit_local_admissibility(source: PrimeAffineTuple) -> tuple[int, ...]:

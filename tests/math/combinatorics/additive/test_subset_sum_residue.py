@@ -178,6 +178,46 @@ def test_negative_values_are_reduced_only_for_the_recurrence() -> None:
     assert result.residue_counts == (1, 1, 0, 2, 0)
 
 
+@pytest.mark.parametrize("include_empty", [False, True])
+@pytest.mark.parametrize("include_witnesses", [False, True])
+@pytest.mark.parametrize(
+    ("values", "with_empty", "invariant"),
+    [
+        ((1, 1), (1, 1, 2), "subset complementation"),
+        ((0, 1, 1), (3, 2, 3), "zero-residue positions"),
+        ((-3, 1, 1), (3, 2, 3), "zero-residue positions"),
+    ],
+)
+def test_forged_multiplicity_profiles_violate_count_invariants(
+    values: tuple[int, ...],
+    with_empty: tuple[int, ...],
+    invariant: str,
+    include_empty: bool,
+    include_witnesses: bool,
+) -> None:
+    genuine = _run_residue(
+        _request(
+            values,
+            3,
+            include_empty_subset=include_empty,
+            include_witnesses=include_witnesses,
+        )
+    )
+    assert (
+        SubsetSumResidueProfileResult.model_validate_json(genuine.model_dump_json())
+        == genuine
+    )
+    payload = genuine.model_dump(mode="json")
+    counts = (with_empty[0] - (not include_empty), *with_empty[1:])
+    assert sum(counts) == sum(genuine.residue_counts)
+    assert tuple(count > 0 for count in counts) == tuple(
+        count > 0 for count in genuine.residue_counts
+    )
+    payload["residue_counts"] = [str(count) for count in counts]
+    with pytest.raises(ValidationError, match=invariant):
+        SubsetSumResidueProfileResult.model_validate_json(json.dumps(payload))
+
+
 def test_translation_by_modulus_multiples_preserves_profile() -> None:
     base = _run_residue(_request((-2, 0, 3), 7, include_empty_subset=False))
     translated = _run_residue(_request((12, -21, 24), 7, include_empty_subset=False))

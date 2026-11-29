@@ -13,9 +13,10 @@ from jacobian._execution import (
     OperationExecutionCancelledError,
     OperationExecutionTimeoutError,
     OperationResourceExhaustedError,
+    require_execution_deadline,
 )
 from jacobian.math.number_theory._contiguous_sum_admission import (
-    ContiguousSumProfileAdmission,
+    DirectFactorizationInterval,
 )
 from jacobian.math.number_theory._contiguous_sum_models import (
     ContiguousSumProfileResult,
@@ -76,17 +77,17 @@ def _odd_primes_up_to(limit: int) -> list[int]:
 
 
 def _segmented_odd_divisor_counts(
-    admission: ContiguousSumProfileAdmission,
+    interval: range,
 ) -> tuple[int, ...]:
     """Count odd divisors over a dense interval without prefix allocation."""
 
-    residuals = list(range(admission.lower_bound, admission.upper_bound + 1))
-    width = admission.width
+    residuals = list(interval)
+    width = len(interval)
     counts = [1] * width
-    for prime in _odd_primes_up_to(isqrt(admission.upper_bound)):
-        first_multiple = ((admission.lower_bound + prime - 1) // prime) * prime
-        for multiple in range(first_multiple, admission.upper_bound + 1, prime):
-            index = multiple - admission.lower_bound
+    for prime in _odd_primes_up_to(isqrt(interval.stop - 1)):
+        first_multiple = ((interval.start + prime - 1) // prime) * prime
+        for multiple in range(first_multiple, interval.stop, prime):
+            index = multiple - interval.start
             residual = residuals[index]
             exponent = 0
             while residual % prime == 0:
@@ -120,81 +121,33 @@ def _factored_odd_divisor_count(
 
 
 def run_contiguous_sum_profile(
-    admission: ContiguousSumProfileAdmission,
-    *,
-    profile_started: float,
+    admission: range | DirectFactorizationInterval,
 ) -> ContiguousSumProfileResult:
-    """For each n in [L, U], count representations as a sum of consecutive positive integers.
-
-    A contiguous-sum representation of n is: n = a + (a+1) + ... + (a+k-1)
-    for some a >= 1 and k >= 1 (k=1 gives the trivial representation n=n).
-
-    The number of such representations equals the number of odd divisors of n
-    that are greater than 1 (or equivalently, the number of ways to factor
-    n as (a+b)*(b-a+1)/2 with appropriate constraints).
-
-    A known result: the number of ways to write n as a sum of consecutive
-    positive integers equals the number of odd divisors of n (including 1).
-    Dense intervals use a segmented odd-factor sieve, while high-magnitude
-    narrow intervals use the maintained SymPy factorization backend.
-    """
-    if admission.regime == "SEGMENTED":
-        counts = _segmented_odd_divisor_counts(admission)
-    else:
-        direct_counts: list[int] = []
-        factorization_deadline = admission.execution_deadline
-        if factorization_deadline is None:
-            raise RuntimeError("direct factorization regime has no execution deadline")
-        for n in range(admission.lower_bound, admission.upper_bound + 1):
-            remaining = factorization_deadline - monotonic()
-            failures: list[BoundedFactorizationFailure] = []
-            if remaining <= 0:
-                count = None
-                failures.append(
-                    BoundedFactorizationFailure(
-                        kind="REQUEST_DEADLINE_EXPIRED",
-                        timeout_layer="REQUEST_DEADLINE",
-                        elapsed_seconds=max(0.0, monotonic() - profile_started),
-                        timeout_seconds=0.0,
-                    )
-                )
-            else:
-                count = _factored_odd_divisor_count(
-                    n, timeout_seconds=remaining, failure=failures
-                )
-            if count is None:
-                if not failures:
-                    raise RuntimeError(
-                        "factorization failed without a classified reason"
-                    )
-                _raise_factorization_failure(failures[0])
-            direct_counts.append(count)
-        counts = tuple(direct_counts)
-        if monotonic() >= factorization_deadline:
-            raise OperationExecutionTimeoutError(
-                "contiguous-sum deadline expired before result construction",
-                elapsed_seconds=monotonic() - profile_started,
-            )
-    if (
-        admission.execution_deadline is not None
-        and monotonic() >= admission.execution_deadline
-    ):
-        raise OperationExecutionTimeoutError(
-            "contiguous-sum deadline expired before result construction",
-            elapsed_seconds=monotonic() - profile_started,
+    """Count consecutive positive sums via the odd divisors of each integer."""
+    if isinstance(admission, range):
+        return ContiguousSumProfileResult._complete_from_kernel(
+            interval=admission, counts=_segmented_odd_divisor_counts(admission)
         )
+
+    counts: list[int] = []
+    for value in admission.values:
+        require_execution_deadline(admission.deadline)
+        failures: list[BoundedFactorizationFailure] = []
+        count = _factored_odd_divisor_count(
+            value,
+            timeout_seconds=max(0.0, admission.deadline - monotonic()),
+            failure=failures,
+        )
+        if count is None:
+            if not failures:
+                raise RuntimeError("factorization failed without a classified reason")
+            _raise_factorization_failure(failures[0])
+        counts.append(count)
+    require_execution_deadline(admission.deadline)
     result = ContiguousSumProfileResult._complete_from_kernel(
-        admission=admission,
-        counts=tuple(counts),
+        interval=admission.values, counts=tuple(counts)
     )
-    if (
-        admission.execution_deadline is not None
-        and monotonic() >= admission.execution_deadline
-    ):
-        raise OperationExecutionTimeoutError(
-            "contiguous-sum deadline expired after result construction",
-            elapsed_seconds=monotonic() - profile_started,
-        )
+    require_execution_deadline(admission.deadline)
     return result
 
 

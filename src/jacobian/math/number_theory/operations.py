@@ -6,14 +6,12 @@ import math
 import operator
 from fractions import Fraction
 from itertools import product
-from time import monotonic
 from typing import Literal, SupportsIndex, cast
 
 from jacobian._exact import CanonicalRational
 from jacobian._execution import (
     BackendFailureReason,
     OperationBackendError,
-    current_request_execution,
 )
 from jacobian.canonical import format_canonical_integer
 from jacobian.catalog.models import OperationDomainValidationError
@@ -200,14 +198,16 @@ def contiguous_sum_profile(
 ) -> ContiguousSumProfileResult:
     """Count contiguous-sum representations on a closed positive interval."""
 
-    execution = current_request_execution()
-    started_at = execution.started_at if execution is not None else monotonic()
+    if isinstance(lower_bound, bool) or isinstance(upper_bound, bool):
+        raise OperationDomainValidationError(
+            location=("lower_bound", "upper_bound"),
+            code="number_theory.contiguous_sum_endpoint",
+            message="boolean values are not interval endpoints",
+        )
     admission = require_contiguous_sum_profile_admission(
-        _integer(lower_bound),
-        _integer(upper_bound),
-        started_at=started_at,
+        _integer(lower_bound), _integer(upper_bound)
     )
-    return run_contiguous_sum_profile(admission, profile_started=started_at)
+    return run_contiguous_sum_profile(admission)
 
 
 def is_prime(value: SupportsIndex | IntegerValue) -> BooleanResult:

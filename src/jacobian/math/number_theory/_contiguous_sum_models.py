@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Self
+from typing import Annotated, Self
 
 from pydantic import ConfigDict, Field, StrictInt, model_validator
 
 from jacobian._exact import DecimalIntegerEncoding
 from jacobian._models import StrictModel
-
-if TYPE_CHECKING:
-    from jacobian.math.number_theory._contiguous_sum_admission import (
-        ContiguousSumProfileAdmission,
-    )
 
 # The segmented regime stores one residual and one divisor count per requested
 # integer. The high-magnitude regime factors each requested integer directly,
@@ -93,24 +88,24 @@ class ContiguousSumProfileResult(StrictModel):
     def _complete_from_kernel(
         cls,
         *,
-        admission: ContiguousSumProfileAdmission,
+        interval: range,
         counts: tuple[int, ...],
     ) -> Self:
         """Build a complete profile using the plan that bounded its kernel."""
 
-        if len(counts) != admission.width:
+        if len(counts) != len(interval):
             raise RuntimeError("contiguous-sum kernel returned the wrong row count")
         rows = tuple(
             ContiguousSumProfileRow(n=n, representation_count=count)
             for n, count in zip(
-                range(admission.lower_bound, admission.upper_bound + 1),
+                interval,
                 counts,
                 strict=True,
             )
         )
         return cls.model_construct(
-            lower_bound=admission.lower_bound,
-            upper_bound=admission.upper_bound,
+            lower_bound=interval.start,
+            upper_bound=interval.stop - 1,
             rows=rows,
         )
 

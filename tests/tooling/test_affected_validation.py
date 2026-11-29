@@ -30,9 +30,26 @@ def _load() -> ModuleType:
 
 
 @pytest.mark.parametrize("stub", ["typings/z3/__init__.pyi", "typings/removed.pyi"])
-@pytest.mark.parametrize("other_paths", [(), ("src/jacobian/canonical.py",)])
+@pytest.mark.parametrize(
+    ("other_paths", "outside_package"),
+    [
+        ((), ()),
+        (("src/jacobian/canonical.py",), ()),
+        (
+            (
+                "src/jacobian/canonical.py",
+                "tests/tooling/test_affected_validation.py",
+                "benchmarks/tooling/benchmark_inventory.py",
+            ),
+            (
+                "tests/tooling/test_affected_validation.py",
+                "benchmarks/tooling/benchmark_inventory.py",
+            ),
+        ),
+    ],
+)
 def test_stub_changes_typecheck_their_consumers(
-    stub: str, other_paths: tuple[str, ...]
+    stub: str, other_paths: tuple[str, ...], outside_package: tuple[str, ...]
 ) -> None:
     runner = _load()
     paths = [stub, *other_paths]
@@ -44,9 +61,12 @@ def test_stub_changes_typecheck_their_consumers(
         repository=ROOT,
     )
     commands = runner.commands_for_plan(plan, paths=iter(paths), repository=ROOT)
-    assert [cmd for cmd in commands if cmd[1].startswith("typecheck")] == [
-        ("make", "typecheck")
-    ]
+    expected: list[tuple[str, ...]] = [("make", "typecheck")]
+    if outside_package:
+        expected.append(
+            ("make", "typecheck-scoped", f"PATHS={' '.join(outside_package)}")
+        )
+    assert [cmd for cmd in commands if cmd[1].startswith("typecheck")] == expected
 
 
 def test_public_math_contract_selects_scoped_static_and_dispatch_evidence() -> None:

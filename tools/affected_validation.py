@@ -133,7 +133,12 @@ def commands_for_plan(
     )
     if any(path.startswith("typings/") and path.endswith(".pyi") for path in paths):
         commands.append(("make", "typecheck"))
-    elif typecheck_paths:
+        # Bare mypy checks the jacobian package. Tests and benchmark tooling
+        # still need their own explicit file targets when a stub also changed.
+        typecheck_paths = tuple(
+            path for path in typecheck_paths if not path.startswith("src/jacobian/")
+        )
+    if typecheck_paths:
         commands.append(
             ("make", "typecheck-scoped", f"PATHS={' '.join(typecheck_paths)}")
         )

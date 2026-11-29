@@ -323,3 +323,23 @@ def test_oracle_evidence_discovery_skips_candidate_deleted_before_stat(
         "sha256:available",
         "benchmarks/results/dataset-one-oracle/available/oracle-evidence.json",
     )
+
+
+def test_workflow_child_inherits_the_operator_python_selection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    requested = "3.12"
+    monkeypatch.setenv("UV_PYTHON", requested)
+    destination = tmp_path / "child-python-selection"
+    workflow._run_checked(
+        "interpreter-selection",
+        (
+            "-c",
+            "import os, pathlib, sys; pathlib.Path(sys.argv[1]).write_text(os.getenv('UV_PYTHON', ''))",
+            str(destination),
+        ),
+        timings=[],
+        timeout_seconds=30.0,
+        executable=sys.executable,
+    )
+    assert destination.read_text() == requested

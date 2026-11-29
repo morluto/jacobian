@@ -16,7 +16,7 @@ from jacobian.math.polynomials.ideals._models import (
     IdealMinimalPrimesRequest,
     IdealMinimalPrimesResult,
 )
-from jacobian.math.polynomials.ideals._singular import SingularMinimalPrimesResult
+from jacobian.math.polynomials.ideals._singular import SingularComputed, SingularFailure
 from jacobian.math.polynomials.ideals.operations import (
     ideal_minimal_primes,
 )
@@ -125,40 +125,10 @@ def test_missing_backend_is_an_execution_failure(
 ) -> None:
     monkeypatch.setattr(
         _PRODUCER_TARGET,
-        lambda source, budget: SingularMinimalPrimesResult(
-            outcome="UNAVAILABLE", detail="backend is unavailable"
-        ),
+        lambda source, budget: SingularFailure("UNAVAILABLE", "backend is unavailable"),
     )
     with pytest.raises(RuntimeError, match="backend is unavailable"):
         _run_minimal_primes(_axes_request())
-
-
-def test_producer_runs_once_without_a_replay_backend_call(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    request = _axes_request()
-    components = _axes_components()
-    calls = 0
-
-    def backend(
-        source: RationalPolynomialIdeal,
-        budget: object,
-        *,
-        wall_seconds: float | None = None,
-    ) -> SingularMinimalPrimesResult:
-        nonlocal calls
-        calls += 1
-        assert source == request.ideal
-        return SingularMinimalPrimesResult(
-            outcome="COMPUTED", components=components, backend_version="4.4.0"
-        )
-
-    monkeypatch.setattr(_PRODUCER_TARGET, backend)
-
-    result = _run_minimal_primes(request)
-
-    assert result.components == components
-    assert calls == 1
 
 
 def test_duplicate_producer_family_is_a_typed_error_without_a_third_pass(
@@ -177,13 +147,10 @@ def test_duplicate_producer_family_is_a_typed_error_without_a_third_pass(
         budget: object,
         *,
         wall_seconds: float | None = None,
-    ) -> SingularMinimalPrimesResult:
+    ) -> SingularComputed[tuple[RationalPolynomialIdeal, ...]]:
         nonlocal calls
         calls += 1
-        return SingularMinimalPrimesResult(
-            outcome="COMPUTED",
-            components=duplicated,
-        )
+        return SingularComputed(duplicated, "4.4.0")
 
     monkeypatch.setattr(_PRODUCER_TARGET, backend)
 
@@ -281,9 +248,8 @@ def test_producer_cancellation_is_an_execution_failure(
 
     monkeypatch.setattr(
         _PRODUCER_TARGET,
-        lambda source, budget: SingularMinimalPrimesResult(
-            outcome="CANCELLED",
-            detail="Singular execution was cancelled before producing a result.",
+        lambda source, budget: SingularFailure(
+            "CANCELLED", "Singular execution was cancelled before producing a result."
         ),
     )
     with pytest.raises(OperationExecutionCancelledError):

@@ -15,6 +15,8 @@ from jacobian._exact import CanonicalRational
 from jacobian.canonical import format_canonical_integer, parse_canonical_integer
 from jacobian.math.polynomials.ideals._models import IdealComputationBudget
 from jacobian.math.polynomials.ideals._singular import (
+    SingularComputed,
+    SingularFailure,
     _minimal_primes_stdout_limit,
     run_singular_ideal_operation,
     run_singular_minimal_primes,
@@ -100,8 +102,7 @@ def test_timeout_is_not_reported_as_a_mathematical_result(
         None,
         IdealComputationBudget(wall_seconds=1),
     )
-    assert result.outcome == "TIMEOUT"
-    assert result.ideal is None
+    assert isinstance(result, SingularFailure) and result.outcome == "TIMEOUT"
 
 
 def test_exhausted_shared_deadline_does_not_launch_singular() -> None:
@@ -113,8 +114,7 @@ def test_exhausted_shared_deadline_does_not_launch_singular() -> None:
         wall_seconds=0.0,
     )
 
-    assert result.outcome == "TIMEOUT"
-    assert result.ideal is None
+    assert isinstance(result, SingularFailure) and result.outcome == "TIMEOUT"
 
 
 def test_cancellation_is_preserved_as_its_own_outcome(
@@ -134,8 +134,7 @@ def test_cancellation_is_preserved_as_its_own_outcome(
             IdealComputationBudget(),
         )
 
-    assert result.outcome == "CANCELLED"
-    assert result.ideal is None
+    assert isinstance(result, SingularFailure) and result.outcome == "CANCELLED"
 
 
 def test_minimal_prime_producing_cancellation_keeps_its_typed_outcome(
@@ -150,8 +149,7 @@ def test_minimal_prime_producing_cancellation_keeps_its_typed_outcome(
     with bounded_process_cancellation(cancellation):
         result = run_singular_minimal_primes(_ideal(), IdealComputationBudget())
 
-    assert result.outcome == "CANCELLED"
-    assert result.components is None
+    assert isinstance(result, SingularFailure) and result.outcome == "CANCELLED"
     assert result.detail == (
         "Singular execution was cancelled before producing a result."
     )
@@ -172,8 +170,7 @@ def test_missing_backend_is_a_typed_unavailable_outcome(
         IdealComputationBudget(),
     )
 
-    assert result.outcome == "UNAVAILABLE"
-    assert result.ideal is None
+    assert isinstance(result, SingularFailure) and result.outcome == "UNAVAILABLE"
 
 
 def test_minimal_prime_family_protocol_is_typed_and_canonically_ordered(
@@ -203,15 +200,20 @@ def test_minimal_prime_family_protocol_is_typed_and_canonically_ordered(
 
     result = run_singular_minimal_primes(_ideal(), IdealComputationBudget())
 
-    assert result.outcome == "COMPUTED"
-    assert result.components is not None
-    assert tuple(
-        component.model_dump_json() for component in result.components
-    ) == tuple(sorted(component.model_dump_json() for component in result.components))
+    assert isinstance(result, SingularComputed)
+    assert tuple(component.model_dump_json() for component in result.value) == tuple(
+        sorted(component.model_dump_json() for component in result.value)
+    )
 
 
+@pytest.mark.parametrize(
+    ("budget_seconds", "expected_wall", "expected_cpu"), ((60, 6.75, 7), (1, 1.0, 1))
+)
 def test_narrowed_replay_allowance_reaches_the_bounded_process(
     monkeypatch: pytest.MonkeyPatch,
+    budget_seconds: int,
+    expected_wall: float,
+    expected_cpu: int,
 ) -> None:
     seen: dict[str, object] = {}
 
@@ -237,21 +239,21 @@ def test_narrowed_replay_allowance_reaches_the_bounded_process(
         )
 
     monkeypatch.setattr(
-        "jacobian.math.polynomials.ideals._singular.run_bounded_process",
+        "jacobian.math._singular.run_bounded_process",
         bounded_process,
     )
     monkeypatch.setattr(
-        "jacobian.math.polynomials.ideals._singular.shutil.which",
+        "jacobian.math._singular.shutil.which",
         lambda name: "/usr/bin/Singular" if name == "Singular" else None,
     )
 
     result = run_singular_minimal_primes(
-        _ideal(), IdealComputationBudget(wall_seconds=60), wall_seconds=6.75
+        _ideal(), IdealComputationBudget(wall_seconds=budget_seconds), wall_seconds=6.75
     )
 
-    assert result.outcome == "TIMEOUT"
-    assert seen["timeout_seconds"] == 6.75
-    assert seen["cpu_seconds"] == 7
+    assert isinstance(result, SingularFailure) and result.outcome == "TIMEOUT"
+    assert seen["timeout_seconds"] == expected_wall
+    assert seen["cpu_seconds"] == expected_cpu
 
 
 def _family_records(component_generator_counts: list[int], exponents: str = "0") -> str:
@@ -284,8 +286,7 @@ def test_aggregate_generator_limit_is_enforced_across_components(
 
     result = run_singular_minimal_primes(_eight_var_ideal(), IdealComputationBudget())
 
-    assert result.outcome == "LIMIT_EXCEEDED"
-    assert result.components is None
+    assert isinstance(result, SingularFailure) and result.outcome == "LIMIT_EXCEEDED"
 
 
 def test_family_at_the_aggregate_generator_limit_is_accepted(
@@ -299,9 +300,8 @@ def test_family_at_the_aggregate_generator_limit_is_accepted(
 
     result = run_singular_minimal_primes(_eight_var_ideal(), IdealComputationBudget())
 
-    assert result.outcome == "COMPUTED"
-    assert result.components is not None
-    assert all(len(component.generators) == 8 for component in result.components)
+    assert isinstance(result, SingularComputed)
+    assert all(len(component.generators) == 8 for component in result.value)
 
 
 def test_family_at_the_aggregate_generator_limit_with_placeholders_is_accepted(
@@ -316,9 +316,8 @@ def test_family_at_the_aggregate_generator_limit_with_placeholders_is_accepted(
 
     result = run_singular_minimal_primes(_eight_var_ideal(), IdealComputationBudget())
 
-    assert result.outcome == "COMPUTED"
-    assert result.components is not None
-    assert sorted(len(component.generators) for component in result.components) == [
+    assert isinstance(result, SingularComputed)
+    assert sorted(len(component.generators) for component in result.value) == [
         1,
         7,
         8,
@@ -342,8 +341,7 @@ def test_zero_placeholder_padding_cannot_exceed_the_generator_limit(
 
     result = run_singular_minimal_primes(_eight_var_ideal(), IdealComputationBudget())
 
-    assert result.outcome == "LIMIT_EXCEEDED"
-    assert result.components is None
+    assert isinstance(result, SingularFailure) and result.outcome == "LIMIT_EXCEEDED"
 
 
 def test_component_wider_than_the_ring_dimension_is_accepted(
@@ -373,9 +371,8 @@ def test_component_wider_than_the_ring_dimension_is_accepted(
 
     result = run_singular_minimal_primes(source, IdealComputationBudget())
 
-    assert result.outcome == "COMPUTED"
-    assert result.components is not None
-    assert [len(component.generators) for component in result.components] == [3]
+    assert isinstance(result, SingularComputed)
+    assert [len(component.generators) for component in result.value] == [3]
 
 
 def test_component_at_the_ring_dimension_is_accepted(
@@ -405,9 +402,8 @@ def test_component_at_the_ring_dimension_is_accepted(
 
     result = run_singular_minimal_primes(source, IdealComputationBudget())
 
-    assert result.outcome == "COMPUTED"
-    assert result.components is not None
-    assert [len(component.generators) for component in result.components] == [2, 2]
+    assert isinstance(result, SingularComputed)
+    assert [len(component.generators) for component in result.value] == [2, 2]
 
 
 def test_exhausted_replay_allowance_times_out_without_launching_singular(
@@ -417,7 +413,7 @@ def test_exhausted_replay_allowance_times_out_without_launching_singular(
         raise AssertionError("Singular must not launch on an exhausted allowance")
 
     monkeypatch.setattr(
-        "jacobian.math.polynomials.ideals._singular.run_bounded_process",
+        "jacobian.math._singular.run_bounded_process",
         forbidden,
     )
 
@@ -425,8 +421,7 @@ def test_exhausted_replay_allowance_times_out_without_launching_singular(
         _ideal(), IdealComputationBudget(), wall_seconds=-0.5
     )
 
-    assert result.outcome == "TIMEOUT"
-    assert result.components is None
+    assert isinstance(result, SingularFailure) and result.outcome == "TIMEOUT"
 
 
 def test_temporary_directory_failure_is_a_typed_unavailable_outcome(
@@ -448,7 +443,7 @@ def test_temporary_directory_failure_is_a_typed_unavailable_outcome(
         "radical", _ideal(), None, IdealComputationBudget()
     )
 
-    assert result.outcome == "UNAVAILABLE"
+    assert isinstance(result, SingularFailure) and result.outcome == "UNAVAILABLE"
 
 
 def test_relative_path_backend_is_resolved_before_entering_worker_directory(
@@ -466,7 +461,7 @@ def test_relative_path_backend_is_resolved_before_entering_worker_directory(
         IdealComputationBudget(),
     )
 
-    assert result.outcome == "ERROR"
+    assert isinstance(result, SingularFailure) and result.outcome == "ERROR"
     assert (
         result.detail == "Singular returned an invalid or unsupported result encoding."
     )
@@ -487,7 +482,7 @@ def test_relative_prlimit_path_is_resolved_before_entering_worker_directory(
         "radical", _ideal(), None, IdealComputationBudget()
     )
 
-    assert result.outcome == "ERROR"
+    assert isinstance(result, SingularFailure) and result.outcome == "ERROR"
 
 
 def test_nonzero_exit_is_a_typed_execution_error(
@@ -502,8 +497,7 @@ def test_nonzero_exit_is_a_typed_execution_error(
         None,
         IdealComputationBudget(),
     )
-    assert result.outcome == "ERROR"
-    assert result.ideal is None
+    assert isinstance(result, SingularFailure) and result.outcome == "ERROR"
     assert result.detail == "Singular failed without producing an exact ideal."
 
 
@@ -519,8 +513,7 @@ def test_malformed_success_output_is_a_typed_execution_error(
         None,
         IdealComputationBudget(),
     )
-    assert result.outcome == "ERROR"
-    assert result.ideal is None
+    assert isinstance(result, SingularFailure) and result.outcome == "ERROR"
     assert (
         result.detail == "Singular returned an invalid or unsupported result encoding."
     )
@@ -545,8 +538,7 @@ def test_unsupported_backend_version_is_typed_unavailability(
         IdealComputationBudget(),
     )
 
-    assert result.outcome == "UNAVAILABLE"
-    assert result.ideal is None
+    assert isinstance(result, SingularFailure) and result.outcome == "UNAVAILABLE"
     assert result.detail == "The installed Singular release is unsupported."
 
 
@@ -579,7 +571,7 @@ def test_invocation_is_hermetic_and_version_precedes_algebra(
         IdealComputationBudget(),
     )
 
-    assert result.outcome == "COMPUTED"
+    assert isinstance(result, SingularComputed)
     source = (
         __import__(
             "jacobian.math.polynomials.ideals._singular",
@@ -621,8 +613,7 @@ def test_minimal_prime_producing_invocation_is_hermetic(
 
     result = run_singular_minimal_primes(_ideal(), IdealComputationBudget())
 
-    assert result.outcome == "COMPUTED"
-    assert result.components is not None
+    assert isinstance(result, SingularComputed)
 
 
 def test_adapter_scripts_gate_the_version_before_any_algebra() -> None:
@@ -648,8 +639,7 @@ def test_unsupported_version_quit_before_algebra_is_typed_unavailability(
     _select_executable(monkeypatch, executable)
 
     produced = run_singular_minimal_primes(_ideal(), IdealComputationBudget())
-    assert produced.outcome == "UNAVAILABLE"
-    assert produced.components is None
+    assert isinstance(produced, SingularFailure) and produced.outcome == "UNAVAILABLE"
     assert produced.detail == "The installed Singular release is unsupported."
 
 
@@ -673,7 +663,7 @@ def test_exact_result_limit_is_not_reported_as_invalid_backend_encoding(
         "radical", _ideal(), None, IdealComputationBudget()
     )
 
-    assert result.outcome == "LIMIT_EXCEEDED"
+    assert isinstance(result, SingularFailure) and result.outcome == "LIMIT_EXCEEDED"
     assert (
         result.detail == "The exact Singular ideal exceeds the declared result bound."
     )
@@ -709,9 +699,8 @@ def test_large_canonical_coefficients_decode_without_the_digit_cap(
 
     result = run_singular_minimal_primes(_ideal(), IdealComputationBudget())
 
-    assert result.outcome == "COMPUTED"
-    assert result.components is not None
-    coefficient = result.components[0].generators[0].polynomial.terms[0].coefficient
+    assert isinstance(result, SingularComputed)
+    coefficient = result.value[0].generators[0].polynomial.terms[0].coefficient
     assert coefficient == CanonicalRational.from_fraction(Fraction(10**5000, 3))
 
 
@@ -749,10 +738,9 @@ def test_near_envelope_high_digit_family_decodes_fully(
     result = run_singular_minimal_primes(_eight_var_ideal(), budget)
 
     assert len(encoded) <= _minimal_primes_stdout_limit(_eight_var_ideal(), budget)
-    assert result.outcome == "COMPUTED"
-    assert result.components is not None
-    assert len(result.components) == 1
-    generators = result.components[0].generators
+    assert isinstance(result, SingularComputed)
+    assert len(result.value) == 1
+    generators = result.value[0].generators
     assert len(generators) == 16
     expected = CanonicalRational.from_fraction(
         Fraction(
@@ -785,8 +773,7 @@ def test_stderr_on_zero_exit_fails_closed(
         None,
         IdealComputationBudget(),
     )
-    assert result.outcome == "ERROR"
-    assert result.ideal is None
+    assert isinstance(result, SingularFailure) and result.outcome == "ERROR"
 
 
 def test_oversized_stdout_is_a_typed_result_limit(
@@ -803,8 +790,7 @@ def test_oversized_stdout_is_a_typed_result_limit(
         IdealComputationBudget(),
     )
 
-    assert result.outcome == "LIMIT_EXCEEDED"
-    assert result.ideal is None
+    assert isinstance(result, SingularFailure) and result.outcome == "LIMIT_EXCEEDED"
     assert (
         result.detail == "The exact Singular ideal exceeds the declared result bound."
     )

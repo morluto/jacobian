@@ -82,6 +82,7 @@ from jacobian.math.polynomials.ideals._monomial_betti import (
     compute_monomial_betti_kernel,
 )
 from jacobian.math.polynomials.ideals._singular import (
+    SingularFailure,
     run_singular_ideal_operation,
     run_singular_minimal_primes,
 )
@@ -558,15 +559,13 @@ def _admit_elimination(
         )
 
 
-def _raise_ideal_backend_failure(
-    operation: str, outcome: str, detail: str | None
-) -> NoReturn:
-    message = detail or f"ideal {operation} backend did not produce an exact result"
-    if outcome == "UNAVAILABLE":
+def _raise_ideal_backend_failure(failure: SingularFailure) -> NoReturn:
+    message = failure.detail
+    if failure.outcome == "UNAVAILABLE":
         raise BackendUnavailableError("singular", detail=message)
-    if outcome == "TIMEOUT":
+    if failure.outcome == "TIMEOUT":
         raise OperationExecutionTimeoutError(message)
-    if outcome == "CANCELLED":
+    if failure.outcome == "CANCELLED":
         raise OperationExecutionCancelledError(message)
     raise RuntimeError(message)
 
@@ -587,9 +586,9 @@ def ideal_radical(
         None,
         resource_budget,
     )
-    if backend.outcome != "COMPUTED" or backend.ideal is None:
-        _raise_ideal_backend_failure("radical", backend.outcome, backend.detail)
-    return IdealRadicalResult(radical=backend.ideal)
+    if isinstance(backend, SingularFailure):
+        _raise_ideal_backend_failure(backend)
+    return IdealRadicalResult(radical=backend.value)
 
 
 def ideal_minimal_primes(
@@ -603,9 +602,9 @@ def ideal_minimal_primes(
     _run_admission(lambda: _admit_minimal_primes(ideal))
 
     backend = run_singular_minimal_primes(ideal, resource_budget)
-    components = backend.components
-    if backend.outcome != "COMPUTED" or components is None:
-        _raise_ideal_backend_failure("minimal-prime", backend.outcome, backend.detail)
+    if isinstance(backend, SingularFailure):
+        _raise_ideal_backend_failure(backend)
+    components = backend.value
 
     try:
         _require_computed_minimal_prime_family(ideal, components)
@@ -672,9 +671,9 @@ def ideal_quotient(
         divisor,
         resource_budget,
     )
-    if backend.outcome != "COMPUTED" or backend.ideal is None:
-        _raise_ideal_backend_failure("quotient", backend.outcome, backend.detail)
-    return IdealQuotientResult(quotient=backend.ideal)
+    if isinstance(backend, SingularFailure):
+        _raise_ideal_backend_failure(backend)
+    return IdealQuotientResult(quotient=backend.value)
 
 
 def ideal_saturation(
@@ -698,9 +697,9 @@ def ideal_saturation(
         denominator_ideal,
         resource_budget,
     )
-    if backend.outcome != "COMPUTED" or backend.ideal is None:
-        _raise_ideal_backend_failure("saturation", backend.outcome, backend.detail)
-    return IdealSaturationResult(saturation=backend.ideal)
+    if isinstance(backend, SingularFailure):
+        _raise_ideal_backend_failure(backend)
+    return IdealSaturationResult(saturation=backend.value)
 
 
 def _raise_if_relation_deadline_exceeded(deadline: float) -> None:

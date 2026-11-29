@@ -1,4 +1,4 @@
-"""Private Z3/NetworkX backend for bounded independence-number search."""
+"""Supervise graph-independence workers and bind their evidence to the source."""
 
 from __future__ import annotations
 
@@ -6,9 +6,10 @@ import json
 import math
 import sys
 import time
+from itertools import chain, combinations, pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Literal
+from typing import Any
 
 from jacobian._execution import (
     BackendFailureReason,
@@ -16,18 +17,15 @@ from jacobian._execution import (
     OperationExecutionTimeoutError,
     OperationPhaseLease,
     lease_operation_phases,
-    remaining_timeout_ms,
     request_checkpoint,
     require_execution_deadline,
 )
-from jacobian._worker_protocol import (
-    encode_worker_result_frame,
-)
-from jacobian.math.graphs._independence_checks import (
-    _check_optimality,
-    _greedy_independent_vertices,
-    _Optimality,
-    _validation_work,
+from jacobian._worker_protocol import encode_worker_result_frame
+from jacobian.math.graphs._independence_search import (
+    CanonicalMaximum,
+    DisjointBlockBound,
+    IncompleteSearch,
+    search_outcome,
 )
 from jacobian.math.graphs._independence_threshold import (
     MAX_REFUTATION_BYTES,
@@ -52,171 +50,61 @@ from jacobian.process import (
 _INDEPENDENCE_WORKER = Path(__file__).with_name("_independence_z3_worker.py")
 _WORKER_ERROR_BYTES = 16_384
 _WORKER_ADDRESS_SPACE_BYTES = 1_536 * 1024 * 1024
+# A proof contains only signed decimal literals, spaces, and JSON-escaped newlines.
+_FRAMED_REFUTATION_BYTES = 2 * MAX_REFUTATION_BYTES
 
 
-def _independence_worker_stdout_limit(graph: SimpleUndirectedGraph) -> int:
-    """Measure a complete feasible upper envelope for the private projection."""
-
-    projection = {
-        "status": "UNKNOWN",
-        "order": 128,
-        "optimum_value": None,
-        "incumbent_value": 128,
-        "lower_bound": 128,
-        "upper_bound": 128,
-        "witness_vertices": list(graph.vertices),
-        "termination_reason": "OPTIMUM_ESTABLISHED",
-        "detail": "x" * 1_024,
-        "convention": "MAXIMUM_EDGE_FREE_VERTEX_SUBSET",
-    }
+def _verification_stdout_limit(graph: SimpleUndirectedGraph) -> int:
     return max(
-        8192,
-        len(encode_worker_result_frame(projection)),
+        1024 + _FRAMED_REFUTATION_BYTES,
+        len(encode_worker_result_frame({"larger_witness": list(graph.vertices)})),
     )
 
 
-def _closed_objective_value(objective: Any) -> int | None:
-    """Return an objective value only when both Optimize bounds are closed."""
-
-    import z3
-
-    lower = objective.lower()
-    upper = objective.upper()
-    if not (z3.is_int_value(lower) and z3.is_int_value(upper)):
-        return None
-    lower_value = lower.as_long()
-    upper_value = upper.as_long()
-    return lower_value if lower_value == upper_value else None
-
-
-def _solve_independence_number_values_kernel(
+def _require_refutation(
     graph: SimpleUndirectedGraph,
-    resource_budget: IndependenceNumberBudget,
+    threshold: int,
+    proof: str,
+    lease: OperationPhaseLease,
+    work_limit: int,
     *,
-    canonicalize_witness: bool = False,
-) -> IndependenceNumberResult:
-    """Run one wall-clock-bounded exact maximum independent-set optimization.
-
-    The worker response is checked structurally by the parent.
-    Every incomplete outcome, including a ``sat`` optimize whose objective
-    bounds stay open, reports the graph order as its independently safe upper
-    bound.
-    """
-
-    started = time.monotonic()
-    vertices = graph.vertices
-    if not vertices:
-        return IndependenceNumberResult._from_optimum(
-            graph=graph,
-            witness_vertices=(),
-            termination_reason="SPECIAL_CASE",
-            detail="the empty graph has independence number zero",
-        )
-
-    incumbent = _greedy_independent_vertices(graph)
-    remaining_ms = int(
-        (resource_budget.wall_seconds - (time.monotonic() - started)) * 1000
+    earlier_than: tuple[int, ...] | None = None,
+) -> None:
+    axis, clauses = independent_set_cnf(graph, threshold, earlier_than=earlier_than)
+    require_rup_refutation(
+        clauses,
+        len(axis),
+        proof,
+        work_limit=work_limit,
+        checkpoint=lambda: request_checkpoint(
+            "during independence refutation", lease=lease
+        ),
     )
-    if remaining_ms <= 0:
-        return IndependenceNumberResult._from_incumbent(
-            graph=graph,
-            incumbent_vertices=incumbent,
-            termination_reason="WALL_TIME",
-            detail="the wall-clock budget expired after the initial feasible witness",
-        )
 
-    import z3
 
-    optimizer = z3.Optimize()
-    optimizer.set(priority="lex")
-    optimizer.set(timeout=remaining_timeout_ms(max(1, remaining_ms)))
-    selected = {
-        vertex: z3.Bool(f"selected_{index}") for index, vertex in enumerate(vertices)
-    }
-    for left, right in graph.edges:
-        optimizer.add(z3.Or(z3.Not(selected[left]), z3.Not(selected[right])))
-    cardinality = z3.Sum([z3.If(selected[vertex], 1, 0) for vertex in vertices])
-    objective = optimizer.maximize(cardinality)
+def _require_block_bound(
+    graph: SimpleUndirectedGraph, bound: DisjointBlockBound, optimum: int
+) -> None:
+    if bound.upper_size(len(graph.vertices)) != optimum:
+        raise ValueError("block bound does not meet the witness cardinality")
+    blocks = (*bound.cliques, *bound.cycles)
+    indices = {i for block in blocks for i in block}
+    if len(indices) != sum(map(len, blocks)):
+        raise ValueError("bound blocks must have disjoint vertices")
+    if any(not 0 <= i < len(graph.vertices) for i in indices):
+        raise ValueError("bound block is outside the source vertex axis")
+    if any(len(cycle) < 3 for cycle in bound.cycles):
+        raise ValueError("bound cycle needs at least three distinct vertices")
 
-    status = optimizer.check()
-    if status == z3.sat:
-        model = optimizer.model()
-        optimized = tuple(
-            sorted(
-                vertex
-                for vertex, variable in selected.items()
-                if z3.is_true(model.eval(variable, model_completion=True))
-            )
-        )
-        if len(optimized) > len(incumbent):
-            incumbent = optimized
-        if _closed_objective_value(objective) == len(incumbent):
-            if not canonicalize_witness:
-                return IndependenceNumberResult._from_optimum(
-                    graph=graph,
-                    witness_vertices=incumbent,
-                    termination_reason="OPTIMUM_ESTABLISHED",
-                    detail="bounded Z3 optimization seeded by a greedy feasible witness",
-                )
-            remaining_ms = int(
-                (resource_budget.wall_seconds - (time.monotonic() - started)) * 1000
-            )
-            if remaining_ms > 0:
-                lex_optimizer = z3.Optimize()
-                lex_optimizer.set(priority="lex")
-                lex_optimizer.set(timeout=remaining_timeout_ms(max(1, remaining_ms)))
-                lex_selected = {
-                    vertex: z3.Bool(f"lex_{index}")
-                    for index, vertex in enumerate(vertices)
-                }
-                for left, right in graph.edges:
-                    lex_optimizer.add(
-                        z3.Or(
-                            z3.Not(lex_selected[left]),
-                            z3.Not(lex_selected[right]),
-                        )
-                    )
-                lex_optimizer.add(
-                    z3.Sum([z3.If(lex_selected[vertex], 1, 0) for vertex in vertices])
-                    == len(incumbent)
-                )
-                lex_objectives = [
-                    lex_optimizer.maximize(z3.If(lex_selected[vertex], 1, 0))
-                    for vertex in vertices
-                ]
-                if lex_optimizer.check() == z3.sat and all(
-                    _closed_objective_value(objective) is not None
-                    for objective in lex_objectives
-                ):
-                    lex_model = lex_optimizer.model()
-                    incumbent = tuple(
-                        sorted(
-                            vertex
-                            for vertex, variable in lex_selected.items()
-                            if z3.is_true(
-                                lex_model.eval(variable, model_completion=True)
-                            )
-                        )
-                    )
-                    return IndependenceNumberResult._from_optimum(
-                        graph=graph,
-                        witness_vertices=incumbent,
-                        termination_reason="OPTIMUM_ESTABLISHED",
-                        detail="bounded Z3 optimization seeded by a greedy feasible witness",
-                    )
-    elif status == z3.unsat:
-        raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
-    termination: Literal["WALL_TIME", "SOLVER_UNKNOWN"] = (
-        "WALL_TIME"
-        if time.monotonic() - started >= resource_budget.wall_seconds
-        else "SOLVER_UNKNOWN"
+    edges = set(graph.edges)
+    clique_edges = (pair for block in bound.cliques for pair in combinations(block, 2))
+    cycle_edges = (
+        pair for cycle in bound.cycles for pair in pairwise((*cycle, cycle[0]))
     )
-    return IndependenceNumberResult._from_incumbent(
-        graph=graph,
-        incumbent_vertices=incumbent,
-        termination_reason=termination,
-        detail="bounded Z3 optimization did not establish an exact optimum",
-    )
+    for left, right in chain(clique_edges, cycle_edges):
+        labels = tuple(sorted((graph.vertices[left], graph.vertices[right])))
+        if labels not in edges:
+            raise ValueError("bound block requires an edge missing from the source")
 
 
 def solve_independence_number_values(
@@ -225,49 +113,85 @@ def solve_independence_number_values(
     *,
     canonicalize_witness: bool = False,
 ) -> IndependenceNumberResult:
-    """Run Z3 optimization in one bounded owner worker and decode its result."""
+    """Return a checked incumbent or promote an exact, evidenced maximum."""
 
-    stdout_limit = _independence_worker_stdout_limit(graph)
-    lease = lease_operation_phases(
-        resource_budget.wall_seconds,
-        admitted_response_bytes=stdout_limit,
-        validation_work=_validation_work(graph),
+    wall_seconds = resource_budget.wall_seconds
+    upper_work = min(16_000_000, 3_000_000 * wall_seconds)
+    earlier_work = (
+        min(16_000_000, 1_500_000 * wall_seconds) if canonicalize_witness else 0
     )
-    deadline = lease.operation_deadline
+    stdout_limit = 2048 + _FRAMED_REFUTATION_BYTES * (2 if canonicalize_witness else 1)
+    lease = lease_operation_phases(
+        wall_seconds,
+        admitted_response_bytes=stdout_limit,
+        validation_work=upper_work + earlier_work,
+    )
     completed = _run_independence_worker(
         {
+            "task": "maximize",
             "graph": graph.model_dump(mode="json"),
-            "resource_budget": resource_budget.model_dump(mode="json"),
-            "canonicalize_witness": canonicalize_witness,
+            "canonical": canonicalize_witness,
         },
         lease,
-        wall_seconds=resource_budget.wall_seconds,
+        wall_seconds=wall_seconds,
         stdout_limit=stdout_limit,
     )
-    try:
 
-        def decode(response: Any) -> IndependenceNumberResult:
-            if not isinstance(response, dict) or "graph" in response:
-                raise ValueError
-            return IndependenceNumberResult.model_validate({**response, "graph": graph})
+    def decode(response: object) -> IndependenceNumberResult:
+        outcome = search_outcome.validate_python(response)
+        if any(not 0 <= index < len(graph.vertices) for index in outcome.witness):
+            raise ValueError("witness is outside the source vertex axis")
+        witness = tuple(sorted(graph.vertices[index] for index in outcome.witness))
+        if isinstance(outcome, IncompleteSearch):
+            result = IndependenceNumberResult._from_incumbent(
+                graph=graph,
+                incumbent_vertices=witness,
+                termination_reason=outcome.reason,
+                detail="bounded independent-set search did not establish the required optimum",
+            )
+            result._require_result_shape()
+            return result
 
-        result = decode_checked_worker_output(
-            completed.stdout,
-            decode_result=decode,
-            checkpoint=lambda: require_execution_deadline(deadline),
+        if canonicalize_witness != isinstance(outcome, CanonicalMaximum):
+            raise ValueError(
+                "worker result does not establish the requested witness order"
+            )
+        result = IndependenceNumberResult._from_optimum(
+            graph=graph,
+            witness_vertices=witness,
+            termination_reason="OPTIMUM_ESTABLISHED"
+            if graph.vertices
+            else "SPECIAL_CASE",
+            detail="source-bound evidence establishes the independent-set optimum",
         )
-        if (
-            result.status == "EXACT"
-            and _check_optimality(graph, result.witness_vertices) is _Optimality.REFUTED
-        ):
-            raise ValueError("worker optimum is smaller than a source-derived bound")
-        request_checkpoint("after graph independence response validation")
-        require_execution_deadline(deadline)
+        result._require_result_shape()
+        if isinstance(outcome.upper, DisjointBlockBound):
+            _require_block_bound(graph, outcome.upper, len(witness))
+        else:
+            _require_refutation(
+                graph, len(witness) + 1, outcome.upper.refutation, lease, upper_work
+            )
+        if isinstance(outcome, CanonicalMaximum):
+            _require_refutation(
+                graph,
+                len(witness),
+                outcome.earlier_refutation,
+                lease,
+                earlier_work,
+                earlier_than=outcome.witness,
+            )
         return result
-    except (TypeError, ValueError) as exc:
-        request_checkpoint("during graph independence response validation")
-        require_execution_deadline(deadline)
-        raise OperationBackendError(BackendFailureReason.MALFORMED_RESPONSE) from exc
+
+    result = decode_checked_worker_output(
+        completed.stdout,
+        decode_result=decode,
+        checkpoint=lambda: request_checkpoint(
+            "during independence response validation", lease=lease
+        ),
+        max_frame_bytes=stdout_limit,
+    )
+    require_execution_deadline(lease.operation_deadline)
+    return result
 
 
 def _run_independence_worker(
@@ -322,7 +246,11 @@ def _verify_upper_bound(
     """Check strictly larger witnesses under the original verification deadline."""
     deadline = lease.operation_deadline
     completed = _run_independence_worker(
-        {"graph": graph.model_dump(mode="json"), "claimed_optimum": claimed},
+        {
+            "task": "verify",
+            "graph": graph.model_dump(mode="json"),
+            "claimed_optimum": claimed,
+        },
         lease,
         wall_seconds=wall_seconds,
         stdout_limit=stdout_limit,
@@ -353,14 +281,7 @@ def _verify_upper_bound(
                 return False
             refutation = response.get("refutation")
             if isinstance(refutation, str) and len(refutation) <= MAX_REFUTATION_BYTES:
-                axis, clauses = independent_set_cnf(graph, claimed + 1)
-                require_rup_refutation(
-                    clauses,
-                    len(axis),
-                    refutation,
-                    work_limit=work_limit,
-                    checkpoint=checkpoint,
-                )
+                _require_refutation(graph, claimed + 1, refutation, lease, work_limit)
                 return True
         raise ValueError("independence verification requires a witness or refutation")
 

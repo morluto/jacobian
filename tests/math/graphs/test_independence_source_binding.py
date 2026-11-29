@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import copy
 import json
-import sys
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from itertools import combinations, pairwise
-from pathlib import Path
 from time import monotonic
 from typing import Any
 
@@ -36,7 +36,6 @@ from jacobian.math.graphs.independence import (
 from jacobian.math.graphs.values import SimpleUndirectedGraph
 from jacobian.process import (
     BoundedProcessResult,
-    ProcessResourceLimits,
     run_bounded_process,
 )
 
@@ -285,227 +284,6 @@ def test_structured_disjoint_graphs_return_exact_results() -> None:
         assert reparsed == result
 
 
-class _StubBound:
-    """A Z3 objective bound carrying a concrete integer estimate."""
-
-    def __init__(self, value: int) -> None:
-        self._value = value
-
-    def as_long(self) -> int:
-        return self._value
-
-
-class _StubVariable:
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-
-class _StubModel:
-    def eval(self, variable: _StubVariable, model_completion: bool) -> bool:
-        assert model_completion is True
-        return variable.name.endswith("_0")
-
-
-class _StubObjective:
-    """Open Optimize bounds: proven incumbent 1, unproven estimate 2."""
-
-    def lower(self) -> _StubBound:
-        return _StubBound(1)
-
-    def upper(self) -> _StubBound:
-        return _StubBound(2)
-
-
-class _StubClosedObjective(_StubObjective):
-    def lower(self) -> _StubBound:
-        return _StubBound(1)
-
-    def upper(self) -> _StubBound:
-        return _StubBound(1)
-
-
-class _StubOptimizer:
-    def set(self, *args: object, **kwargs: object) -> None:
-        return None
-
-    def add(self, *args: object) -> None:
-        return None
-
-    def maximize(self, expression: object) -> _StubObjective:
-        return _StubObjective()
-
-    def check(self) -> int:
-        return _StubZ3.sat
-
-    def model(self) -> _StubModel:
-        return _StubModel()
-
-
-class _StubZ3:
-    """Minimal Optimize surface: sat with one selected vertex, open bounds."""
-
-    sat = 1
-    unsat = -1
-
-    def Bool(self, name: str) -> _StubVariable:  # noqa: N802 (z3 API mirror)
-        return _StubVariable(name)
-
-    @staticmethod
-    def Or(*expressions: object) -> object:  # noqa: N802 (z3 API mirror)
-        return expressions
-
-    @staticmethod
-    def Not(expression: object) -> object:  # noqa: N802 (z3 API mirror)
-        return expression
-
-    @staticmethod
-    def Sum(expressions: list[object]) -> object:  # noqa: N802 (z3 API mirror)
-        return expressions
-
-    @staticmethod
-    def If(  # noqa: N802 (z3 API mirror)
-        condition: object, then: object, otherwise: object
-    ) -> object:
-        assert condition is not None and otherwise is not None
-        return then
-
-    @staticmethod
-    def is_true(value: object) -> bool:
-        return value is True
-
-    @staticmethod
-    def is_int_value(value: object) -> bool:
-        return isinstance(value, _StubBound)
-
-    Optimize = _StubOptimizer
-
-
-class _StubClosedCardinalityOptimizer(_StubOptimizer):
-    def maximize(self, expression: object) -> _StubObjective:
-        return _StubClosedObjective()
-
-
-class _StubClosedCardinalityZ3(_StubZ3):
-    Optimize = _StubClosedCardinalityOptimizer
-
-
-def _triangle_graph() -> SimpleUndirectedGraph:
-    return SimpleUndirectedGraph(
-        vertices=("a", "b", "c"),
-        edges=(("a", "b"), ("a", "c"), ("b", "c")),
-    )
-
-
-def test_closed_cardinality_is_exact_without_membership_objectives(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Independence exactness depends only on the closed cardinality bound."""
-
-    monkeypatch.setitem(sys.modules, "z3", _StubClosedCardinalityZ3())
-    result = z3_backend._solve_independence_number_values_kernel(
-        _triangle_graph(), IndependenceNumberBudget()
-    )
-    assert result.status == "EXACT"
-    assert result.optimum_value == result.upper_bound == 1
-    assert IndependenceNumberResult.model_validate(result.model_dump()) == result
-
-
-class _StubLexIncompleteOptimizer(_StubOptimizer):
-    """First Optimize closes cardinality; later instances leave lex open."""
-
-    _created = 0
-
-    def __init__(self) -> None:
-        type(self)._created += 1
-        self._phase = type(self)._created
-
-    def maximize(self, expression: object) -> _StubObjective:
-        if self._phase == 1:
-            return _StubClosedObjective()
-        return _StubObjective()
-
-    def check(self) -> int:
-        return _StubZ3.sat
-
-
-class _StubLexIncompleteZ3(_StubZ3):
-    Optimize = _StubLexIncompleteOptimizer
-
-
-def test_canonical_witness_requires_closed_lex_objectives(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setitem(sys.modules, "z3", _StubLexIncompleteZ3())
-    _StubLexIncompleteOptimizer._created = 0
-    result = z3_backend._solve_independence_number_values_kernel(
-        _triangle_graph(),
-        IndependenceNumberBudget(),
-        canonicalize_witness=True,
-    )
-    assert result.status == "UNKNOWN"
-    assert result.optimum_value is None
-    assert result.upper_bound == result.order == 3
-
-
-def test_sat_with_open_objective_bounds_reports_order_as_upper_bound(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An incomplete ``sat`` optimize still validates against the order bound.
-
-    Z3 can return ``sat`` with a feasible incumbent while its objective
-    bounds remain open, so the producing fallthrough must normalize the
-    upper bound to the independently safe graph order instead of echoing
-    the optimizer's intermediate estimate into the result.
-    """
-
-    monkeypatch.setitem(sys.modules, "z3", _StubZ3())
-    result = z3_backend._solve_independence_number_values_kernel(
-        _path_graph(), IndependenceNumberBudget()
-    )
-    assert result.status == "UNKNOWN"
-    assert result.optimum_value is None
-    assert result.incumbent_value == 2
-    assert result.lower_bound == 2
-    assert result.upper_bound == result.order == 3
-    assert IndependenceNumberResult.model_validate(result.model_dump()) == result
-
-
-def test_independence_worker_covers_encoding_and_solving(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    request = IndependenceNumberRequest(
-        graph=_path_graph(), resource_budget=IndependenceNumberBudget(wall_seconds=3)
-    )
-    expected = z3_backend._solve_independence_number_values_kernel(
-        request.graph, request.resource_budget
-    )
-    recorded: dict[str, object] = {}
-
-    def complete_worker(*args: object, **kwargs: object) -> BoundedProcessResult:
-        recorded["args"] = args
-        recorded.update(kwargs)
-        return _completed(
-            stdout=encode_worker_result_frame(
-                expected.model_dump(mode="json", exclude={"graph"})
-            )
-        )
-
-    monkeypatch.setattr(z3_backend, "run_bounded_process", complete_worker)
-
-    result = solve_independence_number(request)
-
-    assert result == expected
-    timeout_seconds = recorded["timeout_seconds"]
-    assert isinstance(timeout_seconds, float)
-    assert 0 < timeout_seconds <= 3
-    assert Path(str(recorded["cwd"])).name.startswith("jacobian-graph-independence-")
-    limits = recorded["resource_limits"]
-    assert isinstance(limits, ProcessResourceLimits)
-    assert limits.cpu_seconds == 3
-    assert limits.address_space_bytes == 1_536 * 1024 * 1024
-    assert limits.file_size_bytes == 1_024 * 1_024
-
-
 def test_independence_worker_failure_is_not_an_exact_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -519,25 +297,51 @@ def test_independence_worker_failure_is_not_an_exact_claim(
         solve_independence_number(IndependenceNumberRequest(graph=_path_graph()))
 
 
+def _substitute_search_frame(
+    monkeypatch: pytest.MonkeyPatch,
+    substitute: Callable[[dict[str, Any]], dict[str, Any]],
+) -> None:
+    def altered(*args: Any, **kwargs: Any) -> BoundedProcessResult:
+        completed = run_bounded_process(*args, **kwargs)
+        assert completed.returncode == 0
+        response = substitute(json.loads(completed.stdout)["result"])
+        return replace(completed, stdout=encode_worker_result_frame(response))
+
+    monkeypatch.setattr(z3_backend, "run_bounded_process", altered)
+
+
 def test_independence_worker_projection_cannot_replace_the_submitted_graph(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    request = IndependenceNumberRequest(graph=_path_graph())
-    result = solve_independence_number(request)
-    payload = result.model_dump(mode="json")
-    payload["graph"] = _graph(request.graph.vertices, (("a", "b"),)).model_dump(
-        mode="json"
+    graph = _path_graph()
+    foreign = _graph(graph.vertices, (("a", "b"),))
+    _substitute_search_frame(
+        monkeypatch, lambda claim: {**claim, "graph": foreign.model_dump(mode="json")}
     )
-    monkeypatch.setattr(
-        z3_backend,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(
-            stdout=encode_worker_result_frame(payload)
-        ),
-    )
-
     with pytest.raises(OperationBackendError):
-        solve_independence_number(request)
+        solve_independence_number(IndependenceNumberRequest(graph=graph))
+
+
+def test_incomplete_search_retains_a_checked_incumbent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def interrupt(claim: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "status": "INCOMPLETE",
+            "witness": claim["witness"],
+            "reason": "WALL_TIME",
+        }
+
+    _substitute_search_frame(monkeypatch, interrupt)
+    result = solve_independence_number(IndependenceNumberRequest(graph=_path_graph()))
+    assert result.status == "UNKNOWN"
+    assert result.optimum_value is None
+    assert result.witness_vertices == ("a", "c")
+    assert result.lower_bound == 2
+    assert result.upper_bound == result.order == 3
+    assert (
+        IndependenceNumberResult.model_validate_json(result.model_dump_json()) == result
+    )
 
 
 def test_native_result_does_not_inherit_canonical_output_limit() -> None:
@@ -571,47 +375,42 @@ def test_incomplete_tight_upper_bound_is_rejected() -> None:
         IndependenceNumberResult.model_validate(dumped)
 
 
-@pytest.mark.parametrize("labels", [("a", "b", "c"), ("b", "a", "c"), ("c", "b", "a")])
-def test_worker_cannot_promote_a_witness_below_a_source_lower_bound(
-    monkeypatch: pytest.MonkeyPatch, labels: tuple[str, str, str]
+@pytest.mark.parametrize(
+    ("cliques", "cycles"),
+    (
+        (((0, 1), (1, 2)), ()),
+        (((0, 1), (0, 1)), ()),
+        (((0, 1, 2),), ()),
+        ((), ((0, 1, 2),)),
+        (((0, 1, 3),), ()),
+    ),
+)
+def test_upper_bound_requires_disjoint_source_cliques_or_cycles(
+    monkeypatch: pytest.MonkeyPatch,
+    cliques: tuple[tuple[int, ...], ...],
+    cycles: tuple[tuple[int, ...], ...],
 ) -> None:
-    leaf, center, last_leaf = labels
-    graph = SimpleUndirectedGraph.model_validate(
-        {
-            "vertices": tuple(sorted(labels)),
-            "edges": tuple(
-                sorted(
-                    (tuple(sorted((leaf, center))), tuple(sorted((center, last_leaf))))
-                )
-            ),
+    graph = _path_graph()
+    assert (
+        solve_independence_number(IndependenceNumberRequest(graph=graph)).optimum_value
+        == 2
+    )
+
+    def overlap(claim: dict[str, Any]) -> dict[str, Any]:
+        # Every forged block bound excludes two vertices. The true optimum is two.
+        return {
+            **claim,
+            "witness": [0],
+            "upper": {"cliques": cliques, "cycles": cycles},
         }
-    )
-    request = IndependenceNumberRequest(graph=graph)
-    genuine = solve_independence_number(request)
-    assert genuine.optimum_value == 2
-    payload = genuine.model_dump(mode="json", exclude={"graph"})
-    payload.update(
-        optimum_value=1,
-        incumbent_value=1,
-        lower_bound=1,
-        upper_bound=1,
-        witness_vertices=[center],
-    )
-    monkeypatch.setattr(
-        z3_backend,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(
-            stdout=encode_worker_result_frame(payload)
-        ),
-    )
+
+    _substitute_search_frame(monkeypatch, overlap)
     with pytest.raises(OperationBackendError):
-        solve_independence_number(request)
+        solve_independence_number(IndependenceNumberRequest(graph=graph))
 
 
 @pytest.mark.parametrize("copies", (1, 4))
-def test_improving_one_component_refutes_a_feasible_optimum(
-    copies: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_improving_one_component_refutes_a_feasible_optimum(copies: int) -> None:
     vertices = tuple(f"{j}-{i}" for j in range(copies) for i in range(5))
     edges = tuple(
         (f"{j}-{left}", f"{j}-{right}")
@@ -648,21 +447,11 @@ def test_improving_one_component_refutes_a_feasible_optimum(
     assert not verify_independence_number(
         IndependenceNumberResult.model_validate_json(json.dumps(payload))
     )
-    payload.pop("graph")
-    monkeypatch.setattr(
-        z3_backend,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(
-            stdout=encode_worker_result_frame(payload)
-        ),
-    )
-    with pytest.raises(OperationBackendError):
-        solve_independence_number(request)
 
 
 @pytest.mark.parametrize("pendant_pairs", (0, 56))
-def test_worker_rejects_suboptimal_claim_on_a_graph_with_leaves(
-    pendant_pairs: int, monkeypatch: pytest.MonkeyPatch
+def test_verifier_refutes_a_suboptimal_claim_on_a_graph_with_leaves(
+    pendant_pairs: int,
 ) -> None:
     vertices = tuple(f"v{i:03}" for i in range(15 + 2 * pendant_pairs))
     core_edges = {
@@ -692,7 +481,7 @@ def test_worker_rejects_suboptimal_claim_on_a_graph_with_leaves(
     assert genuine.optimum_value == 8 + pendant_pairs
     smaller = tuple(vertices[i] for i in (1, 4, 5, 7, 9, 11, 13)) + vertices[16::2]
     assert set(combinations(smaller, 2)).isdisjoint(edges)
-    payload = genuine.model_dump(mode="json", exclude={"graph"})
+    payload = genuine.model_dump(mode="json")
     payload.update(
         optimum_value=len(smaller),
         incumbent_value=len(smaller),
@@ -700,15 +489,9 @@ def test_worker_rejects_suboptimal_claim_on_a_graph_with_leaves(
         upper_bound=len(smaller),
         witness_vertices=smaller,
     )
-    monkeypatch.setattr(
-        z3_backend,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(
-            stdout=encode_worker_result_frame(payload)
-        ),
+    assert not verify_independence_number(
+        IndependenceNumberResult.model_validate(payload)
     )
-    with pytest.raises(OperationBackendError):
-        solve_independence_number(request)
 
 
 def _cycle_labels(order: int, prefix: str) -> tuple[str, ...]:
@@ -724,12 +507,38 @@ def _cycle_labels(order: int, prefix: str) -> tuple[str, ...]:
     return tuple(labels[i] for i in range(order))
 
 
+def test_worker_cannot_claim_a_suboptimal_independent_set_on_a_chorded_cycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cycle = _cycle_labels(17, "v")
+    pairs = (*pairwise((*cycle, cycle[0])), (cycle[1], cycle[4]))
+    graph = _graph(
+        tuple(sorted(cycle)), tuple(sorted((min(x, y), max(x, y)) for x, y in pairs))
+    )
+    request = IndependenceNumberRequest(graph=graph)
+    # The cycle forces an upper bound of eight, attained without using the chord.
+    alternate = tuple(sorted(cycle[:-1:2]))
+    smaller = sorted(cycle[::3])
+    assert len(alternate) == 8 and len(smaller) == 6
+    assert set(graph.edges).isdisjoint(combinations(alternate, 2))
+    assert set(graph.edges).isdisjoint(combinations(smaller, 2))
+    assert solve_independence_number(request).optimum_value == len(alternate)
+
+    def substitute_witness(claim: dict[str, Any]) -> dict[str, Any]:
+        indices = [graph.vertices.index(label) for label in smaller]
+        return {**claim, "witness": indices}
+
+    _substitute_search_frame(monkeypatch, substitute_witness)
+    with pytest.raises(OperationBackendError):
+        solve_independence_number(request)
+
+
 @pytest.mark.parametrize(
     ("order", "structure"),
     [(17, "cycle"), (125, "cycle"), (17, "joined_cycles"), (17, "mixed_cores")],
 )
-def test_worker_checks_cycle_components_after_leaf_reduction(
-    order: int, structure: str, monkeypatch: pytest.MonkeyPatch
+def test_verifier_checks_cycle_components_after_leaf_reduction(
+    order: int, structure: str
 ) -> None:
     cycles = [_cycle_labels(order, "a")]
     if structure != "cycle":
@@ -760,7 +569,7 @@ def test_worker_checks_cycle_components_after_leaf_reduction(
     assert len(claimed) < expected
     assert all(not set(edge).issubset(claimed) for edge in graph.edges)
 
-    payload = genuine.model_dump(mode="json", exclude={"graph"})
+    payload = genuine.model_dump(mode="json")
     payload.update(
         optimum_value=len(claimed),
         incumbent_value=len(claimed),
@@ -768,15 +577,9 @@ def test_worker_checks_cycle_components_after_leaf_reduction(
         upper_bound=len(claimed),
         witness_vertices=sorted(claimed),
     )
-    monkeypatch.setattr(
-        z3_backend,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(
-            stdout=encode_worker_result_frame(payload)
-        ),
+    assert not verify_independence_number(
+        IndependenceNumberResult.model_validate(payload)
     )
-    with pytest.raises(OperationBackendError):
-        solve_independence_number(request)
 
 
 def test_explicit_verifier_proves_and_refutes_large_nonbipartite_optima(

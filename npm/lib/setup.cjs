@@ -267,8 +267,7 @@ async function buildPlan(clientIds, home, version, force) {
   return { plan, runtime, detected, changes: await plannedChanges(plan) };
 }
 
-async function writeAtomic(filePath, content) {
-  const selectedPath = await resolveFilePath(filePath);
+async function writeAtomic(selectedPath, content) {
   await fs.mkdir(path.dirname(selectedPath), { recursive: true });
   const originalMode = await fs.stat(selectedPath).then(
     (stat) => stat.mode & 0o777,
@@ -294,13 +293,37 @@ async function writeAtomic(filePath, content) {
   }
 }
 
-async function restore(filePath, original) {
-  if (original === null) {
-    await fs.unlink(filePath).catch((error) => {
-      if (error.code !== "ENOENT") throw error;
-    });
-  } else {
-    await writeAtomic(filePath, original);
+async function restore(entry) {
+  const current = await readOptional(entry.path);
+  if (current === entry.original) return;
+  if (current !== entry.updated) throw new SetupError("changed since setup wrote it");
+
+  // Capture the actual directory entry. Install a replacement only if that
+  // name is still free, leaving any concurrent save at its chosen path.
+  const directory = await fs.mkdtemp(`${entry.path}.jacobian-rollback-`);
+  const displaced = path.join(directory, "displaced");
+  let preserve = false;
+  try {
+    await fs.rename(entry.path, displaced);
+    preserve = true;
+    const stat = await fs.lstat(displaced);
+    if (!stat.isFile() || await readOptional(displaced) !== entry.updated) {
+      await fs.link(displaced, entry.path);
+      preserve = false;
+      throw new SetupError("changed since setup wrote it");
+    }
+    if (entry.original !== null) {
+      const original = path.join(directory, "original");
+      await fs.writeFile(original, entry.original, { flag: "wx", mode: 0o600 });
+      await fs.chmod(original, stat.mode & 0o777);
+      await fs.link(original, entry.path);
+    }
+    preserve = false;
+  } catch (error) {
+    if (preserve) throw new SetupError(`${error.message}; recovery files: ${directory}`);
+    throw error;
+  } finally {
+    if (!preserve) await fs.rm(directory, { recursive: true, force: true });
   }
 }
 
@@ -326,15 +349,19 @@ async function plannedChanges(plan) {
   return [...changes.values()];
 }
 
-async function applyPlan(changes) {
-  const applied = [];
+async function verifyClientPaths(changes) {
   for (const change of changes) {
-    for (const path of change.paths) {
-      if (await resolveFilePath(path) !== change.path) {
-        throw new SetupError(`configuration changed after preflight: ${path}`);
+    for (const clientPath of change.paths) {
+      if (await resolveFilePath(clientPath) !== change.path) {
+        throw new SetupError(`configuration changed after preflight: ${clientPath}`);
       }
     }
   }
+}
+
+async function applyPlan(changes) {
+  const applied = [];
+  await verifyClientPaths(changes);
   try {
     for (const entry of changes) {
       if (entry.updated === null) continue;
@@ -345,8 +372,9 @@ async function applyPlan(changes) {
       await writeAtomic(entry.path, entry.updated);
       applied.push(entry);
     }
+    await verifyClientPaths(changes);
     for (const entry of changes) {
-      if (entry.updated !== null && (await readOptional(entry.path)) !== entry.updated) {
+      if ((await readOptional(entry.path)) !== (entry.updated ?? entry.original)) {
         throw new SetupError(`could not verify configuration after write: ${entry.path}`);
       }
     }
@@ -354,10 +382,7 @@ async function applyPlan(changes) {
     const rollbackErrors = [];
     for (const entry of applied.reverse()) {
       try {
-        const current = await readOptional(entry.path);
-        if (current === entry.original) continue;
-        if (current !== entry.updated) throw new SetupError("changed since setup wrote it");
-        await restore(entry.path, entry.original);
+        await restore(entry);
       } catch (rollbackError) {
         rollbackErrors.push(`${entry.path}: ${rollbackError.message}`);
       }
@@ -367,7 +392,6 @@ async function applyPlan(changes) {
     }
     throw error;
   }
-
 }
 
 function renderPreflight(plan, runtime, force) {

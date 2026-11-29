@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -361,8 +361,8 @@ test("setup creates private files under a permissive umask", { skip: process.pla
   }
 });
 
-for (const existing of [false, true]) {
-  test(`setup rollback preserves an independent edit after ${existing ? "updating" : "creating"} a config`, async () => {
+for (const [existing, timing] of [[false, "before"], [true, "before"], [false, "during"], [true, "during"], [true, "competing"]]) {
+  test(`setup preserves a concurrent save ${timing} rollback of a ${existing ? "replaced" : "new"} config`, async () => {
     const base = await mkdtemp(join(tmpdir(), "jacobian-setup-rollback-"));
     try {
       const env = await setupEnvironment(base);
@@ -376,11 +376,22 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const rename = fs.rename;
 let edited = false;
+const readFile = fs.readFile;
+fs.readFile = async (file, ...args) => {
+  const bytes = await readFile(file, ...args);
+  if (edited && path.basename(file) === ".claude.json" && process.env.SAVE_TIMING !== "before") {
+    await fs.writeFile(file, '{"editor":true}');
+  }
+  if (edited && path.basename(file) === "displaced" && process.env.SAVE_TIMING === "competing") {
+    await fs.writeFile(path.join(process.env.HOME, ".claude.json"), '{"newer":true}');
+  }
+  return bytes;
+};
 fs.rename = async (from, to) => {
   await rename(from, to);
   if (!edited && path.basename(to) === ".claude.json") {
     edited = true;
-    await fs.writeFile(to, '{"editor":true}');
+    if (process.env.SAVE_TIMING === "before") await fs.writeFile(to, '{"editor":true}');
     const skill = path.join(process.env.HOME, ".claude", "skills", "jacobian-math", "SKILL.md");
     await fs.mkdir(path.dirname(skill), { recursive: true });
     await fs.writeFile(skill, "independent skill");
@@ -388,10 +399,17 @@ fs.rename = async (from, to) => {
 };
 `);
       const result = runCarrier(["setup", "--claude", "--yes", "--json"], {
-        ...env, NODE_OPTIONS: `--require=${preload}`,
+        ...env, SAVE_TIMING: timing, NODE_OPTIONS: `--require=${preload}`,
       });
       assert.equal(result.status, 1);
-      assert.equal(await readFile(config, "utf8"), '{"editor":true}');
+      if (timing === "competing") {
+        assert.equal(await readFile(config, "utf8"), '{"newer":true}');
+        const [backup] = (await readdir(env.HOME)).filter(name => name.startsWith(".claude.json.jacobian-rollback-"));
+        assert.ok(backup && result.stderr.includes(backup));
+        assert.equal(await readFile(join(env.HOME, backup, "displaced"), "utf8"), '{"editor":true}');
+      } else {
+        assert.equal(await readFile(config, "utf8"), '{"editor":true}');
+      }
       assert.equal(await readFile(skill, "utf8"), "independent skill");
       assert.match(result.stderr, /rollback requires recovery/);
     } finally {
@@ -399,6 +417,42 @@ fs.rename = async (from, to) => {
     }
   });
 }
+
+test("setup verifies the path the client will read after writes", async () => {
+  const base = await mkdtemp(join(tmpdir(), "jacobian-repoint-"));
+  try {
+    const env = await setupEnvironment(base);
+    const link = join(env.HOME, ".claude.json");
+    const first = join(base, "first.json");
+    const second = join(base, "second.json");
+    await mkdir(env.HOME, { recursive: true });
+    await writeFile(first, "{}");
+    await writeFile(second, '{"editor":true}');
+    await symlink(first, link);
+    const preload = join(base, "repoint.cjs");
+    await writeFile(preload, `
+const fs = require("node:fs/promises");
+const rename = fs.rename;
+fs.rename = async (from, to) => {
+  await rename(from, to);
+  if (to === process.env.FIRST) {
+    await fs.unlink(process.env.CLIENT_PATH);
+    await fs.symlink(process.env.SECOND, process.env.CLIENT_PATH);
+  }
+};
+`);
+    const result = runCarrier(["setup", "--claude", "--yes", "--json"], {
+      ...env, CLIENT_PATH: link, FIRST: await realpath(first),
+      SECOND: second, NODE_OPTIONS: `--require=${preload}`,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(await readFile(first, "utf8"), "{}");
+    assert.equal(await readFile(link, "utf8"), '{"editor":true}');
+    assert.equal(await readlink(link), second);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
 
 test("setup leaves an existing temporary-name collision untouched", async () => {
   const base = await mkdtemp(join(tmpdir(), "jacobian-carrier-setup-temp-collision-"));

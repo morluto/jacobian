@@ -182,7 +182,10 @@ class FiniteAbelianSubset(StrictModel):
     def canonicalize_elements(self) -> Self:
         # The group model does not revalidate already-constructed instances, so a
         # native model_copy can carry an invalid modulus into residue reduction.
-        group = FiniteAbelianProductGroup.model_validate(self.group)
+        # Reconstruct through the constructor so field constraints run;
+        # model_validate(instance) would only rerun the after-validator and still
+        # accept a non-integer modulus.
+        group = FiniteAbelianProductGroup(moduli=self.group.moduli)
         object.__setattr__(self, "group", group)
         object.__setattr__(
             self,

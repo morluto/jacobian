@@ -158,3 +158,13 @@ def test_subset_revalidates_a_forged_parent_group(moduli: tuple[int, ...]) -> No
     with pytest.raises(ValidationError) as exc_info:
         FiniteAbelianSubset(group=forged, elements=((0,) * len(moduli),))
     assert error_code(exc_info.value) == "finite_abelian_group.modulus_range"
+
+
+def test_subset_revalidates_a_non_integer_parent_modulus() -> None:
+    forged = FiniteAbelianProductGroup(moduli=(3,)).model_copy(
+        update={"moduli": (2.5,)}
+    )
+
+    with pytest.raises(ValidationError) as exc_info:
+        FiniteAbelianSubset(group=forged, elements=((3,),))
+    assert error_code(exc_info.value) == "int_type"

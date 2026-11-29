@@ -112,3 +112,24 @@ def test_rational_map_individual_coefficient_height(digits: int) -> None:
     else:
         with pytest.raises(ValidationError, match="128-digit bound"):
             RationalFunctionMap.model_validate_json(json.dumps(source), strict=True)
+
+
+def test_map_preflight_stops_parsing_coefficients_when_aggregate_work_is_exhausted() -> (
+    None
+):
+    term = {"coefficient": {"num": "1" + "0" * 32767, "den": "1"}, "exponents": [0]}
+    unsupported = {"coefficient": {"num": "invalid", "den": "1"}, "exponents": [0]}
+    unit = {"coefficient": {"num": "1", "den": "1"}, "exponents": [0]}
+    source = {
+        "source_variables": ["x"],
+        "target_coordinates": ["y"],
+        "components": [
+            {
+                "variables": ["x"],
+                "numerator": {"terms": [term] * 100 + [unsupported]},
+                "denominator": {"terms": [unit]},
+            }
+        ],
+    }
+    with pytest.raises(ValidationError, match=f"{MAX_RATIONAL_MAP_SOURCE_BITS:,}-bit"):
+        RationalFunctionMap.model_validate(source)

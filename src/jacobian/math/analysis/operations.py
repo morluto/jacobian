@@ -11,7 +11,11 @@ from jacobian._execution import request_checkpoint
 from jacobian._flint import flint_workprec
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.analysis._adaptive_range_enclosure import adaptive_range_enclosure
-from jacobian.math.analysis._arb import arb_source_interval, dyadic_endpoints
+from jacobian.math.analysis._arb import (
+    arb_source_interval,
+    dyadic_endpoints,
+    finite_ball_bounds,
+)
 from jacobian.math.analysis._expression_enclosure import (
     IntervalExpressionEnclosureResult,
 )
@@ -182,24 +186,14 @@ def expression_enclosure(
             )
             request_checkpoint("after Arb point result construction")
             return enclosure
-        lower_mantissa, lower_exponent = result.lower().man_exp()
-        upper_mantissa, upper_exponent = result.upper().man_exp()
-        exact = bool(result.is_exact())
-        relative_accuracy_bits = None if exact else int(result.rel_accuracy_bits())
-        endpoints = dyadic_endpoints(
-            lower_mantissa, lower_exponent, upper_mantissa, upper_exponent
-        )
-    if endpoints is None:
-        raise RuntimeError(
-            "Arb produced finite endpoints outside the interoperable dyadic exponent range"
-        )
+        lower, upper, relative_accuracy_bits = finite_ball_bounds(result)
     enclosure = IntervalExpressionEnclosureResult(
         status="ENCLOSED",
         precision_bits=precision_bits,
-        lower=endpoints[0],
-        upper=endpoints[1],
+        lower=lower,
+        upper=upper,
         relative_accuracy_bits=relative_accuracy_bits,
-        exact=exact,
+        exact=relative_accuracy_bits is None,
         detail="Arb returned an outward-rounded enclosure with exact dyadic endpoints.",
     )
     request_checkpoint("after Arb point result construction")

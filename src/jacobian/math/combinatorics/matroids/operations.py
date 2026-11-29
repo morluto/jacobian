@@ -8,6 +8,7 @@ from jacobian.catalog.models import (
 )
 from jacobian.math.combinatorics.matroids._models import (
     MAX_GROUND_AXIS_CODEPOINTS,
+    MAX_GROUND_SIZE,
     MAX_INDEPENDENT_SET_OUTPUT_UNITS,
     MAX_SPLIT_WEIGHT_DIGITS,
     MAX_WEIGHT_DIGITS,
@@ -128,7 +129,7 @@ def matroid_closure(
     """
     canonical_subset = tuple(subset)
     try:
-        validate_subset_indices(matroid, list(canonical_subset))
+        validate_subset_indices(matroid, canonical_subset)
     except ValueError as exc:
         raise OperationDomainValidationError(
             location=("subset",),
@@ -157,6 +158,14 @@ def closure_result(
 def verify_closure(claim: MatroidClosureResult) -> bool:
     """Verify a serialized closure and rank against its retained matroid."""
 
+    if (
+        type(claim) is not MatroidClosureResult
+        or type(claim.rank) is not int
+        or type(claim.closure) is not tuple
+        or len(claim.closure) > MAX_GROUND_SIZE
+        or any(type(index) is not int for index in claim.closure)
+    ):
+        return False
     try:
         return closure_result(claim.matroid, claim.subset) == claim
     except OperationResourceAdmissionError:

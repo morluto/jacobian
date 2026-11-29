@@ -174,7 +174,7 @@ class MatroidWeightFunction(StrictModel):
         return self
 
 
-def validate_subset_indices(matroid: LinearMatroid, subset: Any) -> None:
+def validate_subset_indices(matroid: LinearMatroid, subset: tuple[int, ...]) -> None:
     """Shared closure-subset admission: in-range and distinct indices.
 
     Used by both the wire request model and the native entry point so a
@@ -182,6 +182,8 @@ def validate_subset_indices(matroid: LinearMatroid, subset: Any) -> None:
     (negative indexing must not select columns).
     """
     for idx in subset:
+        if type(idx) is not int:
+            raise ValueError("subset indices must be integers")
         if not (0 <= idx < matroid.ground_size):
             raise ValueError("subset indices must be in 0..n-1")
     if len(set(subset)) != len(subset):

@@ -173,6 +173,27 @@ class TestClosure:
         with pytest.raises(ValueError, match="distinct"):
             matroid_closure(m, [0, 0])
 
+    @pytest.mark.parametrize("row", [(0, 0), (0, 1)])
+    def test_native_subset_and_claim_indices_are_exact_integers(
+        self, row: tuple[int, ...]
+    ) -> None:
+        matroid = _matroid(2, [row], 2)
+        good = closure_result(matroid, (1,))
+        assert operations.verify_closure(good)
+        for index in (True, 0.5, 1.0):
+            subset = cast(tuple[int, ...], (index,))
+            with pytest.raises(OperationDomainValidationError, match="integers"):
+                matroid_closure(matroid, subset)
+            assert not operations.verify_closure(
+                good.model_copy(update={"subset": subset})
+            )
+        assert not operations.verify_closure(
+            good.model_copy(update={"rank": bool(good.rank)})
+        )
+        assert not operations.verify_closure(
+            good.model_copy(update={"closure": tuple(map(bool, good.closure))})
+        )
+
     def test_seven_by_105_closure_uses_result_sensitive_rank_work(self) -> None:
         rows = tuple(
             tuple(int(column % 7 == row) for column in range(105)) for row in range(7)

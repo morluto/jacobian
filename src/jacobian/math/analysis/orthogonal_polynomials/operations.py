@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
+from itertools import pairwise
 from math import gcd
 from typing import Literal
 
@@ -385,71 +386,32 @@ def verify_definiteness(family: OrthogonalPolynomialFamily) -> bool:
     ) and family.is_positive_definite == all(norm > 0 for norm in norms)
 
 
-def _require_quasi_definite_family(family: OrthogonalPolynomialFamily) -> None:
-    """Recurrence ratios divide by every squared norm except the terminal
-    one: ``beta_k = h_k / h_{k-1}`` for k >= 1 uses p_0..p_{n-2} as
-    denominators, and ``alpha`` reads adjacent polynomial coefficients. A
-    vanishing terminal norm therefore leaves the recurrence exactly defined,
-    while any interior zero norm would leak a division failure from execution.
-
-    Degenerate canonical families remain authorable values for composition;
-    each consuming operation rejects them at admission. This guard keeps the
-    native path on the same admitted domain as the published operation.
-    """
-    polynomials = family.polynomials[:-1]
-    if any(term.squared_norm.as_fraction() == 0 for term in polynomials):
-        raise MomentsOrthogonalAdmissionError(
-            "zero_norm",
-            "recurrence coefficients require every non-terminal squared "
-            "norm to be nonzero",
-        )
-
-
-def recurrence_coefficients_from_family(
+def recurrence_coefficients(
     family: OrthogonalPolynomialFamily,
 ) -> ThreeTermRecurrence:
-    """Domain kernel: three-term recurrence coefficients of one family.
+    """Recover alpha from adjacent monic polynomials and beta from norm ratios.
 
-    p_{k+1}(x) = (x - alpha_k) p_k(x) - beta_k p_{k-1}(x)
-
-    ``alpha`` carries only coefficients determined by adjacent polynomials:
-    reading ``x*p_k = p_{k+1} + alpha_k p_k + beta_k p_{k-1}`` requires both
-    ``p_k`` and ``p_{k+1}``, so the terminal ``alpha_{n-1}`` - which would
-    need ``p_n`` or additional moments - is omitted.  ``beta[0]`` is an
-    unused placeholder; ``beta[k] = <p_k,p_k>/<p_{k-1},p_{k-1}>`` for k >= 1.
+    The last polynomial supplies the final beta numerator. Alpha is determined
+    only where the next polynomial is present.
     """
-    _require_quasi_definite_family(family)
-    polys = family.polynomials
-    n = len(polys)
-
-    def poly_to_frac_list(p: OrthogonalPolynomialTerm) -> list[Fraction]:
-        return [_to_fraction(c) for c in p.coefficients]
+    polynomials = family.polynomials
+    if any(term.squared_norm.num == 0 for term in polynomials[:-1]):
+        raise MomentsOrthogonalAdmissionError(
+            "zero_norm",
+            "recurrence coefficients require every non-terminal squared norm to be nonzero",
+        )
 
     alphas: list[Fraction] = []
-    betas: list[Fraction] = [Fraction(0)]
-
-    for k in range(n):
-        squared_norm_k = _to_fraction(polys[k].squared_norm)
-        if k > 0:
-            betas.append(squared_norm_k / _to_fraction(polys[k - 1].squared_norm))
-
-        if k + 1 >= n:
-            # alpha_k cannot be recovered without p_{k+1}; omit it rather
-            # than inventing a terminal coefficient.
-            break
-
-        p_k = poly_to_frac_list(polys[k])
-        p_next = poly_to_frac_list(polys[k + 1])
-
-        x_pk: list[Fraction] = [Fraction(0)] * (len(p_k) + 1)
-        for i in range(len(p_k)):
-            x_pk[i + 1] = p_k[i]
-
-        residual = [
-            x_pk[i] - (p_next[i] if i < len(p_next) else Fraction(0))
-            for i in range(len(x_pk))
-        ]
-        alphas.append(residual[k])
+    betas = [Fraction(0)]
+    for current, following in pairwise(polynomials):
+        # Compare the coefficient of x^k in x*p_k = p_(k+1) + alpha_k*p_k + beta_k*p_(k-1).
+        subleading = (
+            current.coefficients[-2].as_fraction() if current.degree else Fraction(0)
+        )
+        alphas.append(subleading - following.coefficients[-2].as_fraction())
+        betas.append(
+            following.squared_norm.as_fraction() / current.squared_norm.as_fraction()
+        )
 
     # Norm ratios can be mathematically valid yet exceed the canonical
     # result range; measure the exact Fraction height before conversion.
@@ -498,7 +460,7 @@ def _kernel_coefficient_matrix(
     return coefficients
 
 
-def christoffel_darboux_kernel_from_family(
+def christoffel_darboux_kernel(
     family: OrthogonalPolynomialFamily, degree: int
 ) -> ChristoffelDarbouxKernel:
     """Domain kernel: the bivariate Christoffel-Darboux kernel K_m(x,y).
@@ -638,7 +600,7 @@ def _admit_gaussian_quadrature(
     return nodes, weights
 
 
-def gaussian_quadrature_rule_from_prefix(
+def gaussian_quadrature_rule(
     prefix: MomentFunctionalPrefix, order: int
 ) -> GaussianQuadratureRule:
     """Construct one admitted exact Gaussian quadrature rule."""
@@ -955,35 +917,11 @@ def orthogonal_polynomials(
     return orthogonal_polynomials_from_moments(moments, max_degree, prefix.variable)
 
 
-def recurrence_coefficients(
-    family: OrthogonalPolynomialFamily,
-) -> ThreeTermRecurrence:
-    """Return exact three-term recurrence coefficients for one family."""
-
-    return recurrence_coefficients_from_family(family)
-
-
-def christoffel_darboux_kernel(
-    family: OrthogonalPolynomialFamily, degree: int
-) -> ChristoffelDarbouxKernel:
-    """Return the exact Christoffel-Darboux kernel through ``degree``."""
-
-    return christoffel_darboux_kernel_from_family(family, degree)
-
-
 def jacobi_matrix(family: OrthogonalPolynomialFamily) -> JacobiMatrix:
     """Return the admitted finite Jacobi matrix of one orthogonal family."""
 
     coefficients = require_jacobi_matrix_admission(family)
     return jacobi_matrix_from_family(family, coefficients)
-
-
-def gaussian_quadrature_rule(
-    prefix: MomentFunctionalPrefix, order: int
-) -> GaussianQuadratureRule:
-    """Return the admitted exact Gaussian quadrature rule of one moment prefix."""
-
-    return gaussian_quadrature_rule_from_prefix(prefix, order)
 
 
 __all__ = [

@@ -307,20 +307,21 @@ def test_conversion_rejects_indexed_edge_without_source_inverse_image() -> None:
 
 
 @pytest.mark.parametrize(
-    "edges",
+    "forged",
     [
-        (("b", "a"),),
-        (("a", "missing"),),
+        SimpleUndirectedGraph.model_construct(vertices=("a", "b"), edges=(("b", "a"),)),
+        SimpleUndirectedGraph.model_construct(
+            vertices=("a", "b"), edges=(("a", "missing"),)
+        ),
+        SimpleUndirectedGraph.model_construct(vertices=("a", "b"), edges=[("a", "b")]),
+        SimpleUndirectedGraph.model_construct(vertices=("a", "b"), edges=(["a", "b"],)),
+        SimpleUndirectedGraph.model_construct(vertices=["a", "b"], edges=(("a", "b"),)),
+        SimpleUndirectedGraph.model_construct(vertices=("a", "b")),
     ],
 )
 def test_conversion_rejects_forged_noncanonical_source_graph(
-    edges: tuple[tuple[str, str], ...],
+    forged: SimpleUndirectedGraph,
 ) -> None:
-    forged = SimpleUndirectedGraph.model_construct(
-        vertices=("a", "b"),
-        edges=edges,
-    )
-
     with pytest.raises(ValidationError) as exc_info:
         IndexedSimpleUndirectedGraphConversion(
             source_graph=forged,
@@ -332,10 +333,8 @@ def test_conversion_rejects_forged_noncanonical_source_graph(
         )
 
     first_error = exc_info.value.errors()[0]
-    assert first_error["loc"][:1] == ("source_graph",)
-    assert (
-        first_error["type"] == "graph.edges_must_contain_two_declared_vertices_in_orde"
-    )
+    assert first_error["loc"] == ("source_graph",)
+    assert first_error["type"] == "graph.indexing_map_source_must_be_canonical"
 
 
 def test_conversion_round_trips_without_custom_serialization() -> None:

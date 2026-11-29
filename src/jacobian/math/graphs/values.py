@@ -5,7 +5,15 @@ from __future__ import annotations
 import unicodedata
 from typing import Annotated, Literal, Self
 
-from pydantic import ConfigDict, Field, StrictInt, StringConstraints, model_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    StrictInt,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel
@@ -236,6 +244,21 @@ class IndexedSimpleUndirectedGraphConversion(StrictModel):
             "indices are exactly 0..vertex_count-1."
         ),
     )
+
+    @field_validator("source_graph", mode="before")
+    @classmethod
+    def require_canonical_source_graph(cls, value: object) -> object:
+        if not isinstance(value, SimpleUndirectedGraph):
+            return value
+        try:
+            return SimpleUndirectedGraph.model_validate(
+                {"vertices": value.vertices, "edges": value.edges}, strict=True
+            )
+        except (AttributeError, TypeError, ValidationError) as exc:
+            raise PydanticCustomError(
+                "graph.indexing_map_source_must_be_canonical",
+                "source_graph must be a canonical SimpleUndirectedGraph",
+            ) from exc
 
     @model_validator(mode="after")
     def require_source_order_indexing(self) -> Self:

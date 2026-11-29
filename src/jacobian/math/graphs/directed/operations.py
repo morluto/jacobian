@@ -30,6 +30,12 @@ def _build_digraph(graph: DirectedGraph) -> nx.DiGraph[int]:
 
 
 def _admit_directed_graph(graph: DirectedGraph) -> None:
+    if type(graph.vertex_count) is not int or graph.vertex_count < 1:
+        raise OperationDomainValidationError(
+            location=("graph", "vertex_count"),
+            code="graph.invalid_vertex_count",
+            message="vertex count must be a positive integer",
+        )
     if graph.vertex_count > MAX_DIRECTED_OPERATION_VERTICES:
         raise OperationDomainValidationError(
             location=("graph", "vertex_count"),
@@ -38,6 +44,12 @@ def _admit_directed_graph(graph: DirectedGraph) -> None:
                 "directed graph operation supports at most "
                 f"{MAX_DIRECTED_OPERATION_VERTICES} vertices"
             ),
+        )
+    if not isinstance(graph.edges, tuple):
+        raise OperationDomainValidationError(
+            location=("graph", "edges"),
+            code="graph.invalid_directed_edges",
+            message="native graph edges must be an immutable tuple",
         )
     if len(graph.edges) > MAX_DIRECTED_OPERATION_EDGES:
         raise OperationDomainValidationError(
@@ -49,6 +61,17 @@ def _admit_directed_graph(graph: DirectedGraph) -> None:
             ),
         )
 
+    try:
+        if any(not isinstance(edge, tuple) or len(edge) != 2 for edge in graph.edges):
+            raise ValueError("native edges must be integer pairs")
+        DirectedGraph.model_validate(vars(graph), strict=True)
+    except ValueError as error:
+        raise OperationDomainValidationError(
+            location=("graph", "edges"),
+            code="graph.invalid_directed_edges",
+            message=str(error),
+        ) from error
+
 
 def reachability(graph: DirectedGraph, source: int) -> ReachabilityResult:
     """Determine which vertices are reachable from the source vertex.
@@ -57,7 +80,7 @@ def reachability(graph: DirectedGraph, source: int) -> ReachabilityResult:
     vertex. The source itself is always considered reachable.
     """
     _admit_directed_graph(graph)
-    if not 0 <= source < graph.vertex_count:
+    if type(source) is not int or not 0 <= source < graph.vertex_count:
         raise OperationDomainValidationError(
             location=("source",),
             code="graph.source_must_be_in_0_graph_vertex_count_1",
@@ -157,46 +180,43 @@ def dag_longest_path(graph: DirectedGraph) -> DagLongestPathResult:
         )
     topo_order = list(nx.topological_sort(g))
 
-    # longest_from[v] = (edge_count, path_from_v) for the best path starting
-    # at vertex v.  Iterate in reverse topological order so all successors
-    # are resolved before their predecessors.
-    longest_from: dict[int, tuple[int, list[int]]] = {}
-    for v in reversed(topo_order):
-        best_edges = 0
-        best_path: list[int] = [v]
-        for w in g.successors(v):
-            cand_edges, cand_path = longest_from[w]
-            if cand_edges + 1 > best_edges or (
-                cand_edges + 1 == best_edges and [v, *cand_path] < best_path
-            ):
-                best_edges = cand_edges + 1
-                best_path = [v, *cand_path]
-        longest_from[v] = (best_edges, best_path)
+    # For equally long suffixes, the first distinct successor determines
+    # the lexicographic order. Reconstruct just the winning path.
+    lengths: dict[int, int] = {}
+    successors: dict[int, int] = {}
+    for vertex in reversed(topo_order):
+        next_vertex = min(
+            g.successors(vertex), key=lambda w: (-lengths[w], w), default=None
+        )
+        if next_vertex is None:
+            lengths[vertex] = 0
+        else:
+            successors[vertex] = next_vertex
+            lengths[vertex] = 1 + lengths[next_vertex]
 
-    # Find the global maximum, breaking ties by the lexicographically least
-    # vertex sequence.
-    best_edge_count = -1
-    best_vertex_sequence: list[int] = []
-    for v in topo_order:
-        cand_edges, cand_path = longest_from[v]
-        if cand_edges > best_edge_count or (
-            cand_edges == best_edge_count and cand_path < best_vertex_sequence
-        ):
-            best_edge_count = cand_edges
-            best_vertex_sequence = cand_path
-
+    first = min(topo_order, key=lambda v: (-lengths[v], v))
+    path = [first]
+    while path[-1] in successors:
+        path.append(successors[path[-1]])
     return DagLongestPathResult._from_kernel(
         status="ACYCLIC",
-        maximum_edge_count=best_edge_count,
-        path=tuple(best_vertex_sequence),
+        maximum_edge_count=lengths[first],
+        path=tuple(path),
         source=graph,
     )
+
+
+def _partition_has_order(components: tuple[tuple[int, ...], ...], order: int) -> bool:
+    return len(components) <= order and sum(map(len, components)) == order
 
 
 def verify_reachability(claim: ReachabilityResult) -> bool:
     """Check the source-bound reachability partition without trusting summaries."""
     try:
         _admit_directed_graph(claim.graph)
+        if len(claim.reachable) + len(claim.unreachable) != claim.graph.vertex_count:
+            return False
+        ReachabilityResult.model_validate(vars(claim), strict=True)
         g = _build_digraph(claim.graph)
         reachable = frozenset(nx.descendants(g, claim.source)) | {claim.source}
         unreachable = frozenset(g.nodes) - reachable
@@ -213,6 +233,9 @@ def verify_strongly_connected_components(
     """Check that the retained components are exactly the graph's SCCs."""
     try:
         _admit_directed_graph(claim.graph)
+        if not _partition_has_order(claim.components, claim.graph.vertex_count):
+            return False
+        StronglyConnectedComponentsResult.model_validate(vars(claim), strict=True)
         expected = {
             frozenset(component)
             for component in nx.strongly_connected_components(
@@ -229,6 +252,15 @@ def verify_condensation(claim: CondensationResult) -> bool:
     """Check SCC components and the exact edge relation of a condensation."""
     try:
         _admit_directed_graph(claim.graph)
+        if len(claim.edges) > len(claim.graph.edges) or not _partition_has_order(
+            claim.components, claim.graph.vertex_count
+        ):
+            return False
+        if any(
+            type(e.source) is not int or type(e.target) is not int for e in claim.edges
+        ):
+            return False
+        CondensationResult.model_validate(vars(claim), strict=True)
         graph = _build_digraph(claim.graph)
         expected_components = tuple(nx.strongly_connected_components(graph))
         actual_by_vertex = {
@@ -255,6 +287,9 @@ def verify_acyclic_order(claim: AcyclicOrderResult) -> bool:
     """Check the DAG status and topological-order relation of a claim."""
     try:
         _admit_directed_graph(claim.graph)
+        if len(claim.order) > claim.graph.vertex_count:
+            return False
+        AcyclicOrderResult.model_validate(vars(claim), strict=True)
         graph = _build_digraph(claim.graph)
         is_acyclic = nx.is_directed_acyclic_graph(graph)
         if claim.acyclic != is_acyclic:
@@ -273,6 +308,9 @@ def verify_dag_longest_path(claim: DagLongestPathResult) -> bool:
     """Check DAG-path validity and the claimed maximum edge count."""
     try:
         _admit_directed_graph(claim.source)
+        if len(claim.path) > claim.source.vertex_count:
+            return False
+        DagLongestPathResult.model_validate(vars(claim), strict=True)
         graph = _build_digraph(claim.source)
         is_acyclic = nx.is_directed_acyclic_graph(graph)
         if claim.status == "NOT_APPLICABLE":

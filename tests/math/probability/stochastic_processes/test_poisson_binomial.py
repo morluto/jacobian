@@ -2,81 +2,65 @@
 
 import json
 from fractions import Fraction
+from itertools import product
+from math import prod
 
 import pytest
+from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
-from jacobian.math.probability.stochastic_processes import poisson_binomial
+from jacobian.math.probability.stochastic_processes import (
+    poisson_binomial,
+    verify_poisson_binomial,
+)
 from jacobian.math.probability.stochastic_processes._poisson_binomial_models import (
     PoissonBinomialRequest,
+    PoissonBinomialResult,
 )
 from jacobian.math.probability.stochastic_processes._tools import (
     compute_poisson_binomial,
 )
 
 
-def test_two_fair_coins() -> None:
-    result = compute_poisson_binomial(
-        PoissonBinomialRequest(
-            probabilities=(
-                CanonicalRational.from_integer_ratio(1, 2),
-                CanonicalRational.from_integer_ratio(1, 2),
+def test_count_law_matches_independent_bernoulli_trials() -> None:
+    grid = (Fraction(0), Fraction(1, 3), Fraction(1, 2), Fraction(1))
+    for size in range(1, 4):
+        for probabilities in product(grid, repeat=size):
+            request = PoissonBinomialRequest(
+                probabilities=tuple(map(CanonicalRational.from_fraction, probabilities))
             )
-        )
-    )
-    dist = [atom.probability.as_fraction() for atom in result.count_distribution.atoms]
-    assert dist == [Fraction(1, 4), Fraction(1, 2), Fraction(1, 4)]
+            masses = [Fraction(0)] * (size + 1)
+            for outcome in product((0, 1), repeat=size):
+                masses[sum(outcome)] += prod(
+                    p if success else 1 - p
+                    for p, success in zip(probabilities, outcome, strict=True)
+                )
 
+            result = compute_poisson_binomial(request)
+            distribution = poisson_binomial(request.probabilities)
+            assert distribution == result.count_distribution
+            assert [
+                (atom.value.as_fraction(), atom.probability.as_fraction())
+                for atom in distribution.atoms
+            ] == [(Fraction(index), mass) for index, mass in enumerate(masses)]
+            assert verify_poisson_binomial(result)
 
-def test_native_api_returns_the_canonical_distribution() -> None:
-    result = poisson_binomial(
-        (
-            CanonicalRational.from_integer_ratio(1, 2),
-            CanonicalRational.from_integer_ratio(1, 3),
-        )
-    )
-    assert [atom.probability.as_fraction() for atom in result.atoms] == [
-        Fraction(1, 3),
-        Fraction(1, 2),
-        Fraction(1, 6),
-    ]
-
-
-def test_single_certain() -> None:
-    result = compute_poisson_binomial(
-        PoissonBinomialRequest(
-            probabilities=(CanonicalRational.from_integer_ratio(1, 1),)
-        )
-    )
-    dist = [atom.probability.as_fraction() for atom in result.count_distribution.atoms]
-    assert dist == [Fraction(0), Fraction(1)]
-
-
-def test_single_impossible() -> None:
-    result = compute_poisson_binomial(
-        PoissonBinomialRequest(
-            probabilities=(CanonicalRational.from_integer_ratio(0, 1),)
-        )
-    )
-    dist = [atom.probability.as_fraction() for atom in result.count_distribution.atoms]
-    assert dist == [Fraction(1), Fraction(0)]
-
-
-def test_three_fair_coins() -> None:
-    result = compute_poisson_binomial(
-        PoissonBinomialRequest(
-            probabilities=(
-                CanonicalRational.from_integer_ratio(1, 2),
-                CanonicalRational.from_integer_ratio(1, 2),
-                CanonicalRational.from_integer_ratio(1, 2),
+            # Move positive mass to a different count, preserving support and total.
+            donor = next(index for index, mass in enumerate(masses) if mass)
+            delta = masses[donor] / 2
+            masses[donor] -= delta
+            masses[(donor + 1) % len(masses)] += delta
+            payload = result.model_dump(mode="json")
+            for atom, mass in zip(
+                payload["count_distribution"]["atoms"], masses, strict=True
+            ):
+                atom["probability"] = CanonicalRational.from_fraction(mass).model_dump(
+                    mode="json"
+                )
+            assert not verify_poisson_binomial(
+                PoissonBinomialResult.model_validate_json(json.dumps(payload))
             )
-        )
-    )
-    dist = [atom.probability.as_fraction() for atom in result.count_distribution.atoms]
-    assert dist == [Fraction(1, 8), Fraction(3, 8), Fraction(3, 8), Fraction(1, 8)]
-    # Sum should be 1
-    assert sum(dist) == Fraction(1)
 
 
 def test_native_admission_rejects_probabilities_outside_the_unit_interval() -> None:
@@ -150,26 +134,21 @@ def test_result_distribution_round_trips_into_finite_raw_moment() -> None:
     assert moment.moment.as_fraction() == Fraction(5, 6)
 
 
-def test_serialized_count_masses_require_source_bound_verification() -> None:
-    from jacobian.math.probability.stochastic_processes import verify_poisson_binomial
-    from jacobian.math.probability.stochastic_processes._poisson_binomial_models import (
-        PoissonBinomialResult,
-    )
-
-    result = compute_poisson_binomial(
-        PoissonBinomialRequest(
-            probabilities=(CanonicalRational.from_integer_ratio(1, 2),)
+def test_result_requires_a_nonempty_bernoulli_source() -> None:
+    with pytest.raises(ValidationError) as caught:
+        PoissonBinomialResult.model_validate_json(
+            json.dumps(
+                {
+                    "probabilities": [],
+                    "count_distribution": {
+                        "atoms": [
+                            {
+                                "value": {"num": "0", "den": "1"},
+                                "probability": {"num": "1", "den": "1"},
+                            }
+                        ]
+                    },
+                }
+            )
         )
-    )
-    assert verify_poisson_binomial(result)
-    payload = result.model_dump(mode="json")
-    payload["count_distribution"]["atoms"][0]["probability"] = {
-        "num": "1",
-        "den": "4",
-    }
-    payload["count_distribution"]["atoms"][1]["probability"] = {
-        "num": "1",
-        "den": "4",
-    }
-    forged = PoissonBinomialResult.model_validate_json(json.dumps(payload))
-    assert not verify_poisson_binomial(forged)
+    assert caught.value.errors()[0]["loc"] == ("probabilities",)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Self
+from typing import Annotated, Self
 
 from pydantic import Field, model_validator
 
@@ -22,19 +22,21 @@ class PoissonBinomialAdmissionError(ValueError):
     """Native admission failure for an exact Poisson-binomial computation."""
 
 
+_BernoulliProbabilities = Annotated[
+    tuple[CanonicalRational, ...], Field(min_length=1, max_length=MAX_PROBABILITIES)
+]
+
+
 class PoissonBinomialRequest(StrictModel):
     """A list of canonical rational Bernoulli success probabilities."""
 
-    probabilities: tuple[CanonicalRational, ...] = Field(
-        min_length=1,
-        max_length=MAX_PROBABILITIES,
-    )
+    probabilities: _BernoulliProbabilities
 
 
 class PoissonBinomialResult(StrictModel):
     """Exact count distribution bound to canonical source probabilities."""
 
-    probabilities: tuple[CanonicalRational, ...]
+    probabilities: _BernoulliProbabilities
     count_distribution: FiniteRationalDistribution
 
     @model_validator(mode="after")

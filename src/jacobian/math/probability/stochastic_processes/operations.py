@@ -66,8 +66,8 @@ def _poisson_binomial_kernel(
 
     distribution = [Fraction(0)] * (len(values) + 1)
     distribution[0] = Fraction(1)
-    for probability in values:
-        for index in range(len(values), 0, -1):
+    for trials, probability in enumerate(values, start=1):
+        for index in range(trials, 0, -1):
             distribution[index] = (
                 distribution[index] * (1 - probability)
                 + distribution[index - 1] * probability

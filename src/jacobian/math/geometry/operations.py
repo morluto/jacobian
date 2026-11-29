@@ -59,11 +59,16 @@ from jacobian.math.geometry._models import (
     _inverted_components_within_bound,
     _is_simple_ring,
     _point_key,
+    _points_to_fractions,
     _require_bounded_configuration,
     _require_general_position_work_bound,
     _require_inversion_admission_bound,
 )
-from jacobian.math.geometry._predicates import are_collinear, determinant4
+from jacobian.math.geometry._predicates import (
+    are_collinear,
+    circumradius_squared,
+    position_dependencies,
+)
 from jacobian.math.geometry.exact._models import PointConfiguration
 
 # Exact circle construction shares one operation-owned wall envelope, and
@@ -771,54 +776,21 @@ def circle_inversion(
 # ---------------------------------------------------------------------------
 
 
-def _points_to_fractions(
-    points: tuple[RationalPoint2D, ...],
-) -> list[tuple[Fraction, Fraction]]:
-    return [(p.x.as_fraction(), p.y.as_fraction()) for p in points]
-
-
 def general_position_search(
     points: tuple[RationalPoint2D, ...],
 ) -> GeneralPositionResult:
     """Find all collinear triples and concyclic quadruples in a point configuration."""
 
     _admit_configuration(points, output_bound=False)
-    pts = _points_to_fractions(points)
-    n = len(pts)
-
-    collinear_triples: list[CollinearTripleWitness] = []
-    collinear_set: set[tuple[int, int, int]] = set()
-    for i, j, k in combinations(range(n), 3):
-        if are_collinear(pts[i], pts[j], pts[k]):
-            collinear_triples.append(CollinearTripleWitness(indices=(i, j, k)))
-            collinear_set.add((i, j, k))
-
-    concyclic_quadruples: list[ConcyclicQuadrupleWitness] = []
-    for i, j, k, m in combinations(range(n), 4):
-        # Exclude collinear quadruples: any 3 collinear points are degenerate
-        # (collinear points lie on a line, not a finite circle). The
-        # determinant criterion |x^2+y^2, x, y, 1| is zero for four collinear
-        # points, but no Euclidean circle contains three distinct collinear
-        # points, so such quadruples must not be reported as concyclic.
-        if (
-            (i, j, k) in collinear_set
-            or (i, j, m) in collinear_set
-            or (i, k, m) in collinear_set
-            or (j, k, m) in collinear_set
-        ):
-            continue
-        a, b, c, d = pts[i], pts[j], pts[k], pts[m]
-        rows: list[tuple[Fraction, Fraction, Fraction, Fraction]] = []
-        for px, py in (a, b, c, d):
-            rows.append((px * px + py * py, px, py, Fraction(1)))
-        determinant = determinant4(tuple(rows))
-        if determinant == 0:
-            concyclic_quadruples.append(ConcyclicQuadrupleWitness(indices=(i, j, k, m)))
-
+    collinear, concyclic = position_dependencies(_points_to_fractions(points))
     return GeneralPositionResult._from_kernel(
         points=points,
-        collinear_triples=tuple(collinear_triples),
-        concyclic_quadruples=tuple(concyclic_quadruples),
+        collinear_triples=tuple(
+            CollinearTripleWitness(indices=indices) for indices in collinear
+        ),
+        concyclic_quadruples=tuple(
+            ConcyclicQuadrupleWitness(indices=indices) for indices in concyclic
+        ),
     )
 
 
@@ -829,37 +801,17 @@ def circumradius_profile(
 
     _admit_configuration(points, output_bound=True)
     pts = _points_to_fractions(points)
-    n = len(pts)
-
     entries: list[CircumradiusTripleEntry] = []
-    for i, j, k in combinations(range(n), 3):
-        ax, ay = pts[i]
-        bx, by = pts[j]
-        cx, cy = pts[k]
-        cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
-
-        if cross == 0:
-            entries.append(
-                CircumradiusTripleEntry(
-                    indices=(i, j, k),
-                    is_degenerate=True,
-                )
+    for i, j, k in combinations(range(len(pts)), 3):
+        request_checkpoint("during circumradius profile construction")
+        radius = circumradius_squared(pts[i], pts[j], pts[k])
+        entries.append(
+            CircumradiusTripleEntry(
+                indices=(i, j, k),
+                is_degenerate=radius is None,
+                radius_squared=_wire_rational(radius) if radius is not None else None,
             )
-        else:
-            ab_sq = (bx - ax) ** 2 + (by - ay) ** 2
-            bc_sq = (cx - bx) ** 2 + (cy - by) ** 2
-            ca_sq = (ax - cx) ** 2 + (ay - cy) ** 2
-            r_sq = Fraction(ab_sq * bc_sq * ca_sq) / Fraction(4 * cross * cross)
-            entries.append(
-                CircumradiusTripleEntry(
-                    indices=(i, j, k),
-                    is_degenerate=False,
-                    radius_squared=_wire_rational(r_sq),
-                )
-            )
-
-    # Ensure deterministic lexicographic order (combinations already yields sorted).
-    entries.sort(key=lambda e: e.indices)
+        )
     return CircumradiusProfileResult._from_kernel(
         points=points,
         entries=tuple(entries),

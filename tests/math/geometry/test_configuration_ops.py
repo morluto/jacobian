@@ -1179,3 +1179,46 @@ class TestSpannedCircleRationalOffsetOrigin:
             )
         )
         assert native_spanned_circle_profile(configuration).circles == ()
+
+
+@pytest.mark.parametrize("scale", [1, 3])
+def test_configuration_decoding_rejects_omitted_witnesses(scale: int) -> None:
+    points = tuple(
+        _point(str(scale * x), str(scale * y))
+        for x, y in (
+            (0, 0),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (2, 0),
+        )
+    )
+    result = general_position_search(GeneralPositionRequest(points=points))
+    assert tuple(w.indices for w in result.collinear_triples) == ((0, 1, 4),)
+    assert tuple(w.indices for w in result.concyclic_quadruples) == ((0, 1, 2, 3),)
+    assert type(result).model_validate_json(result.model_dump_json()) == result
+    for field, flag in (
+        ("collinear_triples", "has_collinear_triple"),
+        ("concyclic_quadruples", "has_concyclic_quadruple"),
+    ):
+        payload = result.model_dump(mode="json")
+        payload.update({field: [], flag: False})
+        with pytest.raises(ValidationError, match="exact configuration"):
+            type(result).model_validate_json(json.dumps(payload))
+
+
+@pytest.mark.parametrize("scale", [1, 10**150 + 1])
+def test_configuration_decoding_binds_circumradius_to_points(scale: int) -> None:
+    points = (_point("0", "0"), _point(str(scale), "0"), _point("0", str(scale)))
+    result = circumradius_profile(CircumradiusProfileRequest(points=points))
+    radius = result.entries[0].radius_squared
+    assert radius is not None and radius.as_fraction() == Fraction(scale**2, 2)
+    assert type(result).model_validate_json(result.model_dump_json()) == result
+    for replacement in (
+        {"is_degenerate": True, "radius_squared": None},
+        {"radius_squared": {"num": "1", "den": "3"}},
+    ):
+        payload = result.model_dump(mode="json")
+        payload["entries"][0].update(replacement)
+        with pytest.raises(ValidationError, match=r"circumradius.*geometry"):
+            type(result).model_validate_json(json.dumps(payload))

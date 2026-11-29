@@ -270,18 +270,26 @@ def _merge_inputs(tmp_path: Path, shards: list[dict[str, float]]) -> list[Path]:
 
 
 def test_grown_math_history_round_trips_through_artifact_reader(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     module = _script()
     # Real CI shards retain the full baseline plus newly executed test IDs.
     baseline = {
         f"tests/math/test_example.py::test_case[{i}]": 0.01 for i in range(20_011)
     }
-    shards = [baseline, {**baseline, "tests/math/test_new.py::test_case": 1.25}, {}, {}]
+    shards = [
+        baseline,
+        {**baseline, "tests/math/test_new.py::test_case": 1.25},
+        baseline,
+        baseline,
+    ]
     output = tmp_path / "math-test-durations.json"
     module.merge(
         _merge_inputs(tmp_path, shards), output, "a" * 40, "3.12", "0.11.0", "math"
     )
+    warnings = capsys.readouterr().err.splitlines()
+    assert len(warnings) == 3
+    assert all("20011" in warning for warning in warnings)
     now = datetime.now(UTC)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:

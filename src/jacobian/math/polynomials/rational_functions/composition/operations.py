@@ -548,12 +548,7 @@ def _constant_map_composition(
     ledger: _Ledger,
     allocation: _Allocation,
 ) -> RationalFunctionMapComposition:
-    for component in (*outer.components, *inner.components):
-        request_checkpoint("before constant-map source recognition")
-        _recognize_source(component)
     values = tuple(_constant_fraction(component) for component in inner.components)
-    guards: tuple[RationalPolynomial, ...] = ()
-    composites: list[RationalFunction] = []
     for outer_component in outer.components:
         numerator_bits = _constant_substitution_bits(
             outer_component.numerator, values, ledger
@@ -568,16 +563,17 @@ def _constant_map_composition(
                 "constant quotient exceeds its intermediate coefficient-bit bound",
             )
         ledger.charge("normalization", quotient_bits)
+    for component in (*outer.components, *inner.components):
+        request_checkpoint("before constant-map source recognition")
+        _recognize_source(component)
+    composites: list[RationalFunction] = []
+    for outer_component in outer.components:
         numerator = _constant_substitute_polynomial(outer_component.numerator, values)
         denominator = _constant_substitute_polynomial(
             outer_component.denominator, values
         )
         if denominator == 0:
-            raise OperationDomainValidationError(
-                location=("outer", "components"),
-                code="rational_function_map.compose.undefined_outer_denominator",
-                message="an outer denominator vanishes identically after substitution",
-            )
+            _reject_undefined_outer_denominator()
         result_value = numerator / denominator
         # Compare bounded integers directly; decimal conversion itself can
         # exceed Python's host digit ceiling before the typed refusal.
@@ -609,7 +605,7 @@ def _constant_map_composition(
                 ),
             )
         )
-    return RationalFunctionMapComposition(
+    result = RationalFunctionMapComposition(
         outer=outer,
         inner=inner,
         composite=RationalFunctionMap(
@@ -617,8 +613,10 @@ def _constant_map_composition(
             target_coordinates=outer.target_coordinates,
             components=tuple(composites),
         ),
-        construction_locus_guard=guards,
+        construction_locus_guard=(),
     )
+    request_checkpoint("after rational map composition construction")
+    return result
 
 
 def _monomial_substitution(

@@ -82,20 +82,18 @@ def test_constant_composition_preserves_large_intermediate_cancellation(
     assert compose_maps(outer, inner).composite.components == (_rf(1, ()),)
 
 
-def test_constant_composition_admits_work_before_power_expansion(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("first_row", ("finite", "undefined"))
+def test_constant_composition_admits_all_coordinates_before_evaluation(
+    first_row: str,
 ) -> None:
     u = symbols("u")
-    inner = _map((), ("u",), (_rf(10**127, ()),))
-    # One-variable source recognition is cheap, but the scalar powers would
-    # exceed the aggregate width/work envelope before exact evaluation.
-    outer = _map(("u",), ("v",), (_rf(sum(u**degree for degree in range(65)), (u,)),))
-
-    def unexpected_expansion(*args: object) -> Fraction:
-        pytest.fail("constant substitution expanded before aggregate work admission")
-
-    monkeypatch.setattr(
-        composition_ops, "_constant_substitute_polynomial", unexpected_expansion
+    value = 10**127
+    inner = _map((), ("u",), (_rf(value, ()),))
+    denominator = u + 1 if first_row == "finite" else u - value
+    outer = _map(
+        ("u",),
+        ("first", "expensive"),
+        (_rf(u / denominator, (u,)), _rf(sum(u**degree for degree in range(65)), (u,))),
     )
     with pytest.raises(OperationResourceAdmissionError) as error:
         compose_maps(outer, inner)

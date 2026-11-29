@@ -16,6 +16,7 @@ from jacobian._worker_errors import bind_worker_deadline, worker_execution_error
 from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_z3 import (
     _solve_independence_number_kernel,
+    _verify_independence_upper_bound_kernel,
 )
 from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
     FiniteHypergraph,
@@ -30,8 +31,18 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise ValueError("worker payload must be an object")
         kind = payload["kind"]
+        source = FiniteHypergraph.model_validate(payload["hypergraph"])
+        if kind == "verify_upper_bound":
+            bound = payload["upper_bound"]
+            if type(bound) is not int or not 0 <= bound <= len(source.vertices):
+                raise ValueError("upper bound must be a cardinality in the hypergraph")
+            sys.stdout.buffer.write(
+                encode_worker_result_frame(
+                    _verify_independence_upper_bound_kernel(source, bound)
+                )
+            )
+            return 0
         if kind == "solve":
-            source = FiniteHypergraph.model_validate(payload["hypergraph"])
             resource_budget = HypergraphIndependenceBudget.model_validate(
                 payload["resource_budget"]
             )

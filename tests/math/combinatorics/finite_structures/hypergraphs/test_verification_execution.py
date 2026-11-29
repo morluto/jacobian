@@ -3,8 +3,10 @@
 import pytest
 
 from jacobian._exact import CanonicalRational
-from jacobian.catalog.models import OperationResourceAdmissionError
-from jacobian.math.combinatorics.finite_structures.hypergraphs import operations
+from jacobian.math.combinatorics.finite_structures.hypergraphs import (
+    _independence_z3,
+    operations,
+)
 from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
     EdgeWeight,
     FiniteHypergraph,
@@ -15,6 +17,17 @@ from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
 
 def _source() -> FiniteHypergraph:
     return FiniteHypergraph(vertices=("a", "b"), edges=(("e", ("a", "b")),))
+
+
+def _odd_cycle() -> FiniteHypergraph:
+    vertices = tuple(f"{i:02d}" for i in range(15))
+    return FiniteHypergraph(
+        vertices=vertices,
+        edges=tuple(
+            (f"e{i:02d}", (vertices[i], vertices[(i + 1) % len(vertices)]))
+            for i in range(len(vertices))
+        ),
+    )
 
 
 @pytest.mark.parametrize(
@@ -40,7 +53,7 @@ def test_verifier_propagates_computation_failures(
     monkeypatch: pytest.MonkeyPatch, operation: str, error: Exception
 ) -> None:
     producer = getattr(operations, operation)
-    arguments = (_source(),)
+    arguments = (_odd_cycle() if operation == "independence_number" else _source(),)
     if operation == "maximum_weight_packing":
         claim = producer(
             *arguments,
@@ -59,29 +72,34 @@ def test_verifier_propagates_computation_failures(
     def fail(*args: object, **kwargs: object) -> None:
         raise error
 
-    monkeypatch.setattr(operations, operation, fail)
+    if operation == "independence_number":
+        monkeypatch.setattr(_independence_z3, "verify_independence_upper_bound", fail)
+    else:
+        monkeypatch.setattr(operations, operation, fail)
     with pytest.raises(type(error), match="backend"):
         verifier(claim)
 
 
-def test_exact_independence_verification_reports_actual_incomplete_search() -> None:
-    source = FiniteHypergraph(
-        vertices=tuple(str(i) for i in range(5)),
-        edges=tuple(
-            (str(i), tuple(sorted((str(i), str((i + 1) % 5))))) for i in range(5)
-        ),
+def test_exact_independence_verification_uses_one_feasibility_query() -> None:
+    source = _odd_cycle()
+    budget = HypergraphIndependenceBudget(max_solver_calls=1)
+    incomplete = operations.independence_number(source, budget)
+    assert incomplete.status == "UNKNOWN"
+
+    # A cycle with 15 vertices needs one unselected neighbor per selected
+    # vertex. Seven alternating vertices attain that bound.
+    witness = source.vertices[::2][:-1]
+    claim = HypergraphIndependenceResult(
+        hypergraph=source,
+        resource_budget=budget,
+        status="EXACT",
+        independence_number=len(witness),
+        incumbent_vertices=witness,
+        lower_bound=len(witness),
+        upper_bound=len(witness),
+        solver_calls=1,
+        wall_budget_exhausted=False,
+        termination_reason="OPTIMUM_ESTABLISHED",
+        detail="alternating independent vertices of an odd cycle",
     )
-    exact = operations.independence_number(
-        source, HypergraphIndependenceBudget(max_solver_calls=2)
-    )
-    assert exact.independence_number == 2
-    payload = exact.model_dump(mode="json")
-    payload["resource_budget"]["max_solver_calls"] = 1
-    payload["solver_calls"] = 0
-    claim = HypergraphIndependenceResult.model_validate(payload)
-    with pytest.raises(OperationResourceAdmissionError) as exc_info:
-        operations.verify_independence_number(claim)
-    assert (
-        exc_info.value.errors()[0]["type"]
-        == "hypergraph.independence_number.verification_incomplete"
-    )
+    assert operations.verify_independence_number(claim)

@@ -13,18 +13,21 @@ from typing import Any, cast
 from jacobian._execution import (
     BackendFailureReason,
     OperationBackendError,
+    OperationExecutionTimeoutError,
     lease_operation_phases,
     remaining_timeout_ms,
     require_execution_deadline,
+)
+from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_checks import (
+    _claim_validation_work,
+    _independence_upper_bound,
+    _is_independent,
 )
 from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
     FiniteHypergraph,
     HypergraphIndependenceBudget,
     HypergraphIndependenceResult,
-    HypergraphIndependenceStatus,
-    HypergraphIndependenceTermination,
     _greedy_independent_vertices,
-    _independence_upper_bound,
 )
 from jacobian.process import (
     ProcessResourceLimits,
@@ -106,33 +109,6 @@ def _check_threshold(
         solver.pop()
 
 
-def _result(
-    source: FiniteHypergraph,
-    resource_budget: HypergraphIndependenceBudget,
-    *,
-    status: HypergraphIndependenceStatus,
-    independence_number: int | None,
-    incumbent: tuple[str, ...],
-    upper_bound: int,
-    solver_calls: int,
-    wall_budget_exhausted: bool,
-    termination_reason: HypergraphIndependenceTermination,
-    detail: str,
-) -> HypergraphIndependenceResult:
-    return HypergraphIndependenceResult._from_kernel(
-        hypergraph=source,
-        resource_budget=resource_budget,
-        status=status,
-        independence_number=independence_number,
-        incumbent_vertices=incumbent,
-        upper_bound=upper_bound,
-        solver_calls=solver_calls,
-        wall_budget_exhausted=wall_budget_exhausted,
-        termination_reason=termination_reason,
-        detail=detail,
-    )
-
-
 def _solver_witness_is_canonical_and_independent(
     source: FiniteHypergraph,
     candidate: tuple[str, ...],
@@ -149,7 +125,7 @@ def _solver_witness_is_canonical_and_independent(
         != candidate
     ):
         return False
-    return not any(set(members) <= candidate_set for _, members in source.edges)
+    return _is_independent(source, candidate_set)
 
 
 def _solve_independence_number_kernel(
@@ -174,16 +150,11 @@ def _solve_independence_number_kernel(
     source_upper_bound = _independence_upper_bound(source)
     upper_bound = source_upper_bound
     if len(incumbent) == upper_bound:
-        return _result(
-            source,
-            resource_budget,
-            status="EXACT",
-            independence_number=len(incumbent),
-            incumbent=incumbent,
-            upper_bound=upper_bound,
+        return HypergraphIndependenceResult._complete(
+            hypergraph=source,
+            resource_budget=resource_budget,
+            incumbent_vertices=incumbent,
             solver_calls=0,
-            wall_budget_exhausted=False,
-            termination_reason="SPECIAL_CASE",
             detail=(
                 "the deterministic feasible witness meets the source-derived "
                 "singleton-edge upper bound"
@@ -199,28 +170,22 @@ def _solve_independence_number_kernel(
     lower_bound = len(incumbent)
     while lower_bound < upper_bound:
         if solver_calls >= resource_budget.max_solver_calls:
-            return _result(
-                source,
-                resource_budget,
-                status="UNKNOWN",
-                independence_number=None,
-                incumbent=incumbent,
+            return HypergraphIndependenceResult._incomplete(
+                hypergraph=source,
+                resource_budget=resource_budget,
+                incumbent_vertices=incumbent,
                 upper_bound=upper_bound,
                 solver_calls=solver_calls,
-                wall_budget_exhausted=False,
                 termination_reason="SOLVER_CALL_LIMIT",
                 detail="the binary threshold search exhausted its solver-call budget",
             )
         if _remaining_ms(started, resource_budget.wall_seconds) <= 0:
-            return _result(
-                source,
-                resource_budget,
-                status="UNKNOWN",
-                independence_number=None,
-                incumbent=incumbent,
+            return HypergraphIndependenceResult._incomplete(
+                hypergraph=source,
+                resource_budget=resource_budget,
+                incumbent_vertices=incumbent,
                 upper_bound=upper_bound,
                 solver_calls=solver_calls,
-                wall_budget_exhausted=True,
                 termination_reason="WALL_TIME",
                 detail="the wall-clock budget expired before the next threshold query",
             )
@@ -260,15 +225,12 @@ def _solve_independence_number_kernel(
             _remaining_ms(started, resource_budget.wall_seconds) <= 0
             or "timeout" in reason.lower()
         )
-        return _result(
-            source,
-            resource_budget,
-            status="UNKNOWN",
-            independence_number=None,
-            incumbent=incumbent,
+        return HypergraphIndependenceResult._incomplete(
+            hypergraph=source,
+            resource_budget=resource_budget,
+            incumbent_vertices=incumbent,
             upper_bound=upper_bound,
             solver_calls=solver_calls,
-            wall_budget_exhausted=wall_expired,
             termination_reason="WALL_TIME" if wall_expired else "SOLVER_UNKNOWN",
             detail=(
                 "the exact backend returned unknown for the next threshold: "
@@ -276,16 +238,11 @@ def _solve_independence_number_kernel(
             ),
         )
 
-    return _result(
-        source,
-        resource_budget,
-        status="EXACT",
-        independence_number=len(incumbent),
-        incumbent=incumbent,
-        upper_bound=len(incumbent),
+    return HypergraphIndependenceResult._complete(
+        hypergraph=source,
+        resource_budget=resource_budget,
+        incumbent_vertices=incumbent,
         solver_calls=solver_calls,
-        wall_budget_exhausted=False,
-        termination_reason="OPTIMUM_ESTABLISHED",
         detail="the binary threshold search established coincident feasible and infeasible bounds",
     )
 
@@ -294,18 +251,20 @@ def _run_independence_worker(payload: dict[str, object], *, deadline: float) -> 
     """Run one complete Z3 kernel in an isolated bounded owner process."""
 
     require_execution_deadline(deadline)
-    timeout_seconds = deadline - time.monotonic()
     try:
         with TemporaryDirectory(
             prefix="jacobian-hypergraph-independence-"
         ) as directory:
+            input_bytes = json.dumps(
+                {"_deadline": deadline, **payload},
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+            require_execution_deadline(deadline)
+            timeout_seconds = deadline - time.monotonic()
             completed = run_bounded_process(
                 [sys.executable, str(_INDEPENDENCE_WORKER)],
-                input_bytes=json.dumps(
-                    {"_deadline": deadline, **payload},
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                ).encode("utf-8"),
+                input_bytes=input_bytes,
                 timeout_seconds=timeout_seconds,
                 environment=worker_environment(locale="C.UTF-8"),
                 stdout_limit=_WORKER_OUTPUT_BYTES,
@@ -340,7 +299,7 @@ def solve_independence_number(
     lease = lease_operation_phases(
         resource_budget.wall_seconds,
         admitted_response_bytes=_WORKER_OUTPUT_BYTES,
-        validation_work=len(source.vertices) + len(source.edges),
+        validation_work=_claim_validation_work(source),
     )
     response = _run_independence_worker(
         {
@@ -370,6 +329,39 @@ def solve_independence_number(
         raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT) from exc
     require_execution_deadline(lease.operation_deadline)
     return result
+
+
+def verify_independence_upper_bound(
+    source: FiniteHypergraph, claim: int, *, deadline: float
+) -> bool:
+    """Check an upper bound in the same killable worker used for threshold search."""
+    response = _run_independence_worker(
+        {
+            "kind": "verify_upper_bound",
+            "hypergraph": source.model_dump(mode="json"),
+            "upper_bound": claim,
+        },
+        deadline=deadline,
+    )
+    if type(response) is not bool:
+        raise OperationBackendError(BackendFailureReason.MALFORMED_RESPONSE)
+    return response
+
+
+def _verify_independence_upper_bound_kernel(
+    source: FiniteHypergraph, claim: int
+) -> bool:
+    import z3
+
+    solver, _, cardinality = _build_solver(source)
+    solver.add(cardinality > claim)
+    solver.set(timeout=remaining_timeout_ms(120_000))
+    outcome = solver.check()
+    if outcome == z3.unknown:
+        raise OperationExecutionTimeoutError(
+            "hypergraph independence proof did not finish"
+        )
+    return bool(outcome == z3.unsat)
 
 
 __all__: list[str] = []

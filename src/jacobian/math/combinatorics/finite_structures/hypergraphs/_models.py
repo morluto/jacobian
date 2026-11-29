@@ -19,6 +19,12 @@ from jacobian._exact import (
 )
 from jacobian._models import StrictModel, canonicalize_json_containers
 from jacobian.canonical import encode_strict_json
+from jacobian.math.combinatorics.finite_structures.hypergraphs._independence_checks import (
+    _check_for_larger_witness,
+    _independence_upper_bound,
+    _is_independent,
+    _ThresholdEvidence,
+)
 from jacobian.math.graphs.values import (
     MAX_ENCODED_SIMPLE_GRAPH_EDGES,
     MAX_GRAPH_LABEL_BYTES,
@@ -33,13 +39,11 @@ MAX_HYPERGRAPH_INDEPENDENCE_VERTICES = 100
 MAX_HYPERGRAPH_INDEPENDENCE_INCIDENCES = 10_000
 
 HypergraphIndependenceStatus = Literal["EXACT", "UNKNOWN"]
+_IncompleteTermination = Literal[
+    "WALL_TIME", "SOLVER_CALL_LIMIT", "SOLVER_ERROR", "SOLVER_UNKNOWN"
+]
 HypergraphIndependenceTermination = Literal[
-    "OPTIMUM_ESTABLISHED",
-    "WALL_TIME",
-    "SOLVER_CALL_LIMIT",
-    "SOLVER_ERROR",
-    "SOLVER_UNKNOWN",
-    "SPECIAL_CASE",
+    "OPTIMUM_ESTABLISHED", _IncompleteTermination, "SPECIAL_CASE"
 ]
 
 MAX_TOTAL_INCIDENCES = 36_000
@@ -253,13 +257,6 @@ def _greedy_independent_vertices(
     return tuple(vertex for vertex in hypergraph.vertices if vertex in selected)
 
 
-def _independence_upper_bound(hypergraph: FiniteHypergraph) -> int:
-    forbidden_vertices = {
-        members[0] for _, members in hypergraph.edges if len(members) == 1
-    }
-    return len(hypergraph.vertices) - len(forbidden_vertices)
-
-
 class HypergraphIndependenceBudget(StrictModel):
     """Explicit wall-time and solver-call bounds for one exact search."""
 
@@ -299,7 +296,12 @@ class HypergraphIndependenceRequest(StrictModel):
 
 
 class HypergraphIndependenceResult(StrictModel):
-    """Exact optimum or sound incumbent and bounds for one source hypergraph."""
+    """Exact optimum or feasible incumbent and bounded search outcome.
+
+    Decoding checks the witness, termination state, and independently
+    disproves false upper bounds within bounded local search. Expensive
+    optimality claims can be checked by the explicit verifier.
+    """
 
     hypergraph: FiniteHypergraph
     resource_budget: HypergraphIndependenceBudget
@@ -317,98 +319,135 @@ class HypergraphIndependenceResult(StrictModel):
     )
 
     @classmethod
-    def _from_kernel(
+    def _complete(
         cls,
         *,
         hypergraph: FiniteHypergraph,
         resource_budget: HypergraphIndependenceBudget,
-        status: HypergraphIndependenceStatus,
-        independence_number: int | None,
         incumbent_vertices: tuple[str, ...],
-        upper_bound: int,
         solver_calls: int,
-        wall_budget_exhausted: bool,
-        termination_reason: HypergraphIndependenceTermination,
         detail: str,
     ) -> Self:
-        """Construct an outcome established by the owner-local Z3 kernel."""
-
+        optimum = len(incumbent_vertices)
         return cls.model_construct(
             hypergraph=hypergraph,
             resource_budget=resource_budget,
-            status=status,
-            independence_number=independence_number,
+            status="EXACT",
+            independence_number=optimum,
+            incumbent_vertices=incumbent_vertices,
+            lower_bound=optimum,
+            upper_bound=optimum,
+            solver_calls=solver_calls,
+            wall_budget_exhausted=False,
+            termination_reason="OPTIMUM_ESTABLISHED"
+            if solver_calls
+            else "SPECIAL_CASE",
+            detail=detail,
+        )
+
+    @classmethod
+    def _incomplete(
+        cls,
+        *,
+        hypergraph: FiniteHypergraph,
+        resource_budget: HypergraphIndependenceBudget,
+        incumbent_vertices: tuple[str, ...],
+        upper_bound: int,
+        solver_calls: int,
+        termination_reason: _IncompleteTermination,
+        detail: str,
+    ) -> Self:
+        return cls.model_construct(
+            hypergraph=hypergraph,
+            resource_budget=resource_budget,
+            status="UNKNOWN",
+            independence_number=None,
             incumbent_vertices=incumbent_vertices,
             lower_bound=len(incumbent_vertices),
             upper_bound=upper_bound,
             solver_calls=solver_calls,
-            wall_budget_exhausted=wall_budget_exhausted,
+            wall_budget_exhausted=termination_reason == "WALL_TIME",
             termination_reason=termination_reason,
             detail=detail,
         )
 
-    @model_validator(mode="after")
-    def bind_source_and_witness(self) -> Self:
+    def _require_source_claim(self) -> None:
         witness_set = set(self.incumbent_vertices)
         expected_order = tuple(
             vertex for vertex in self.hypergraph.vertices if vertex in witness_set
         )
-        if self.incumbent_vertices != expected_order or len(witness_set) != len(
-            self.incumbent_vertices
-        ):
+        if self.incumbent_vertices != expected_order:
             raise _validation_error(
                 "incumbent vertices must be unique and in declared vertex order"
             )
+        if not _is_independent(self.hypergraph, witness_set):
+            raise _validation_error(
+                "incumbent witness must contain no complete hyperedge"
+            )
         if self.lower_bound != len(self.incumbent_vertices):
             raise _validation_error("the feasible incumbent must be the lower bound")
-        return self
-
-    @model_validator(mode="after")
-    def bind_bounds_to_source(self) -> Self:
         if self.solver_calls > self.resource_budget.max_solver_calls:
             raise _validation_error("solver calls must fit the submitted call budget")
-        if not self.lower_bound <= self.upper_bound <= len(self.hypergraph.vertices):
+        source_upper = _independence_upper_bound(self.hypergraph)
+        if not self.lower_bound <= self.upper_bound <= source_upper:
             raise _validation_error(
                 "independence-number bounds must lie in the source range"
             )
-        return self
+        if self.status == "EXACT":
+            self._require_exact_completion(source_upper)
+        else:
+            self._require_unknown_completion()
 
-    @model_validator(mode="after")
-    def bind_exact_completion(self) -> Self:
-        if self.status != "EXACT":
-            return self
-        if (
-            self.independence_number is None
-            or self.independence_number != self.lower_bound
-            or self.independence_number != self.upper_bound
-        ):
+    def _require_exact_completion(self, source_upper: int) -> None:
+        if not self.independence_number == self.lower_bound == self.upper_bound:
             raise _validation_error("exact result must bind one coincident optimum")
         if self.wall_budget_exhausted:
             raise _validation_error("an exact result cannot exhaust its wall budget")
-        if self.termination_reason not in {
-            "OPTIMUM_ESTABLISHED",
-            "SPECIAL_CASE",
-        }:
-            raise _validation_error("exact result has an incomplete termination reason")
-        return self
+        if self.termination_reason == "SPECIAL_CASE":
+            if self.solver_calls or self.independence_number != source_upper:
+                raise _validation_error(
+                    "special-case exactness requires a witness meeting the source upper bound without solver calls"
+                )
+        elif self.termination_reason != "OPTIMUM_ESTABLISHED" or not self.solver_calls:
+            raise _validation_error(
+                "exact result must establish its optimum with a completed solver query"
+            )
 
-    @model_validator(mode="after")
-    def bind_unknown_completion(self) -> Self:
-        if self.status != "UNKNOWN":
-            return self
+    def _require_unknown_completion(self) -> None:
         if self.independence_number is not None:
             raise _validation_error(
                 "incomplete search cannot claim an independence number"
             )
         if self.lower_bound >= self.upper_bound:
             raise _validation_error("unknown result must retain a nontrivial bound gap")
-        if self.termination_reason not in {
-            "WALL_TIME",
-            "SOLVER_CALL_LIMIT",
-            "SOLVER_ERROR",
-            "SOLVER_UNKNOWN",
-        }:
-            raise _validation_error("unknown result has an exact termination reason")
+        match self.termination_reason:
+            case "WALL_TIME" if self.wall_budget_exhausted:
+                return
+            case "SOLVER_CALL_LIMIT" if (
+                not self.wall_budget_exhausted
+                and self.solver_calls == self.resource_budget.max_solver_calls
+            ):
+                return
+            case "SOLVER_UNKNOWN" if (
+                not self.wall_budget_exhausted and self.solver_calls
+            ):
+                return
+            case "SOLVER_ERROR" if not self.wall_budget_exhausted:
+                return
+        raise _validation_error(
+            "unknown result termination must agree with its elapsed and query budgets"
+        )
+
+    @model_validator(mode="after")
+    def bind_independence_claim(self) -> Self:
+        self._require_source_claim()
+        if (
+            _check_for_larger_witness(self.hypergraph, self.upper_bound)
+            is _ThresholdEvidence.LARGER_WITNESS_EXISTS
+        ):
+            raise _validation_error(
+                "independence upper bound failed: the source admits a larger witness"
+            )
         return self
 
 

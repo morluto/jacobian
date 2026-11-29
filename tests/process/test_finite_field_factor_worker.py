@@ -45,10 +45,13 @@ def test_cancellation_stops_and_reaps_a_blocked_backend_call(
     monkeypatch.setattr(_factor_process, "_FACTOR_WORKER", worker)
     cancellation = Event()
     stop = Event()
+    cancelled_at: float | None = None
 
     def cancel_after_backend_starts() -> None:
+        nonlocal cancelled_at
         while not stop.wait(0.01):
             if marker.exists():
+                cancelled_at = time.monotonic()
                 cancellation.set()
                 return
 
@@ -63,6 +66,8 @@ def test_cancellation_stops_and_reaps_a_blocked_backend_call(
     finally:
         stop.set()
         thread.join(timeout=1)
+    assert cancelled_at is not None
+    assert time.monotonic() - cancelled_at < 8
     _assert_reaped(marker)
 
 
@@ -85,6 +90,7 @@ def test_caller_deadline_stops_and_reaps_the_factor_worker(
         bind_request_deadline(started + 5)
         with pytest.raises(OperationExecutionTimeoutError):
             _factor_process.factor_mod_prime(5, (1, 0, 1))
+    assert time.monotonic() - started < 8
     _assert_reaped(marker)
 
 

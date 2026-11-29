@@ -2,16 +2,24 @@ from __future__ import annotations
 
 import os
 import socket
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from benchmarks.validation._verifier_child import (
     VerifierExecutionError,
+    VerifierOutput,
     _MappedPathFactory,
     _read_verifier_output,
     _write_failure_output,
     run_verifier_in_child,
+)
+from benchmarks.validation.mathematical_benchmarks_v1._verifier import (
+    _run_verifier as score_math_task,
+)
+from benchmarks.validation.public_reproductions_v1._verifier import (
+    _run_verifier as score_reproduction,
 )
 
 
@@ -178,14 +186,21 @@ def test_retry_reads_only_records_from_the_current_execution(
         run_verifier_in_child(task, app, logs)
 
 
-def test_child_execution_failure_remains_a_process_boundary(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "run",
+    [run_verifier_in_child, score_math_task, score_reproduction],
+    ids=["host", "mathematical-benchmarks", "public-reproductions"],
+)
+def test_child_execution_failure_remains_a_process_boundary(
+    tmp_path: Path, run: Callable[[Path, Path, Path], VerifierOutput]
+) -> None:
     task, app, logs = _workspace(tmp_path)
     (task / "tests" / "verifier.py").write_text(
         "raise RuntimeError('intentional verifier failure')\n", encoding="utf-8"
     )
 
     with pytest.raises(VerifierExecutionError, match="verifier child"):
-        run_verifier_in_child(task=task, app=app, logs=logs)
+        run(task, app, logs)
 
     assert _read_verifier_output(logs).reward == 0.0
 

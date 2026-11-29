@@ -385,10 +385,10 @@ TOOLS: tuple[MathTool[Any, Any], ...] = (
     ),
     MathTool(
         operation_id="polynomial.ideal.groebner_basis.compute",
-        title="Compute a reduced Groebner basis over QQ",
-        description="Compute a reduced Groewski basis for a bounded ideal in QQ[x_1, "
-        "x_2, ..., x_n] using SymPy's exact groebner function. Returns the "
-        "basis as a RationalPolynomialIdeal with the declared monomial order.",
+        title="Compute a reduced Gröbner basis of a polynomial ideal over QQ",
+        description="Compute the reduced monic Gröbner basis of a rational "
+        "polynomial ideal in the declared monomial order. The basis is returned "
+        "as a RationalPolynomialIdeal.",
         request_type=GroebnerBasisRequest,
         result_type=GroebnerBasisResult,
         run=_run_groebner,

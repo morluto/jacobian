@@ -260,6 +260,21 @@ class IndexedSimpleUndirectedGraphConversion(StrictModel):
                 "source_graph must be a canonical SimpleUndirectedGraph",
             ) from exc
 
+    @field_validator("indexed_graph", mode="before")
+    @classmethod
+    def require_canonical_indexed_graph(cls, value: object) -> object:
+        if not isinstance(value, IndexedSimpleUndirectedGraph):
+            return value
+        try:
+            return IndexedSimpleUndirectedGraph.model_validate(
+                {"vertex_count": value.vertex_count, "edges": value.edges}, strict=True
+            )
+        except (AttributeError, TypeError, ValidationError) as exc:
+            raise PydanticCustomError(
+                "graph.indexing_map_indexed_graph_must_be_canonical",
+                "indexed_graph must be a canonical IndexedSimpleUndirectedGraph",
+            ) from exc
+
     @model_validator(mode="after")
     def require_source_order_indexing(self) -> Self:
         labels = tuple(label for label, _ in self.label_to_index)

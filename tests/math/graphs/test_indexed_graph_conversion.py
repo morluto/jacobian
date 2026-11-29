@@ -337,6 +337,35 @@ def test_conversion_rejects_forged_noncanonical_source_graph(
     assert first_error["type"] == "graph.indexing_map_source_must_be_canonical"
 
 
+@pytest.mark.parametrize(
+    "forged",
+    [
+        IndexedSimpleUndirectedGraph.model_construct(vertex_count=2.0, edges=((0, 1),)),
+        IndexedSimpleUndirectedGraph.model_construct(vertex_count=2, edges=((0.0, 1),)),
+        IndexedSimpleUndirectedGraph.model_construct(
+            vertex_count=2, edges=((False, 1),)
+        ),
+        IndexedSimpleUndirectedGraph.model_construct(vertex_count=2, edges=[(0, 1)]),
+        IndexedSimpleUndirectedGraph.model_construct(vertex_count=2),
+    ],
+)
+def test_conversion_rejects_forged_noncanonical_indexed_graph(
+    forged: IndexedSimpleUndirectedGraph,
+) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        IndexedSimpleUndirectedGraphConversion(
+            source_graph=SimpleUndirectedGraph(
+                vertices=("a", "b"), edges=(("a", "b"),)
+            ),
+            indexed_graph=forged,
+            label_to_index=(("a", 0), ("b", 1)),
+        )
+
+    first_error = exc_info.value.errors()[0]
+    assert first_error["loc"] == ("indexed_graph",)
+    assert first_error["type"] == "graph.indexing_map_indexed_graph_must_be_canonical"
+
+
 def test_conversion_round_trips_without_custom_serialization() -> None:
     source, _ = _source_and_indexed()
     result = index_simple_undirected_graph(source)

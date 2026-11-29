@@ -1,10 +1,14 @@
 """Deterministic generalized exact-cover continuation tests."""
 
+import json
 import time
+from hashlib import sha256
 from itertools import combinations
 from threading import Event
 
 import pytest
+from jsonschema import Draft202012Validator
+from pydantic import ValidationError
 from tests.error_assertions import error_code
 
 from jacobian._execution import (
@@ -30,6 +34,33 @@ def _root(instance: GeneralizedExactCoverInstance) -> GeneralizedExactCoverShard
     return GeneralizedExactCoverShard(
         instance_digest=exact_cover_instance_digest(instance), fixed_row_prefix=()
     )
+
+
+def test_shard_digest_schema_and_parser_admit_the_sha256_wire_language() -> None:
+    validator = Draft202012Validator(GeneralizedExactCoverShard.model_json_schema())
+    digest = "sha256:" + sha256(b"exact cover").hexdigest()
+    cases = {digest}
+    for index in range(len(digest)):
+        cases.add(digest[:index] + digest[index + 1 :])
+        for char in "0afG\uff26\n":
+            cases.add(digest[:index] + char + digest[index + 1 :])
+    for extra in ("\n", "\r\n", "\u2028", "0", " "):
+        cases.update((digest + extra, extra + digest))
+    for candidate in sorted(cases):
+        prefix, _, body = candidate.partition(":")
+        accepted = (
+            prefix == "sha256"
+            and len(body) == 64
+            and all(char in "0123456789abcdef" for char in body)
+        )
+        payload = {"instance_digest": candidate, "fixed_row_prefix": []}
+        assert validator.is_valid(payload) is accepted, repr(candidate)
+        if accepted:
+            shard = GeneralizedExactCoverShard.model_validate_json(json.dumps(payload))
+            assert shard.instance_digest == candidate
+        else:
+            with pytest.raises(ValidationError):
+                GeneralizedExactCoverShard.model_validate_json(json.dumps(payload))
 
 
 def test_node_limit_returns_canonical_resumable_frontier() -> None:

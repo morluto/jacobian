@@ -6,11 +6,12 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import ConfigDict, Field, StrictInt, model_validator
 from pydantic_core import PydanticCustomError
 
+from jacobian._digest import Sha256Digest
 from jacobian._execution import (
     bind_request_deadline,
     current_request_execution,
@@ -183,7 +184,7 @@ def exact_cover_instance_digest(instance: GeneralizedExactCoverInstance) -> str:
 class GeneralizedExactCoverShard(StrictModel):
     """One semantic fixed-row prefix in the canonical exact-cover traversal."""
 
-    instance_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    instance_digest: Annotated[Sha256Digest, Field(strict=False)]
     operation_id: Literal["combinatorics.generalized_exact_cover.find"] = (
         "combinatorics.generalized_exact_cover.find"
     )

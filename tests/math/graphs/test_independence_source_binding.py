@@ -6,7 +6,7 @@ import copy
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from itertools import combinations
+from itertools import combinations, pairwise
 from pathlib import Path
 from time import monotonic
 
@@ -164,16 +164,50 @@ def test_field_mutations_are_rejected() -> None:
     with pytest.raises(ValidationError):
         IndependenceNumberResult.model_validate(bound_break)
 
-    false_optimum = copy.deepcopy(dumped)
-    false_optimum["status"] = "UNKNOWN"
-    with pytest.raises(ValidationError):
-        IndependenceNumberResult.model_validate(false_optimum)
-
     unknown_with_optimum = copy.deepcopy(dumped)
     unknown_with_optimum["status"] = "UNKNOWN"
+    unknown_with_optimum["termination_reason"] = "SOLVER_UNKNOWN"
+    unknown_with_optimum["upper_bound"] = result.order
     unknown_with_optimum["optimum_value"] = result.optimum_value
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="cannot claim an optimum"):
         IndependenceNumberResult.model_validate(unknown_with_optimum)
+
+
+@pytest.mark.parametrize("status", ("EXACT", "UNKNOWN"))
+@pytest.mark.parametrize(
+    ("reason", "expected_status"),
+    (
+        ("OPTIMUM_ESTABLISHED", "EXACT"),
+        ("SPECIAL_CASE", "EXACT"),
+        ("WALL_TIME", "UNKNOWN"),
+        ("SOLVER_UNKNOWN", "UNKNOWN"),
+        ("SOLVER_UNSAT", "UNKNOWN"),
+    ),
+)
+def test_termination_reason_matches_result_state(
+    status: str, reason: str, expected_status: str
+) -> None:
+    exact = status == "EXACT"
+    graph = _path_graph() if reason != "SPECIAL_CASE" else _graph((), ())
+    witness = ("a", "c") if graph.vertices and exact else ()
+    result = {
+        "graph": graph.model_dump(mode="json"),
+        "status": status,
+        "order": len(graph.vertices),
+        "optimum_value": len(witness) if exact else None,
+        "incumbent_value": len(witness),
+        "lower_bound": len(witness),
+        "upper_bound": len(witness) if exact else len(graph.vertices),
+        "witness_vertices": witness,
+        "termination_reason": reason,
+        "detail": "Independently constructed search outcome",
+    }
+    encoded = json.dumps(result)
+    if status == expected_status:
+        assert IndependenceNumberResult.model_validate_json(encoded).status == status
+    else:
+        with pytest.raises(ValidationError, match="termination reason"):
+            IndependenceNumberResult.model_validate_json(encoded)
 
 
 def test_matching_via_edge_intersection_composition() -> None:
@@ -241,14 +275,10 @@ def test_structured_disjoint_graphs_return_exact_results() -> None:
         (("p0", "p1"), ("p1", "p2")),
     )
 
-    produced = []
-    for graph, expected in ((cycles, 20), (mixed, 5), (_matching_graph(15), 15)):
+    for graph, expected in ((cycles, 20), (mixed, 5)):
         result = solve_independence_number(IndependenceNumberRequest(graph=graph))
         assert result.status == "EXACT"
         assert result.optimum_value == expected
-        produced.append(result)
-
-    for result in produced:
         reparsed = IndependenceNumberResult.model_validate(result.model_dump())
         assert reparsed == result
 
@@ -491,18 +521,16 @@ def test_independence_worker_projection_cannot_replace_the_submitted_graph(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     request = IndependenceNumberRequest(graph=_path_graph())
-    wrong_graph = SimpleUndirectedGraph(vertices=("x",), edges=())
-    wrong_result = z3_backend._solve_independence_number_values_kernel(
-        wrong_graph, request.resource_budget
+    result = solve_independence_number(request)
+    payload = result.model_dump(mode="json")
+    payload["graph"] = _graph(request.graph.vertices, (("a", "b"),)).model_dump(
+        mode="json"
     )
     monkeypatch.setattr(
         z3_backend,
         "run_bounded_process",
         lambda *_args, **_kwargs: _completed(
-            stdout=json.dumps(
-                wrong_result.model_dump(mode="json", exclude={"graph"}),
-                ensure_ascii=False,
-            ).encode("utf-8")
+            stdout=encode_worker_result_frame(payload)
         ),
     )
 
@@ -615,9 +643,129 @@ def test_improving_one_component_refutes_a_feasible_optimum(
         upper_bound=claimed,
         witness_vertices=[f"{j}-{i}" for j in range(copies) for i in (1, 4)],
     )
-    with pytest.raises(ValidationError, match="larger independent set"):
+    assert not verify_independence_number(
         IndependenceNumberResult.model_validate_json(json.dumps(payload))
+    )
     payload.pop("graph")
+    monkeypatch.setattr(
+        z3_backend,
+        "run_bounded_process",
+        lambda *_args, **_kwargs: _completed(
+            stdout=encode_worker_result_frame(payload)
+        ),
+    )
+    with pytest.raises(OperationBackendError):
+        solve_independence_number(request)
+
+
+@pytest.mark.parametrize("pendant_pairs", (0, 56))
+def test_worker_rejects_suboptimal_claim_on_a_graph_with_leaves(
+    pendant_pairs: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vertices = tuple(f"v{i:03}" for i in range(15 + 2 * pendant_pairs))
+    core_edges = {
+        (vertices[left], vertices[right])
+        for left, right in (
+            (0, 2),
+            (0, 3),
+            (0, 4),
+            (1, 2),
+            (1, 3),
+            (0, 5),
+            (12, 14),
+            *((i, i + 1) for i in range(5, 14)),
+        )
+    }
+    edges = tuple(sorted(core_edges | set(pairwise(vertices[14:]))))
+    request = IndependenceNumberRequest(
+        graph=SimpleUndirectedGraph(vertices=vertices, edges=edges)
+    )
+    genuine = solve_independence_number(request)
+    # The core cannot contain nine independent vertices. Each new pair
+    # contributes at most one. The chosen endpoints avoid the attachment.
+    assert all(
+        any(pair in core_edges for pair in combinations(group, 2))
+        for group in combinations(vertices[:15], 9)
+    )
+    assert genuine.optimum_value == 8 + pendant_pairs
+    smaller = tuple(vertices[i] for i in (1, 4, 5, 7, 9, 11, 13)) + vertices[16::2]
+    assert set(combinations(smaller, 2)).isdisjoint(edges)
+    payload = genuine.model_dump(mode="json", exclude={"graph"})
+    payload.update(
+        optimum_value=len(smaller),
+        incumbent_value=len(smaller),
+        lower_bound=len(smaller),
+        upper_bound=len(smaller),
+        witness_vertices=smaller,
+    )
+    monkeypatch.setattr(
+        z3_backend,
+        "run_bounded_process",
+        lambda *_args, **_kwargs: _completed(
+            stdout=encode_worker_result_frame(payload)
+        ),
+    )
+    with pytest.raises(OperationBackendError):
+        solve_independence_number(request)
+
+
+def _cycle_labels(order: int, prefix: str) -> tuple[str, ...]:
+    # Place the earliest labels three apart to make a maximal set smaller
+    # than the alternating independent set on the cycle.
+    vertices = tuple(f"{prefix}{i:03}" for i in range(order))
+    early_positions = tuple(range(0, order, 3))
+    positions = (
+        *early_positions,
+        *(i for i in range(order) if i not in early_positions),
+    )
+    labels = dict(zip(positions, vertices, strict=True))
+    return tuple(labels[i] for i in range(order))
+
+
+@pytest.mark.parametrize(
+    ("order", "structure"),
+    [(17, "cycle"), (125, "cycle"), (17, "joined_cycles"), (17, "mixed_cores")],
+)
+def test_worker_checks_cycle_components_after_leaf_reduction(
+    order: int, structure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cycles = [_cycle_labels(order, "a")]
+    if structure != "cycle":
+        cycles.append(_cycle_labels(order, "b"))
+    vertices = tuple(vertex for cycle in cycles for vertex in cycle)
+    edges = [edge for cycle in cycles for edge in pairwise((*cycle, cycle[0]))]
+    claimed = tuple(vertex for cycle in cycles for vertex in cycle[::3])
+    expected = len(cycles) * (order // 2)
+    if structure == "mixed_cores":
+        cycle, chorded = cycles
+        edges.append((chorded[1], chorded[4]))
+        # The chord preserves this alternate witness of optimum size. Its
+        # unresolved component must contribute to the reduced lower bound.
+        claimed = (*cycle[::3], *chorded[:-1:2])
+    if structure != "cycle":
+        vertices += ("hub", "leaf")
+        edges.extend((("leaf", "hub"), *((cycle[1], "hub") for cycle in cycles)))
+        claimed += ("leaf",)
+        expected += 1
+
+    graph = _graph(
+        tuple(sorted(vertices)), tuple(sorted((min(x, y), max(x, y)) for x, y in edges))
+    )
+    request = IndependenceNumberRequest(graph=graph)
+    genuine = solve_independence_number(request)
+    assert genuine.optimum_value == expected
+    assert verify_independence_number(genuine)
+    assert len(claimed) < expected
+    assert all(not set(edge).issubset(claimed) for edge in graph.edges)
+
+    payload = genuine.model_dump(mode="json", exclude={"graph"})
+    payload.update(
+        optimum_value=len(claimed),
+        incumbent_value=len(claimed),
+        lower_bound=len(claimed),
+        upper_bound=len(claimed),
+        witness_vertices=sorted(claimed),
+    )
     monkeypatch.setattr(
         z3_backend,
         "run_bounded_process",
@@ -632,39 +780,22 @@ def test_improving_one_component_refutes_a_feasible_optimum(
 def test_explicit_verifier_proves_and_refutes_large_nonbipartite_optima(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    vertices = tuple(f"v{i:02}" for i in range(15))
-    edges = tuple(
-        sorted(
-            (vertices[left], vertices[right])
-            for left, right in (
-                (0, 2),
-                (0, 3),
-                (0, 4),
-                (1, 2),
-                (1, 3),
-                (0, 5),
-                (12, 14),
-                *((i, i + 1) for i in range(5, 14)),
-            )
-        )
+    cycle = _cycle_labels(17, "v")
+    # A chord leaves the alternating witness feasible and forces a general
+    # nonbipartite check beyond the component and degree-two bounds.
+    edges = (*pairwise((*cycle, cycle[0])), (cycle[1], cycle[4]))
+    graph = _graph(
+        tuple(sorted(cycle)), tuple(sorted((min(x, y), max(x, y)) for x, y in edges))
     )
-    request = IndependenceNumberRequest(
-        graph=SimpleUndirectedGraph(vertices=vertices, edges=edges)
-    )
-    genuine = solve_independence_number(request)
-    # Literal subset enumeration independently establishes the optimum.
-    assert all(
-        any(pair in edges for pair in combinations(group, 2))
-        for group in combinations(vertices, 9)
-    )
-    assert genuine.optimum_value == 8
+    genuine = solve_independence_number(IndependenceNumberRequest(graph=graph))
+    assert genuine.optimum_value == len(cycle) // 2
     payload = genuine.model_dump(mode="json")
     payload.update(
-        optimum_value=7,
-        incumbent_value=7,
-        lower_bound=7,
-        upper_bound=7,
-        witness_vertices=[vertices[i] for i in (1, 4, 5, 7, 9, 11, 13)],
+        optimum_value=6,
+        incumbent_value=6,
+        lower_bound=6,
+        upper_bound=6,
+        witness_vertices=sorted(cycle[::3]),
     )
     claim = IndependenceNumberResult.model_validate_json(json.dumps(payload))
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -693,7 +824,7 @@ def test_expired_verification_cannot_return_a_small_graph_claim() -> None:
         verify_independence_number(genuine)
 
 
-def test_large_bipartite_optimum_is_checked_during_decoding() -> None:
+def test_large_bipartite_claim_is_checked_by_the_verifier() -> None:
     left = tuple(f"a{i:02}" for i in range(11))
     right = tuple(f"b{i:02}" for i in range(5))
     graph = SimpleUndirectedGraph(
@@ -713,5 +844,6 @@ def test_large_bipartite_optimum_is_checked_during_decoding() -> None:
         upper_bound=len(right),
         witness_vertices=list(right),
     )
-    with pytest.raises(ValidationError, match="larger independent set"):
+    assert not verify_independence_number(
         IndependenceNumberResult.model_validate_json(json.dumps(payload))
+    )

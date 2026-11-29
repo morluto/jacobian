@@ -49,7 +49,7 @@ class GraphChromaticNumberRequest(StrictModel):
 
 
 class ChromaticSearchStep(StrictModel):
-    """One k-colorability decision made by the solver."""
+    """One k-colorability decision in the bounded search."""
 
     colors: StrictInt = Field(ge=1, le=32)
     status: Literal["SATISFIABLE", "UNSATISFIABLE", "UNKNOWN"]
@@ -64,9 +64,9 @@ class GraphChromaticNumberOutput(StrictModel):
     chromatic_number: StrictInt | None = Field(default=None, ge=0, le=32)
     lower_bound: StrictInt = Field(ge=0, le=32)
     upper_bound: StrictInt = Field(ge=0, le=32)
-    coloring: dict[GraphVertex, StrictInt] | None = None
+    coloring: dict[GraphVertex, StrictInt]
     solver_status: Literal["SATISFIABLE", "UNKNOWN", "SPECIAL_CASE"]
-    tested: tuple[ChromaticSearchStep, ...]
+    tested: tuple[ChromaticSearchStep, ...] = Field(max_length=32)
     detail: str = Field(min_length=1, max_length=1024)
 
     @model_validator(mode="after")
@@ -80,38 +80,66 @@ class GraphChromaticNumberOutput(StrictModel):
                 "graph.result_order_must_match_the_vertex_list",
                 "result order must match the vertex list",
             )
-        if self.lower_bound > self.upper_bound:
+        if not bool(self.order) <= self.lower_bound <= self.upper_bound <= self.order:
             raise PydanticCustomError(
                 "graph.chromatic_bounds_must_be_ordered",
                 "chromatic bounds must be ordered",
             )
-        if self.coloring is not None and set(self.coloring) != set(self.vertices):
+        if set(self.coloring) != set(self.vertices):
             raise PydanticCustomError(
                 "graph.coloring_must_assign_every_result_vertex",
                 "coloring must assign every result vertex",
             )
-        if self.coloring is not None and any(
+        if any(
             color < 0 or color >= self.upper_bound for color in self.coloring.values()
         ):
             raise PydanticCustomError(
                 "graph.coloring_values_must_lie_below_the_upper_bound",
                 "coloring values must lie below the upper bound",
             )
+        if len(set(self.coloring.values())) < self.lower_bound:
+            raise PydanticCustomError(
+                "graph.coloring_contradicts_lower_bound",
+                "a coloring witness cannot use fewer colors than the lower bound",
+            )
+        self._require_terminal_state()
+        return self
+
+    def _require_terminal_state(self) -> None:
+        error = PydanticCustomError(
+            "graph.chromatic_search_state",
+            "chromatic result and search trace must agree on the terminal state",
+        )
         if self.status == "EXACT":
             if (
-                self.chromatic_number is None
-                or self.lower_bound != self.chromatic_number
+                self.lower_bound != self.chromatic_number
                 or self.upper_bound != self.chromatic_number
-                or self.coloring is None
-                or self.solver_status not in {"SATISFIABLE", "SPECIAL_CASE"}
+                or self.solver_status == "UNKNOWN"
             ):
-                raise PydanticCustomError(
-                    "graph.exact_result_evidence_is_incomplete",
-                    "exact result evidence is incomplete",
-                )
-        elif self.chromatic_number is not None:
-            raise PydanticCustomError(
-                "graph.unknown_result_cannot_carry_a_chromatic_number",
-                "unknown result cannot carry a chromatic number",
-            )
-        return self
+                raise error
+            if self.solver_status == "SPECIAL_CASE":
+                if self.tested:
+                    raise error
+                return
+            if not self.tested or self.tested[-1].status != "SATISFIABLE":
+                raise error
+        else:
+            if (
+                self.chromatic_number is not None
+                or self.solver_status != "UNKNOWN"
+                or self.order == 0
+            ):
+                raise error
+            if not self.tested:
+                return
+            if self.tested[-1].status == "SATISFIABLE":
+                raise error
+
+        first, last = self.tested[0], self.tested[-1]
+        if last.colors + (last.status == "UNSATISFIABLE") != self.lower_bound:
+            raise error
+        for offset, step in enumerate(self.tested[:-1]):
+            if step.status != "UNSATISFIABLE" or step.colors != first.colors + offset:
+                raise error
+        if last.colors != first.colors + len(self.tested) - 1:
+            raise error

@@ -68,6 +68,13 @@ class _RetainedResult:
     deadline: float
 
 
+@dataclass(frozen=True, slots=True)
+class _PendingRetention:
+    response: CallToolResult
+    token: str
+    result: _RetainedResult
+
+
 class ResultDelivery:
     """One local host's finite, expiring result storage; no mathematical state.
 
@@ -107,9 +114,8 @@ class ResultDelivery:
         self.max_results = max_results
         self.lifetime_seconds = lifetime_seconds
         self._results: dict[str, _RetainedResult] = {}
-        self._retained_bytes = 0
         self._active_sessions = 0
-        self._lock = threading.RLock()
+        self._lock = threading.Lock()
 
     @contextmanager
     def session(self) -> Iterator[None]:
@@ -123,14 +129,16 @@ class ResultDelivery:
             with self._lock:
                 self._active_sessions -= 1
                 if self._active_sessions == 0:
-                    self.clear()
+                    self._results.clear()
 
     def _expire_locked(self) -> None:
         now = time.monotonic()
         for token, result in tuple(self._results.items()):
             if result.deadline <= now:
-                self._retained_bytes -= result.byte_count
                 del self._results[token]
+
+    def _retained_bytes_locked(self) -> int:
+        return sum(result.byte_count for result in self._results.values())
 
     @property
     def retained_count(self) -> int:
@@ -142,12 +150,11 @@ class ResultDelivery:
     def retained_bytes(self) -> int:
         with self._lock:
             self._expire_locked()
-            return self._retained_bytes
+            return self._retained_bytes_locked()
 
     def clear(self) -> None:
         with self._lock:
             self._results.clear()
-            self._retained_bytes = 0
 
     async def expire_periodically(self) -> None:
         while True:
@@ -201,7 +208,7 @@ class ResultDelivery:
     ) -> CallToolResult:
         await anyio.lowlevel.checkpoint()
         try:
-            projected, candidate = await anyio.to_thread.run_sync(
+            prepared = await anyio.to_thread.run_sync(
                 self._prepare,
                 result,
                 protocol_version,
@@ -209,9 +216,9 @@ class ResultDelivery:
                 abandon_on_cancel=True,
             )
             await anyio.lowlevel.checkpoint()
-            if candidate is not None:
-                self._publish(*candidate)
-            return projected
+            if isinstance(prepared, _PendingRetention):
+                return self._publish(prepared)
+            return prepared
         except ToolError as exc:
             return CallToolResult(
                 content=[TextContent(type="text", text=str(exc))], is_error=True
@@ -222,7 +229,7 @@ class ResultDelivery:
         result: CallToolResult,
         protocol_version: str | None,
         serialized_result: dict[str, Any] | None,
-    ) -> tuple[CallToolResult, tuple[str, _RetainedResult] | None]:
+    ) -> CallToolResult | _PendingRetention:
         structured = result.structured_content
         envelope = result.is_error or structured is None
         value = (
@@ -249,7 +256,7 @@ class ResultDelivery:
             byte_count <= self.inline_result_bytes
             and _wire_size(inline, protocol_version) <= self.inline_result_bytes
         ):
-            return inline, None
+            return inline
         if byte_count > self.max_retained_bytes:
             raise _delivery_error(
                 "the complete result exceeds temporary retained-result capacity"
@@ -294,24 +301,27 @@ class ResultDelivery:
             raise _delivery_error(
                 "the configured budget cannot carry a result reference"
             )
-        return projected, (token, _RetainedResult(text, byte_count, deadline))
+        return _PendingRetention(
+            projected, token, _RetainedResult(text, byte_count, deadline)
+        )
 
-    def _publish(self, token: str, retained: _RetainedResult) -> None:
+    def _publish(self, pending: _PendingRetention) -> CallToolResult:
         with self._lock:
             self._expire_locked()
-            if retained.deadline <= time.monotonic():
+            if pending.result.deadline <= time.monotonic():
                 raise _delivery_error(
                     "the temporary reference expired before publication"
                 )
-            if token in self._results:
+            if pending.token in self._results:
                 raise _delivery_error("could not allocate a unique temporary reference")
             if (
                 len(self._results) >= self.max_results
-                or self._retained_bytes + retained.byte_count > self.max_retained_bytes
+                or self._retained_bytes_locked() + pending.result.byte_count
+                > self.max_retained_bytes
             ):
                 raise _delivery_error("temporary retained-result capacity is exhausted")
-            self._results[token] = retained
-            self._retained_bytes += retained.byte_count
+            self._results[pending.token] = pending.result
+            return pending.response
 
 
 def _wire(result: CallToolResult, protocol_version: str | None) -> dict[str, Any]:

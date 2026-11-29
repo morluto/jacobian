@@ -229,7 +229,7 @@ _SUBRESULTANT_EXAMPLE = OperationExample(
 TOOLS: tuple[MathTool[Any, Any], ...] = (
     MathTool(
         operation_id="polynomial.multivariate.gcd.compute",
-        title="Compute a multivariate polynomial GCD over QQ",
+        title="Compute a multivariate polynomial GCD (greatest common divisor) over QQ",
         description=(
             "Compute the monic GCD of two bounded multivariate polynomials over "
             "QQ[x_1, ..., x_n].  Backed by SymPy's multivariate polynomial GCD."

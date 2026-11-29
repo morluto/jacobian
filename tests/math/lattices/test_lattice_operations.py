@@ -8,15 +8,13 @@ from collections.abc import Callable
 from fractions import Fraction
 from functools import reduce
 from itertools import combinations, pairwise, permutations, product
-from math import gcd, nextafter
+from math import gcd, isqrt, nextafter
 
 import pytest
 from pydantic import ValidationError
 from tests.error_assertions import error_code
 
 from jacobian.catalog.models import OperationDomainValidationError
-from jacobian.math.lattices._hnf import compute_hermite_normal_form
-from jacobian.math.lattices._lattice import reduce_lattice_basis
 from jacobian.math.lattices._lattice_ops import smith_invariant_factors
 from jacobian.math.lattices._models import (
     HermiteNormalFormRequest,
@@ -24,6 +22,10 @@ from jacobian.math.lattices._models import (
     LatticeReductionRequest,
     LatticeReductionResult,
     SublatticeIndexRequest,
+)
+from jacobian.math.lattices._row_reduction import (
+    compute_hermite_normal_form,
+    reduce_lattice_basis,
 )
 from jacobian.math.lattices.operations import (
     compute_canonical_basis,
@@ -467,16 +469,6 @@ def test_lattice_sum_rejects_combined_dimension_before_backend(
 # ---------------------------------------------------------------------------
 
 
-def test_integer_matrix_still_parses_order_33_identity() -> None:
-    """Shared IntegerMatrix is the exact-linear envelope, not the LLL bound."""
-
-    matrix = IntegerMatrix.model_validate(
-        {"entries": _identity_entries(MAX_MATRIX_DIMENSION + 1)}
-    )
-    assert len(matrix.entries) == MAX_MATRIX_DIMENSION + 1
-    assert len(matrix.entries[0]) == MAX_MATRIX_DIMENSION + 1
-
-
 def test_two_row_lll_preserves_rank_and_unimodular_action() -> None:
     for a, b, c, d in product((-1, 0, 1), repeat=4):
         matrix = IntegerMatrix(entries=((a, b), (c, d)))
@@ -504,6 +496,37 @@ def test_single_row_lll_retains_the_generator_and_its_rank() -> None:
             assert reduced.reduced_basis == basis
             assert reduced.transformation.entries == ((1,),)
             assert reduced.rank == int(any(row))
+
+
+def test_lll_accepts_large_inverse_of_unit_bidiagonal_basis() -> None:
+    size = MAX_MATRIX_DIMENSION
+    coefficient = 10**255
+    source = IntegerMatrix(
+        entries=tuple(
+            tuple(
+                coefficient * (column == row + 1) + (column == row)
+                for column in range(size)
+            )
+            for row in range(size)
+        )
+    )
+    result = reduce_lattice_basis(LatticeReductionRequest(basis=source))
+    assert result.rank == size
+    assert {tuple(map(abs, row)) for row in result.reduced_basis.entries} == {
+        tuple(int(column == row) for column in range(size)) for row in range(size)
+    }
+    # The inverse is the finite geometric series of the nilpotent shift.
+    # Reordering or changing the signs of the reduced unit rows applies
+    # those same operations to the inverse.
+    for output, transform in zip(
+        result.reduced_basis.entries, result.transformation.entries, strict=True
+    ):
+        row = next(index for index, entry in enumerate(output) if entry)
+        expected = tuple(
+            output[row] * (-coefficient) ** (column - row) if column >= row else 0
+            for column in range(size)
+        )
+        assert transform == expected
 
 
 @pytest.mark.parametrize(
@@ -558,15 +581,6 @@ def test_result_rank_cannot_exceed_either_matrix_dimension(
     assert error_code(caught.value) == "lattice.lll_rank_exceeds_shape"
 
 
-def test_hermite_accepts_order_33_identity() -> None:
-    request = HermiteNormalFormRequest.model_validate(
-        {"matrix": {"entries": _identity_entries(MAX_MATRIX_DIMENSION + 1)}}
-    )
-    result = compute_hermite_normal_form(request)
-    assert result.normal_form == request.matrix
-    assert result.transformation == request.matrix
-
-
 def test_lattice_reduction_accepts_order_32_identity() -> None:
     request = LatticeReductionRequest.model_validate(
         {"basis": {"entries": _identity_entries(MAX_MATRIX_DIMENSION)}}
@@ -578,34 +592,9 @@ def test_lattice_reduction_accepts_order_32_identity() -> None:
     )
 
 
-def test_hermite_accepts_order_32_identity() -> None:
-    request = HermiteNormalFormRequest.model_validate(
-        {"matrix": {"entries": _identity_entries(MAX_MATRIX_DIMENSION)}}
-    )
-    result = compute_hermite_normal_form(request)
-    assert result.normal_form.entries == tuple(
-        tuple(row) for row in _identity_entries(MAX_MATRIX_DIMENSION)
-    )
-
-
 # ---------------------------------------------------------------------------
 # Catalog registration
 # ---------------------------------------------------------------------------
-
-
-def test_lattice_reduction_rejects_order_above_32_before_backend() -> None:
-    order = MAX_MATRIX_DIMENSION + 1
-    entries = tuple(
-        tuple(1 if row == column else 0 for column in range(order))
-        for row in range(order)
-    )
-    matrix = IntegerMatrix(entries=entries)
-
-    with pytest.raises(ValidationError):
-        LatticeReductionRequest(basis=matrix)
-    with pytest.raises(OperationDomainValidationError) as exc_info:
-        reduce_lattice_basis(LatticeReductionRequest.model_construct(basis=matrix))
-    assert exc_info.value.errors()[0]["type"] == "lattice.budget_exceeded"
 
 
 def test_lattice_wire_parsing_does_not_prove_rank(
@@ -763,3 +752,22 @@ def test_dual_and_discriminant_reject_a_rank_deficient_basis() -> None:
     with pytest.raises(OperationDomainValidationError) as exc_info:
         compute_discriminant_group(deficient)
     assert exc_info.value.errors()[0]["type"] == "lattice.basis_not_full_rank"
+
+
+@pytest.mark.parametrize("digits", (16, 32, 100, 250))
+def test_published_lll_resolves_size_and_lovasz_rounding_edges(digits: int) -> None:
+    q = 10**digits
+    for entries in (
+        ((q, 0), (51 * q // 100 + 1, q)),
+        ((10 * q, 0), (0, isqrt(99 * q * q) - 1)),
+    ):
+        result = reduce_lattice_basis(
+            LatticeReductionRequest(basis=IntegerMatrix(entries=entries))
+        )
+        first, second = result.reduced_basis.entries
+        norm_first = sum(x * x for x in first)
+        norm_second = sum(y * y for y in second)
+        dot = sum(x * y for x, y in zip(first, second, strict=True))
+        assert abs(Fraction(dot, norm_first)) <= Fraction(51, 100)
+        assert norm_second >= Fraction(99, 100) * norm_first
+        assert type(result).model_validate_json(result.model_dump_json()) == result

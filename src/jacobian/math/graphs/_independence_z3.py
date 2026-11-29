@@ -24,7 +24,9 @@ from jacobian._worker_protocol import (
     encode_worker_result_frame,
 )
 from jacobian.math.graphs._independence_checks import (
+    _check_optimality,
     _greedy_independent_vertices,
+    _Optimality,
     _validation_work,
 )
 from jacobian.math.graphs.independence import (
@@ -68,12 +70,6 @@ def _independence_worker_stdout_limit(graph: SimpleUndirectedGraph) -> int:
     )
 
 
-def _integer_bound(value: Any, fallback: int) -> int:
-    import z3
-
-    return value.as_long() if z3.is_int_value(value) else fallback
-
-
 def _closed_objective_value(objective: Any) -> int | None:
     """Return an objective value only when both Optimize bounds are closed."""
 
@@ -96,7 +92,7 @@ def _solve_independence_number_values_kernel(
 ) -> IndependenceNumberResult:
     """Run one wall-clock-bounded exact maximum independent-set optimization.
 
-    The trusted factory performs the structural source and witness checks.
+    The worker response is checked structurally by the parent.
     Every incomplete outcome, including a ``sat`` optimize whose objective
     bounds stay open, reports the graph order as its independently safe upper
     bound.
@@ -104,14 +100,10 @@ def _solve_independence_number_values_kernel(
 
     started = time.monotonic()
     vertices = graph.vertices
-    order = len(vertices)
     if not vertices:
-        return IndependenceNumberResult._from_kernel(
+        return IndependenceNumberResult._from_optimum(
             graph=graph,
-            status="EXACT",
-            optimum_value=0,
-            upper_bound=0,
-            incumbent_vertices=(),
+            witness_vertices=(),
             termination_reason="SPECIAL_CASE",
             detail="the empty graph has independence number zero",
         )
@@ -121,11 +113,8 @@ def _solve_independence_number_values_kernel(
         (resource_budget.wall_seconds - (time.monotonic() - started)) * 1000
     )
     if remaining_ms <= 0:
-        return IndependenceNumberResult._from_kernel(
+        return IndependenceNumberResult._from_incumbent(
             graph=graph,
-            status="UNKNOWN",
-            optimum_value=None,
-            upper_bound=len(vertices),
             incumbent_vertices=incumbent,
             termination_reason="WALL_TIME",
             detail="the wall-clock budget expired after the initial feasible witness",
@@ -156,20 +145,11 @@ def _solve_independence_number_values_kernel(
         )
         if len(optimized) > len(incumbent):
             incumbent = optimized
-        lower = objective.lower()
-        upper = objective.upper()
-        lower_bound = max(len(incumbent), _integer_bound(lower, len(incumbent)))
-        upper_bound = max(lower_bound, min(order, _integer_bound(upper, order)))
-        if lower_bound == upper_bound == len(incumbent) and (
-            _closed_objective_value(objective) == len(incumbent)
-        ):
+        if _closed_objective_value(objective) == len(incumbent):
             if not canonicalize_witness:
-                return IndependenceNumberResult._from_kernel(
+                return IndependenceNumberResult._from_optimum(
                     graph=graph,
-                    status="EXACT",
-                    optimum_value=len(incumbent),
-                    upper_bound=len(incumbent),
-                    incumbent_vertices=incumbent,
+                    witness_vertices=incumbent,
                     termination_reason="OPTIMUM_ESTABLISHED",
                     detail="bounded Z3 optimization seeded by a greedy feasible witness",
                 )
@@ -213,12 +193,9 @@ def _solve_independence_number_values_kernel(
                             )
                         )
                     )
-                    return IndependenceNumberResult._from_kernel(
+                    return IndependenceNumberResult._from_optimum(
                         graph=graph,
-                        status="EXACT",
-                        optimum_value=len(incumbent),
-                        upper_bound=len(incumbent),
-                        incumbent_vertices=incumbent,
+                        witness_vertices=incumbent,
                         termination_reason="OPTIMUM_ESTABLISHED",
                         detail="bounded Z3 optimization seeded by a greedy feasible witness",
                     )
@@ -229,11 +206,8 @@ def _solve_independence_number_values_kernel(
         if time.monotonic() - started >= resource_budget.wall_seconds
         else "SOLVER_UNKNOWN"
     )
-    return IndependenceNumberResult._from_kernel(
+    return IndependenceNumberResult._from_incumbent(
         graph=graph,
-        status="UNKNOWN",
-        optimum_value=None,
-        upper_bound=len(vertices),
         incumbent_vertices=incumbent,
         termination_reason=termination,
         detail="bounded Z3 optimization did not establish an exact optimum",
@@ -270,15 +244,18 @@ def solve_independence_number_values(
         def decode(response: Any) -> IndependenceNumberResult:
             if not isinstance(response, dict) or "graph" in response:
                 raise ValueError
-            return IndependenceNumberResult.model_validate(
-                {**response, "graph": graph.model_dump(mode="json")}
-            )
+            return IndependenceNumberResult.model_validate({**response, "graph": graph})
 
         result = decode_checked_worker_output(
             completed.stdout,
             decode_result=decode,
             checkpoint=lambda: require_execution_deadline(deadline),
         )
+        if (
+            result.status == "EXACT"
+            and _check_optimality(graph, result.witness_vertices) is _Optimality.REFUTED
+        ):
+            raise ValueError("worker optimum is smaller than a source-derived bound")
         request_checkpoint("after graph independence response validation")
         require_execution_deadline(deadline)
         return result

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from decimal import Decimal
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -10,7 +10,7 @@ from jsonschema import Draft202012Validator
 from jacobian._models import StrictModel
 from jacobian.catalog import catalog as catalog_module
 from jacobian.catalog.catalog import Catalog
-from jacobian.catalog.models import MathTool, OperationMatchRequest
+from jacobian.catalog.models import MathTool, OperationExample, OperationMatchRequest
 from jacobian.catalog.search import browse_operations, match_operations
 from jacobian.dispatch import invoke_operation
 
@@ -33,6 +33,10 @@ class _ExtraBindingResult(_BindingResult):
 
 class _DecimalBoundary(StrictModel):
     value: Decimal
+
+
+class _NestedExampleRequest(StrictModel):
+    value: dict[str, Any]
 
 
 def test_catalog_schemas_distinguish_accepted_input_from_emitted_output() -> None:
@@ -84,6 +88,46 @@ def test_builtin_snapshot_reuses_compilation_without_sharing_mutable_schemas(
 
     assert "tampered" not in second_descriptor.input_schema["properties"]
     assert second_descriptor is not first_descriptor
+
+
+@pytest.mark.parametrize("origin", ("author", "declaration", "inspection", "snapshot"))
+def test_catalog_examples_own_nested_invocation_inputs(origin: str) -> None:
+    payload = {"value": {"entries": ["e\u0301", {"num": "10", "den": "14"}, []]}}
+    example = OperationExample(
+        name="nested_input", description="One nested invocation.", input=payload
+    )
+    operation = MathTool(
+        operation_id="test.examples.ownership",
+        title="Example input ownership",
+        description="Exercise ownership across declaration and discovery.",
+        request_type=_NestedExampleRequest,
+        result_type=_BindingResult,
+        run=lambda request: _BindingResult(doubled=2 * len(request.value)),
+        examples=(example,),
+    )
+    catalog = Catalog((operation,))
+    descriptor = catalog.inspect(operation.operation_id)
+    assert descriptor is not None
+    first_snapshot = catalog.snapshot().operations[0]
+    sources = {
+        "author": payload,
+        "declaration": operation.examples[0].input,
+        "inspection": descriptor.examples[0].input,
+        "snapshot": first_snapshot.examples[0].input,
+    }
+    source = cast(dict[str, object], sources[origin]["value"])
+    entries = cast(list[object], source["entries"])
+    entries.append("changed")
+    cast(dict[str, str], entries[1])["num"] = "0"
+
+    expected = {"value": {"entries": ["e\u0301", {"num": "10", "den": "14"}, []]}}
+    assert example.input == expected
+    following = catalog.inspect(operation.operation_id)
+    assert following is not None
+    assert following.examples[0].input == expected
+    current = catalog.snapshot().operations[0].examples[0]
+    assert current.model_dump()["input"] == expected
+    assert OperationExample.model_validate_json(current.model_dump_json()) == current
 
 
 def test_output_schema_describes_serialized_exact_integers() -> None:

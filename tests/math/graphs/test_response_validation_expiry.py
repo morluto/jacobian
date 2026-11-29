@@ -54,7 +54,11 @@ def test_control_expiry_after_real_response_validation(
         request: Any = GraphChromaticNumberRequest.model_validate(
             {"graph": graph, "resource_budget": {"wall_seconds": 1}}
         )
-        expected = module._search_chromatic_number_kernel(request)
+        expected = module.CHROMATIC_NUMBER_OPERATION.run(request)
+        payload = expected.model_dump(mode="json", exclude={"vertices"}) | {
+            "lower_clique": ["a", "b"],
+            "refutation": "",
+        }
         execute = module._search_chromatic_number
     else:
         module = _invariants
@@ -62,10 +66,9 @@ def test_control_expiry_after_real_response_validation(
             {"graph": graph, "resource_budget": {"wall_seconds": 1}}
         )
         expected = module._clique_execute_kernel(request)
+        payload = expected.model_dump(mode="json")
         execute = module._clique_execute
-    response = _completed(
-        stdout=encode_worker_result_frame(expected.model_dump(mode="json"))
-    )
+    response = _completed(stdout=encode_worker_result_frame(payload))
     monkeypatch.setattr(module, "run_bounded_process", lambda *a, **_kwargs: response)
     now = [0.0]
     event = Event()

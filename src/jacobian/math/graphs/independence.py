@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Self
+from typing import Literal, Self, get_args
 
 from pydantic import Field, StrictInt, model_validator
 
@@ -14,13 +14,13 @@ from jacobian.math.graphs._input import SimpleUndirectedGraphInput
 from jacobian.math.graphs.values import SimpleUndirectedGraph
 
 IndependenceSearchStatus = Literal["EXACT", "UNKNOWN"]
-IndependenceTermination = Literal[
-    "OPTIMUM_ESTABLISHED",
+_ExactTermination = Literal["OPTIMUM_ESTABLISHED", "SPECIAL_CASE"]
+_IncompleteTermination = Literal[
     "WALL_TIME",
     "SOLVER_UNKNOWN",
     "SOLVER_UNSAT",
-    "SPECIAL_CASE",
 ]
+IndependenceTermination = Literal[_ExactTermination, _IncompleteTermination]
 
 
 class IndependenceNumberBudget(StrictModel):
@@ -39,7 +39,7 @@ class IndependenceNumberRequest(StrictModel):
     )
 
 
-def _require_supported_order(
+def _require_admitted_request(
     graph: SimpleUndirectedGraph,
     resource_budget: IndependenceNumberBudget,
 ) -> None:
@@ -60,22 +60,15 @@ def _require_supported_order(
         )
 
 
-def _require_admitted_request(
-    graph: SimpleUndirectedGraph,
-    resource_budget: IndependenceNumberBudget,
-) -> None:
-    _require_supported_order(graph, resource_budget)
-
-
 class IndependenceNumberResult(StrictModel):
     """Exact optimum or bounded incumbent and bounds for one supplied graph.
 
     Retains the canonical source graph and checks structural source binding:
     every witness identifier belongs to the source, no source edge has both
     endpoints in the witness, the incumbent equals the witness cardinality,
-    and the reported order matches the source. Decoding checks improvements
-    in small and bipartite components. Producing solvers establish optimality
-    for general components, which can be verified explicitly after decoding.
+    and the reported order matches the source. Producing solvers establish
+    optimality. Use `verify_independence_number` to check an authored optimum
+    against the source graph.
     Operational ``UNKNOWN`` stays distinct from a mathematical optimum. An
     incomplete outcome reports the graph order as its independently safe
     upper bound, so no unauthenticated incumbent gap survives validation.
@@ -96,28 +89,51 @@ class IndependenceNumberResult(StrictModel):
     )
 
     @classmethod
-    def _from_kernel(
+    def _from_optimum(
         cls,
         *,
         graph: SimpleUndirectedGraph,
-        status: IndependenceSearchStatus,
-        optimum_value: int | None,
-        incumbent_vertices: tuple[str, ...],
-        upper_bound: int,
-        termination_reason: IndependenceTermination,
+        witness_vertices: tuple[str, ...],
+        termination_reason: _ExactTermination,
         detail: str,
     ) -> Self:
-        """Construct one structurally checked outcome from the trusted kernel."""
+        """Project the trusted kernel's established optimum."""
 
+        optimum = len(witness_vertices)
+        return cls.model_construct(
+            graph=graph,
+            status="EXACT",
+            order=len(graph.vertices),
+            optimum_value=optimum,
+            incumbent_value=optimum,
+            lower_bound=optimum,
+            upper_bound=optimum,
+            witness_vertices=witness_vertices,
+            termination_reason=termination_reason,
+            detail=detail,
+        )
+
+    @classmethod
+    def _from_incumbent(
+        cls,
+        *,
+        graph: SimpleUndirectedGraph,
+        incumbent_vertices: tuple[str, ...],
+        termination_reason: _IncompleteTermination,
+        detail: str,
+    ) -> Self:
+        """Project an incomplete search with its independently safe bounds."""
+
+        order = len(graph.vertices)
         incumbent_value = len(incumbent_vertices)
         return cls.model_construct(
             graph=graph,
-            status=status,
-            order=len(graph.vertices),
-            optimum_value=optimum_value,
+            status="UNKNOWN",
+            order=order,
+            optimum_value=None,
             incumbent_value=incumbent_value,
             lower_bound=incumbent_value,
-            upper_bound=upper_bound,
+            upper_bound=order,
             witness_vertices=incumbent_vertices,
             termination_reason=termination_reason,
             detail=detail,
@@ -135,7 +151,7 @@ class IndependenceNumberResult(StrictModel):
         ):
             raise ValueError("witness must not contain both endpoints of a source edge")
         if self.witness_vertices != tuple(sorted(self.witness_vertices)) or len(
-            set(self.witness_vertices)
+            witness
         ) != len(self.witness_vertices):
             raise ValueError("witness vertices must be unique and canonically sorted")
         if self.incumbent_value != len(self.witness_vertices):
@@ -145,31 +161,30 @@ class IndependenceNumberResult(StrictModel):
         if not self.lower_bound <= self.upper_bound <= self.order:
             raise ValueError("independence-number bounds must lie inside graph order")
         if self.status == "EXACT":
+            if self.termination_reason not in get_args(_ExactTermination):
+                raise ValueError("exact result requires an exact termination reason")
             if (
                 self.optimum_value is None
                 or self.optimum_value != self.incumbent_value
                 or self.optimum_value != self.upper_bound
-                or self.termination_reason
-                not in {"OPTIMUM_ESTABLISHED", "SPECIAL_CASE"}
             ):
                 raise ValueError("exact result must bind one coincident optimum")
-        elif self.optimum_value is not None:
-            raise ValueError("incomplete search cannot claim an optimum")
-        elif self.upper_bound != self.order:
-            raise ValueError(
-                "an incomplete result must report the graph order as its "
-                "independently safe upper bound"
-            )
+        else:
+            if self.termination_reason not in get_args(_IncompleteTermination):
+                raise ValueError(
+                    "incomplete result requires an incomplete termination reason"
+                )
+            if self.optimum_value is not None:
+                raise ValueError("incomplete search cannot claim an optimum")
+            if self.upper_bound != self.order:
+                raise ValueError(
+                    "an incomplete result must report the graph order as its "
+                    "independently safe upper bound"
+                )
 
     @model_validator(mode="after")
     def bind_result(self) -> Self:
         self._require_result_shape()
-        if (
-            self.status == "EXACT"
-            and _check_optimality(self.graph, self.witness_vertices)
-            is _Optimality.REFUTED
-        ):
-            raise ValueError("retained graph contains a larger independent set")
         return self
 
 

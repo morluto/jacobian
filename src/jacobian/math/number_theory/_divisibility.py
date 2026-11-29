@@ -44,7 +44,7 @@ DIVISIBILITY_OPERATIONS = (
     *FACTORIZATION_OPERATIONS,
     MathTool(
         operation_id="integer.compute.gcd",
-        title="Compute integer gcd",
+        title="Compute an integer GCD (greatest common divisor)",
         description="Compute the nonnegative greatest common divisor of two integers.",
         request_type=IntegerPairRequest,
         result_type=IntegerValue,

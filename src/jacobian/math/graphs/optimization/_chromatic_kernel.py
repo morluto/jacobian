@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from jacobian._execution import (
@@ -17,6 +19,9 @@ from jacobian.math.graphs.optimization._coloring_models import (
     GraphChromaticNumberOutput,
 )
 from jacobian.math.graphs.values import SimpleUndirectedGraph
+
+MAX_CHROMATIC_REFUTATION_BYTES = 128 * 1024
+CHROMATIC_PROOF_FILE_BYTES = 1024 * 1024
 
 
 def canonical_graph(graph: SimpleUndirectedGraph) -> SimpleUndirectedGraph:
@@ -34,6 +39,8 @@ def canonical_graph(graph: SimpleUndirectedGraph) -> SimpleUndirectedGraph:
 def coloring_cnf(
     graph: ChromaticGraph,
     colors: int,
+    *,
+    clique: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], tuple[tuple[int, ...], ...]]:
     """Build exactly-one and edge-separation clauses for one graph and k."""
 
@@ -63,6 +70,11 @@ def coloring_cnf(
                     -variable(vertex_index[edge_right], color),
                 )
             )
+    # Renaming colors on a clique preserves k-colorability. Append these units
+    # after the source clauses so both processes use the same variable axis.
+    clauses.extend(
+        (variable(vertex_index[vertex], color),) for color, vertex in enumerate(clique)
+    )
     return variable_names, tuple(clauses)
 
 
@@ -86,6 +98,106 @@ def build_simple_graph(graph: SimpleUndirectedGraph) -> Any:
 class ChromaticSearchResult:
     result: GraphChromaticNumberOutput
     lower_clique: tuple[str, ...]
+    refutation: str = ""
+
+
+def _read_refutation(path: Path) -> str | None:
+    # Ignore the solver's input and deletion records. Each retained addition
+    # must be implied by the parent's own clauses and earlier additions.
+    with path.open("rb") as stream:
+        raw = stream.read(CHROMATIC_PROOF_FILE_BYTES + 1)
+    if len(raw) >= CHROMATIC_PROOF_FILE_BYTES:
+        return None
+    additions = b"\n".join(
+        line for line in raw.splitlines() if not line.startswith((b"i ", b"d "))
+    )
+    if len(additions) > MAX_CHROMATIC_REFUTATION_BYTES:
+        return None
+    if not additions:
+        raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
+    return additions.decode("ascii")
+
+
+@dataclass(frozen=True, slots=True)
+class _Colorable:
+    coloring: dict[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class _Uncolorable:
+    refutation: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Undecided:
+    detail: str
+
+
+def _test_colorability(
+    graph: ChromaticGraph,
+    colors: int,
+    clique: tuple[str, ...],
+    remaining: Callable[[], int],
+    proof_path: Path | None,
+) -> _Colorable | _Uncolorable | _Undecided:
+    import z3
+
+    if proof_path is None:
+        solver = z3.Solver()
+        names, clauses = coloring_cnf(graph, colors)
+    else:
+        proof_path.unlink(missing_ok=True)
+        solver = z3.Tactic("sat").solver()
+        solver.set(
+            **{"drat.file": str(proof_path), "drat.binary": False, "elim_vars": False}
+        )
+        names, clauses = coloring_cnf(graph, colors, clique=clique)
+    variables = {index: z3.Bool(name) for index, name in enumerate(names, start=1)}
+    for clause in clauses:
+        solver.add(
+            z3.Or(
+                *(
+                    variables[literal] if literal > 0 else z3.Not(variables[-literal])
+                    for literal in clause
+                )
+            )
+        )
+
+    timeout = remaining()
+    if timeout <= 0:
+        return _Undecided("the chromatic-number wall-clock budget expired")
+    solver.set(timeout=remaining_timeout_ms(timeout))
+    result = solver.check()
+    if result == z3.unknown:
+        return _Undecided(
+            "Z3 did not settle k-colorability within the remaining wall-clock budget"
+        )
+    if result == z3.unsat:
+        if proof_path is None:
+            return _Uncolorable("")
+        del solver  # Close the proof log before consuming its final record.
+        proof = _read_refutation(proof_path)
+        if proof is None:
+            return _Undecided(
+                "the k-colorability refutation exceeded the proof size budget"
+            )
+        return _Uncolorable(proof)
+
+    model = solver.model()
+    return _Colorable(
+        {
+            node: next(
+                color
+                for color in range(colors)
+                if z3.is_true(
+                    model.eval(
+                        variables[index * colors + color + 1], model_completion=True
+                    )
+                )
+            )
+            for index, node in enumerate(graph.vertices)
+        }
+    )
 
 
 def solve_chromatic_number(
@@ -93,6 +205,7 @@ def solve_chromatic_number(
     *,
     wall_seconds: int,
     started: float,
+    proof_path: Path | None = None,
 ) -> ChromaticSearchResult:
     """Bounded Z3 k-colorability search returning EXACT or UNKNOWN.
 
@@ -101,8 +214,6 @@ def solve_chromatic_number(
     partial lower/upper bounds, the incumbent greedy coloring, and the
     tested k-colorability trace; it is never a negative conclusion.
     """
-
-    import z3
 
     vertices = graph.vertices
     n = len(vertices)
@@ -185,35 +296,29 @@ def solve_chromatic_number(
         )
 
     rejected: list[ChromaticSearchStep] = []
+    refutation = ""
     encoded_graph = canonical_graph(graph)
+
+    def remaining() -> int:
+        return _remaining_ms(started, wall_seconds)
+
     for colors in range(starting_lower_bound, upper_bound + 1):
-        remaining_ms = _remaining_ms(started, wall_seconds)
-        if remaining_ms <= 0:
+        if remaining() <= 0:
             return _unknown_chromatic_result(
                 vertices=vertices,
                 lower_clique=seed,
                 upper_bound=upper_bound,
                 coloring=greedy,
                 tested=rejected,
+                refutation=refutation,
                 detail="the chromatic-number wall-clock budget expired",
             )
-        solver = z3.Solver()
-        solver.set(timeout=remaining_timeout_ms(max(1, remaining_ms)))
-        variable_names, clauses = coloring_cnf(encoded_graph, colors)
-        variables = {
-            index: z3.Bool(name) for index, name in enumerate(variable_names, start=1)
-        }
-        for clause in clauses:
-            literals = tuple(
-                variables[abs(literal)]
-                if literal > 0
-                else z3.Not(variables[abs(literal)])
-                for literal in clause
-            )
-            solver.add(z3.Or(*literals))
-
-        result = solver.check()
-        if result == z3.unknown:
+        decision = (
+            _Colorable(greedy)
+            if colors == upper_bound
+            else _test_colorability(encoded_graph, colors, seed, remaining, proof_path)
+        )
+        if isinstance(decision, _Undecided):
             return _unknown_chromatic_result(
                 vertices=vertices,
                 lower_clique=seed,
@@ -223,29 +328,14 @@ def solve_chromatic_number(
                     *rejected,
                     ChromaticSearchStep(colors=colors, status="UNKNOWN"),
                 ],
-                detail=(
-                    "Z3 did not settle the k-colorability decision within the "
-                    "remaining wall-clock budget"
-                ),
+                refutation=refutation,
+                detail=decision.detail,
             )
-        if result == z3.unsat:
+        if isinstance(decision, _Uncolorable):
+            refutation = decision.refutation
             rejected.append(ChromaticSearchStep(colors=colors, status="UNSATISFIABLE"))
             continue
 
-        model = solver.model()
-        coloring = {
-            node: next(
-                color
-                for color in range(colors)
-                if z3.is_true(
-                    model.eval(
-                        variables[index * colors + color + 1],
-                        model_completion=True,
-                    )
-                )
-            )
-            for index, node in enumerate(encoded_graph.vertices)
-        }
         return ChromaticSearchResult(
             GraphChromaticNumberOutput(
                 status="EXACT",
@@ -254,15 +344,16 @@ def solve_chromatic_number(
                 chromatic_number=colors,
                 lower_bound=colors,
                 upper_bound=colors,
-                coloring=coloring,
+                coloring=decision.coloring,
                 solver_status="SATISFIABLE",
                 tested=(
                     *rejected,
                     ChromaticSearchStep(colors=colors, status="SATISFIABLE"),
                 ),
-                detail="Z3 found the first satisfying k after settling all smaller k",
+                detail="a proper coloring witnesses the first feasible k",
             ),
             seed,
+            refutation,
         )
 
     # Exhausting the range would reject the known feasible greedy coloring.
@@ -277,6 +368,7 @@ def _unknown_chromatic_result(
     coloring: dict[str, int],
     tested: list[ChromaticSearchStep],
     detail: str,
+    refutation: str = "",
 ) -> ChromaticSearchResult:
     rejected = len(tested) - bool(tested and tested[-1].status == "UNKNOWN")
     return ChromaticSearchResult(
@@ -292,4 +384,5 @@ def _unknown_chromatic_result(
             detail=detail,
         ),
         lower_clique,
+        refutation,
     )

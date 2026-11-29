@@ -56,7 +56,8 @@ def test_control_expiry_after_real_response_validation(
         )
         expected = module.CHROMATIC_NUMBER_OPERATION.run(request)
         payload = expected.model_dump(mode="json", exclude={"vertices"}) | {
-            "lower_clique": ["a", "b"]
+            "lower_clique": ["a", "b"],
+            "refutation": "",
         }
         execute = module._search_chromatic_number
     else:

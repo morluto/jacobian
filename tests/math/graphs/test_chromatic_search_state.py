@@ -5,6 +5,7 @@ from dataclasses import replace
 from itertools import pairwise, product
 from typing import Any
 
+import networkx as nx
 import pytest
 
 from jacobian._execution import OperationBackendError
@@ -14,6 +15,26 @@ from jacobian.math.graphs.optimization._coloring_models import (
     GraphChromaticNumberRequest,
 )
 from jacobian.process import BoundedProcessResult, run_bounded_process
+
+
+def test_chromatic_number_certifies_a_mycielski_graph() -> None:
+    # The Mycielski construction raises the chromatic number by one and
+    # preserves triangle-freeness. Applying it twice to C5 gives chi = 5.
+    graph = nx.mycielskian(nx.cycle_graph(5), iterations=2)
+    vertices = tuple(f"v{index:02d}" for index in graph.nodes)
+    edges = tuple((f"v{left:02d}", f"v{right:02d}") for left, right in graph.edges)
+    request = GraphChromaticNumberRequest.model_validate(
+        {"graph": {"vertices": vertices, "edges": edges}}
+    )
+
+    result = owner.CHROMATIC_NUMBER_OPERATION.run(request)
+
+    assert result.status == "EXACT"
+    assert result.chromatic_number == 5
+    assert all(result.coloring[left] != result.coloring[right] for left, right in edges)
+    assert any(
+        step.colors == 4 and step.status == "UNSATISFIABLE" for step in result.tested
+    )
 
 
 @pytest.mark.parametrize(
@@ -103,3 +124,61 @@ def test_worker_rejects_inconsistent_chromatic_claims(
     monkeypatch.setattr(owner, "run_bounded_process", alter_frame)
     with pytest.raises(OperationBackendError):
         execute(request)
+
+
+@pytest.mark.parametrize("refutation", ["", "0"])
+def test_worker_cannot_certify_a_false_general_lower_bound(
+    monkeypatch: pytest.MonkeyPatch,
+    refutation: str,
+) -> None:
+    vertices = tuple(f"v{i}" for i in range(8))
+    edges = (
+        (0, 1),
+        (0, 2),
+        (0, 7),
+        (1, 6),
+        (1, 7),
+        (2, 5),
+        (2, 7),
+        (3, 4),
+        (3, 7),
+        (4, 5),
+        (4, 6),
+        (4, 7),
+        (5, 6),
+    )
+    three_colors = (0, 1, 1, 0, 1, 0, 2, 2)
+    four_colors = (1, 2, 2, 2, 1, 0, 3, 0)
+    assert all(three_colors[i] != three_colors[j] for i, j in edges)
+    assert all(four_colors[i] != four_colors[j] for i, j in edges)
+    assert {(0, 1), (0, 7), (1, 7)} <= set(edges)
+    request = GraphChromaticNumberRequest.model_validate(
+        {
+            "graph": {
+                "vertices": vertices,
+                "edges": [(vertices[i], vertices[j]) for i, j in edges],
+            }
+        }
+    )
+    run = owner.CHROMATIC_NUMBER_OPERATION.run
+    assert run(request).chromatic_number == 3
+
+    def raise_lower_bound(*args: Any, **kwargs: Any) -> BoundedProcessResult:
+        completed = run_bounded_process(*args, **kwargs)
+        payload = json.loads(completed.stdout)["result"]
+        payload.update(
+            chromatic_number=4,
+            lower_bound=4,
+            upper_bound=4,
+            coloring=dict(zip(vertices, four_colors, strict=True)),
+            tested=[
+                {"colors": 3, "status": "UNSATISFIABLE"},
+                {"colors": 4, "status": "SATISFIABLE"},
+            ],
+            refutation=refutation,
+        )
+        return replace(completed, stdout=encode_worker_result_frame(payload))
+
+    monkeypatch.setattr(owner, "run_bounded_process", raise_lower_bound)
+    with pytest.raises(OperationBackendError):
+        run(request)

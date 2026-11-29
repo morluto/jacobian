@@ -49,7 +49,7 @@ class GraphChromaticNumberRequest(StrictModel):
 
 
 class ChromaticSearchStep(StrictModel):
-    """One k-colorability decision made by the solver."""
+    """One k-colorability decision in the bounded search."""
 
     colors: StrictInt = Field(ge=1, le=32)
     status: Literal["SATISFIABLE", "UNSATISFIABLE", "UNKNOWN"]

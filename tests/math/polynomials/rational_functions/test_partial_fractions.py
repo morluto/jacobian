@@ -107,6 +107,15 @@ def test_common_factors_and_units_preserve_rational_quotients(
         assert result.reconstruction_numerator == polynomial(numerator)
         assert result.reconstruction_denominator == polynomial(x - 1)
 
+        profile = _decompose(quotient + 1 / (x - 1))
+        assert profile.polynomial_part == result.polynomial_part
+        (pole,) = profile.terms
+        assert (pole.numerator, pole.factor, pole.exponent) == (
+            polynomial(1),
+            polynomial(x - 1),
+            1,
+        )
+
 
 def test_irreducible_quadratic_is_not_split_into_roots() -> None:
     result = _decompose(1 / ((x**2 + 1) * (x + 1)))

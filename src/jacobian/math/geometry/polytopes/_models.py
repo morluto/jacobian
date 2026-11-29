@@ -44,6 +44,7 @@ from jacobian.math.geometry.polytopes._rational_geometry import (
     recession_cone_is_trivial,
     vertices_from_halfspaces,
 )
+from jacobian.math.geometry.polytopes._support_profile import support_profile
 from jacobian.math.geometry.polytopes.values import (
     MAX_RATIONAL_POLYTOPE_DIMENSION,
     Halfspace,
@@ -645,10 +646,8 @@ def _require_raw_support_conclusions_admissible(canonical: Any) -> None:
             "exposed face must use the same coordinate space as the polytope",
         )
     if isinstance(exposed_face, RationalExposedFace):
-        # Its ordering, distinctness, and serialization invariants already
-        # hold by construction. Whether it is the complete maximizing face is
-        # established by the owning support operation rather than while
-        # parsing a result.
+        # The typed face already established its own structure. The result
+        # binds its membership once all retained fields are parsed.
         return
     vertices = exposed_face["vertices"]
     if not isinstance(vertices, (list, tuple)):
@@ -1929,7 +1928,7 @@ class PolytopeSupportResult(StrictModel):
         return canonical
 
     @model_validator(mode="after")
-    def require_source_and_conclusion_shape(self) -> Self:
+    def bind_support_profile(self) -> Self:
         if self.polytope.space != self.covector.space:
             raise _validation_error(
                 "coordinate_space_mismatch",
@@ -1940,14 +1939,16 @@ class PolytopeSupportResult(StrictModel):
                 "coordinate_space_mismatch",
                 "exposed face must use the same coordinate space as the polytope",
             )
-        source_by_id = {vertex.vertex_id: vertex for vertex in self.polytope.vertices}
-        if any(
-            source_by_id.get(vertex.vertex_id) != vertex
-            for vertex in self.exposed_face.vertices
-        ):
+        expected_value, expected_face = support_profile(self.polytope, self.covector)
+        if self.support_value.as_fraction() != expected_value:
+            raise _validation_error(
+                "support_value_binding",
+                "support value must equal the exact maximum on the retained vertices",
+            )
+        if self.exposed_face.vertices != expected_face:
             raise _validation_error(
                 "exposed_face_source",
-                "exposed-face vertices must occur unchanged in the retained polytope",
+                "exposed face must be exactly the complete maximizing vertex family",
             )
         return self
 

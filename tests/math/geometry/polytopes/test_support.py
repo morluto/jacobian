@@ -129,15 +129,6 @@ def _forbid_extremality_proof(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _forbid_support_replay(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail the test if bind's exact support replay is ever reached."""
-
-    def unexpected_replay(polytope: object, covector: object) -> object:
-        raise AssertionError("support replay ran before the conclusion preflight")
-
-    monkeypatch.setattr(polytope_operations, "support_data", unexpected_replay)
-
-
 @pytest.fixture()
 def square_result() -> PolytopeSupportResult:
     return compute_polytope_support(
@@ -156,6 +147,36 @@ def test_support_returns_exact_value_and_complete_exposed_edge() -> None:
         "top_right",
     )
     assert result.exposed_face.space == result.polytope.space
+
+
+@pytest.mark.parametrize("component", [-3, 0, 5])
+def test_decoded_support_binds_exact_maximum_and_all_ties(component: int) -> None:
+    polytope = _square()
+    result = polytope_support(polytope, _covector(0, component))
+    maximum = max(0, component)
+    assert result.support_value.as_fraction() == maximum
+    expected = tuple(
+        vertex
+        for vertex in polytope.vertices
+        if component * vertex.coordinates[1].as_fraction() == maximum
+    )
+    assert result.exposed_face.vertices == expected
+    assert PolytopeSupportResult.model_validate_json(result.model_dump_json()) == result
+
+    changed_value = result.model_dump(mode="json")
+    changed_value["support_value"] = _rational(maximum + 1).model_dump(mode="json")
+    with pytest.raises(ValidationError, match="exact maximum"):
+        PolytopeSupportResult.model_validate_json(json.dumps(changed_value))
+
+    truncated = RationalExposedFace(space=polytope.space, vertices=expected[:1])
+    changed_face = result.model_dump(mode="python")
+    changed_face["exposed_face"] = truncated
+    with pytest.raises(ValidationError, match="complete maximizing vertex family"):
+        PolytopeSupportResult.model_validate(changed_face)
+    changed_face = result.model_dump(mode="json")
+    changed_face["exposed_face"] = truncated.model_dump(mode="json")
+    with pytest.raises(ValidationError, match="complete maximizing vertex family"):
+        PolytopeSupportResult.model_validate_json(json.dumps(changed_face))
 
 
 def test_zero_covector_exposes_the_whole_polytope() -> None:
@@ -889,17 +910,10 @@ def test_result_defers_malformed_coordinate_containers_to_nested_validation(
         }
 
 
-def test_constructed_result_rejects_foreign_exposed_face_space_at_construction(
+def test_constructed_result_rejects_foreign_exposed_face_space(
     square_result: PolytopeSupportResult,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An already-built face in another coordinate space is rejected at
-    construction with the typed space mismatch, before any binding work
-    — including bind's exact support replay — runs."""
-
-    _forbid_support_replay(monkeypatch)
-
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as exc:
         PolytopeSupportResult(
             polytope=square_result.polytope,
             covector=square_result.covector,
@@ -909,6 +923,7 @@ def test_constructed_result_rejects_foreign_exposed_face_space_at_construction(
                 vertices=square_result.exposed_face.vertices,
             ),
         )
+    assert exc.value.errors()[0]["type"] == "polytope.coordinate_space_mismatch"
 
 
 def test_built_matching_exposed_face_composes_with_serialized_result(

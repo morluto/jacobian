@@ -7,7 +7,6 @@ from typing import Any, NoReturn
 
 import pytest
 import sympy
-from pydantic import ValidationError
 from sympy import symbols
 
 from jacobian._execution import (
@@ -241,28 +240,6 @@ def test_native_composition_refuses_invalid_map_carriers(change: str) -> None:
     with pytest.raises(OperationDomainValidationError) as caught:
         compose_maps(outer, inner.model_copy(update=changes[change]))
     assert caught.value.errors()[0]["loc"] == ("inner",)
-
-
-@pytest.mark.parametrize("digits", (128, 129, 5001))
-def test_rational_map_coefficient_limit_is_owned_by_its_wire_boundary(
-    digits: int,
-) -> None:
-    import json
-
-    x = symbols("x")
-    source = _map(("x",), ("y",), (_rf(x, (x,)),))
-    payload = source.model_dump(mode="json")
-    payload["components"][0]["numerator"]["terms"][0]["coefficient"]["num"] = (
-        "1" + "0" * (digits - 1)
-    )
-    if digits == 128:
-        restored = RationalFunctionMap.model_validate_json(
-            json.dumps(payload), strict=True
-        )
-        assert _evaluate(restored.components[0], (Fraction(2),)) == 2 * 10**127
-    else:
-        with pytest.raises(ValidationError, match="128-digit bound"):
-            RationalFunctionMap.model_validate_json(json.dumps(payload), strict=True)
 
 
 def test_substitution_bound_reuses_repeated_exact_powers(

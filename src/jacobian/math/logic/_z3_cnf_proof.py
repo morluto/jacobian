@@ -1,13 +1,18 @@
 """Project Z3's clausal proof DAG onto ordered unit propagation hints."""
 
 from collections.abc import Iterator
+from ctypes import PyDLL, c_uint
+from importlib.resources import as_file, files
 from pathlib import Path
+from sys import platform
 from typing import Any, BinaryIO, cast
 
-from z3 import z3consts, z3core  # type: ignore[attr-defined]
+from z3 import z3consts, z3types  # type: ignore[attr-defined]
 
 from jacobian._execution import (
+    BackendFailureReason,
     ExecutionResource,
+    OperationBackendError,
     OperationResourceExhaustedError,
     OperationWorkLedger,
     request_checkpoint,
@@ -29,6 +34,31 @@ _AST_INDEX_LIMIT = 8_000_000
 _PROJECTION_WORK_LIMIT = 100_000_000
 
 
+def _proof_queries() -> PyDLL:
+    """Bind the AST queries in the installed Z3 wheel."""
+    extension = {"darwin": "dylib", "win32": "dll", "cygwin": "dll"}.get(platform, "so")
+    resource = files("z3").joinpath("lib", f"libz3.{extension}")
+    try:
+        with as_file(resource) as path:
+            api = PyDLL(str(path))
+    except OSError as exc:
+        raise OperationBackendError(BackendFailureReason.INITIALIZATION) from exc
+
+    # Keep the GIL during these short read-only queries. This adapter
+    # traverses solver-owned ASTs and never receives pointers from a frame.
+    context, ast, declaration = z3types.ContextObj, z3types.Ast, z3types.FuncDecl
+    for function, returns, parameters in (
+        (api.Z3_get_ast_id, c_uint, (context, ast)),
+        (api.Z3_get_app_arg, ast, (context, ast, c_uint)),
+        (api.Z3_get_app_decl, declaration, (context, ast)),
+        (api.Z3_get_decl_kind, c_uint, (context, declaration)),
+        (api.Z3_get_app_num_args, c_uint, (context, ast)),
+    ):
+        function.restype = returns
+        function.argtypes = parameters
+    return api
+
+
 class _Projection:
     def __init__(
         self, proof: Any, atoms: tuple[Any, ...], clauses: tuple[tuple[int, ...], ...]
@@ -37,6 +67,7 @@ class _Projection:
         self._proof = proof
         self._context = self._proof.ctx_ref()
         self._root = self._proof.as_ast()
+        self._api = _proof_queries()
         self._axis = {atom.get_id(): index for index, atom in enumerate(atoms, 1)}
         self._available = [0, *(clause_mask(clause) for clause in clauses)]
         self._indices = {
@@ -49,14 +80,14 @@ class _Projection:
         self._work = OperationWorkLedger(_PROJECTION_WORK_LIMIT)
 
     def _child(self, node: Any, index: int) -> Any:
-        return z3core.Z3_get_app_arg(self._context, node, index)
+        return self._api.Z3_get_app_arg(self._context, node, index)
 
     def _kind(self, node: Any) -> int:
-        declaration = z3core.Z3_get_app_decl(self._context, node)
-        return cast(int, z3core.Z3_get_decl_kind(self._context, declaration))
+        declaration = self._api.Z3_get_app_decl(self._context, node)
+        return cast(int, self._api.Z3_get_decl_kind(self._context, declaration))
 
     def _arity(self, node: Any) -> int:
-        return cast(int, z3core.Z3_get_app_num_args(self._context, node))
+        return cast(int, self._api.Z3_get_app_num_args(self._context, node))
 
     def _clause(self, formula: Any) -> tuple[int, ...]:
         literals = set()
@@ -64,14 +95,16 @@ class _Projection:
         while pending:
             self._work.charge()
             atom = pending.pop()
-            index = self._axis.get(z3core.Z3_get_ast_id(self._context, atom))
+            index = self._axis.get(self._api.Z3_get_ast_id(self._context, atom))
             if index is not None:
                 literals.add(index)
                 continue
             kind = self._kind(atom)
             if kind == z3consts.Z3_OP_NOT:
                 variable = self._child(atom, 0)
-                negative = self._axis.get(z3core.Z3_get_ast_id(self._context, variable))
+                negative = self._axis.get(
+                    self._api.Z3_get_ast_id(self._context, variable)
+                )
                 if negative is None:
                     raise ValueError("nonliteral negation in a clausal proof")
                 literals.add(-negative)
@@ -99,7 +132,7 @@ class _Projection:
             if children_visited:
                 yield node
                 continue
-            index = z3core.Z3_get_ast_id(self._context, node)
+            index = self._api.Z3_get_ast_id(self._context, node)
             if index >= len(visited):
                 if index >= _AST_INDEX_LIMIT:
                     raise OperationResourceExhaustedError(ExecutionResource.WORK)

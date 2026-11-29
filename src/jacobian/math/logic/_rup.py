@@ -12,6 +12,7 @@ class _Propagation:
     ) -> None:
         self._clauses: list[frozenset[int]] = []
         self._occurrences: dict[int, list[int]] = defaultdict(list)
+        self._implications: dict[int, list[int]] = defaultdict(list)
         self._units: set[int] = set()
         self._empty = False
         self._ledger = ledger
@@ -19,15 +20,22 @@ class _Propagation:
             self.add(frozenset(clause))
 
     def add(self, clause: frozenset[int]) -> None:
-        self._ledger.charge(1 + len(clause))
-        index = len(self._clauses)
-        self._clauses.append(clause)
-        for literal in clause:
-            self._occurrences[literal].append(index)
-        if len(clause) == 1:
-            self._units.update(clause)
-        elif not clause:
+        size = len(clause)
+        self._ledger.charge(1 + size)
+        if size == 0:
             self._empty = True
+        elif size == 1:
+            self._units.update(clause)
+        elif size == 2:
+            # Each falsified literal directly implies the other one.
+            left, right = clause
+            self._implications[-left].append(right)
+            self._implications[-right].append(left)
+        else:
+            index = len(self._clauses)
+            self._clauses.append(clause)
+            for literal in clause:
+                self._occurrences[literal].append(index)
 
     def proves(self, clause: frozenset[int], checkpoint: Callable[[], None]) -> bool:
         if self._empty:
@@ -41,8 +49,15 @@ class _Propagation:
         while pending:
             checkpoint()
             literal = pending.popleft()
+            implied = self._implications.get(literal, ())
             visits = self._occurrences.get(-literal, ())
-            self._ledger.charge(1 + len(visits))
+            self._ledger.charge(1 + len(implied) + len(visits))
+            for forced in implied:
+                if -forced in assigned:
+                    return True
+                if forced not in assigned:
+                    assigned.add(forced)
+                    pending.append(forced)
             for index in visits:
                 constraint = self._clauses[index]
                 falsified[index] += 1

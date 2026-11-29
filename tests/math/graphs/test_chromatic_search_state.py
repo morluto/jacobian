@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import replace
-from itertools import pairwise, product
+from itertools import combinations, pairwise, product
 from typing import Any
 
 import networkx as nx
@@ -35,6 +35,44 @@ def test_chromatic_number_certifies_a_mycielski_graph() -> None:
     assert any(
         step.colors == 4 and step.status == "UNSATISFIABLE" for step in result.tested
     )
+
+
+def test_chromatic_refutation_admits_dense_graph_with_small_color_classes() -> None:
+    # Listing the edges of the complement keeps the dense input readable.
+    complement = {
+        0: (5, 11),
+        1: (3, 16, 18, 19, 22, 23),
+        2: (9, 14, 15),
+        3: (5, 11, 19, 21),
+        4: (10, 19),
+        5: (9, 10, 16, 23),
+        6: (10, 11, 16, 17, 18, 20, 22),
+        7: (15, 21),
+        8: (13, 14, 15, 16, 21, 22),
+        9: (12, 14, 17),
+        10: (12, 14),
+        11: (17, 19),
+        12: (21,),
+        13: (21,),
+        14: (20,),
+        15: (19,),
+        20: (21,),
+    }
+    vertices = tuple(f"v{i:02d}" for i in range(24))
+    edges = tuple(
+        (vertices[left], vertices[right])
+        for left, right in combinations(range(24), 2)
+        if right not in complement.get(left, ())
+    )
+    request = GraphChromaticNumberRequest.model_validate(
+        {"graph": {"vertices": vertices, "edges": edges}}
+    )
+
+    result = owner.CHROMATIC_NUMBER_OPERATION.run(request)
+
+    assert result.status == "EXACT"
+    assert result.chromatic_number == 13
+    assert all(result.coloring[left] != result.coloring[right] for left, right in edges)
 
 
 @pytest.mark.parametrize(

@@ -1,7 +1,9 @@
 import copy
 import json
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from benchmarks.validation.public_reproductions_v1._verifier import _run_verifier
 
@@ -14,6 +16,16 @@ def _oracle() -> dict[str, object]:
             Path("benchmarks/datasets/public-reproductions-v1")
             / TASK
             / "solution/submission.json"
+        ).read_text()
+    )
+
+
+def _contract() -> dict[str, object]:
+    return json.loads(
+        (
+            Path("benchmarks/datasets/public-reproductions-v1")
+            / TASK
+            / "tests/public_contract.json"
         ).read_text()
     )
 
@@ -34,6 +46,39 @@ def _verify(tmp_path: Path, submission: dict[str, object]):
 
 def _q(numerator: int, denominator: int = 1) -> dict[str, int]:
     return {"numerator": numerator, "denominator": denominator}
+
+
+def _schema_nodes(
+    schema: dict[str, Any],
+    value: Any,
+    contract: dict[str, Any],
+    path: tuple[str | int, ...] = (),
+) -> Iterator[tuple[dict[str, Any], Any, tuple[str | int, ...]]]:
+    if "$ref" in schema:
+        name = schema["$ref"].rsplit("/", 1)[-1]
+        schema = contract["schema_definitions"][name]
+    yield schema, value, path
+    if schema.get("type") == "object" and isinstance(value, dict):
+        for name, child_schema in schema.get("properties", {}).items():
+            if name in value:
+                yield from _schema_nodes(
+                    child_schema, value[name], contract, (*path, name)
+                )
+    elif schema.get("type") == "array" and value:
+        yield from _schema_nodes(schema["items"], value[0], contract, (*path, 0))
+
+
+def _replace_path(
+    value: dict[str, Any], path: tuple[str | int, ...], replacement: Any
+) -> None:
+    parent: Any = value
+    for part in path[:-1]:
+        parent = parent[part]
+    parent[path[-1]] = replacement
+
+
+def _path_name(path: tuple[str | int, ...]) -> str:
+    return "-".join(map(str, path))
 
 
 def _pairs(start: int) -> list[dict[str, object]]:
@@ -136,6 +181,135 @@ def test_extra_witness_key_is_rejected(tmp_path: Path) -> None:
     (app / "submission.json").write_text(json.dumps(payload))
     result = _run_verifier(task, app, logs)
     assert result.reward == 0.0
+
+
+def test_contract_generated_negatives_are_rejected(
+    tmp_path: Path,
+) -> None:
+    contract = _contract()
+    result_schema = contract["submission_result"]
+    pair_schema = result_schema["properties"]["point_pairs"]["items"]
+    witness_schema = result_schema["properties"]["epsilon_witnesses"]["items"]
+    rational_schema = contract["schema_definitions"]["rational"]
+    object_cases = {
+        "result": (result_schema, lambda result: result),
+        "point-pair": (pair_schema, lambda result: result["point_pairs"][0]),
+        "witness": (
+            witness_schema,
+            lambda result: result["epsilon_witnesses"][0],
+        ),
+        "rational": (
+            rational_schema,
+            lambda result: result["point_pairs"][0]["distance"],
+        ),
+    }
+    required_fields = {
+        name: schema["required"] for name, (schema, _) in object_cases.items()
+    }
+    assert all(required_fields.values())
+
+    mutations: dict[str, list[tuple[str, dict[str, Any]]]] = {
+        category: []
+        for category in (
+            "required",
+            "additionalProperties",
+            "const",
+            "minimum",
+            "maximum",
+            "minItems",
+            "maxItems",
+        )
+    }
+    for level, (_, select_object) in object_cases.items():
+        for field in required_fields[level]:
+            submission = copy.deepcopy(_oracle())
+            select_object(submission["result"]).pop(field)
+            mutations["required"].append((f"{level}-missing-{field}", submission))
+        submission = copy.deepcopy(_oracle())
+        select_object(submission["result"]).update(unexpected=True)
+        mutations["additionalProperties"].append((f"{level}-unknown-field", submission))
+
+    constrained_keywords = ("const", "minimum", "maximum", "minItems", "maxItems")
+    for schema, value, path in _schema_nodes(
+        result_schema, _oracle()["result"], contract
+    ):
+        for keyword in constrained_keywords:
+            if keyword not in schema:
+                continue
+            if keyword == "const":
+                replacement = f"{schema[keyword]}_DIFFERENT"
+            elif keyword == "minimum":
+                replacement = schema[keyword] - 1
+            elif keyword == "maximum":
+                replacement = schema[keyword] + 1
+            elif keyword == "minItems":
+                replacement = value[: schema[keyword] - 1]
+            else:
+                replacement = value + [
+                    copy.deepcopy(value[-1])
+                    for _ in range(schema[keyword] + 1 - len(value))
+                ]
+            submission = copy.deepcopy(_oracle())
+            _replace_path(submission["result"], path, replacement)
+            mutations[keyword].append((f"{keyword}-{_path_name(path)}", submission))
+
+    assert all(mutations.values())
+    for category, cases in mutations.items():
+        for name, submission in cases:
+            verified = _verify(tmp_path / f"{category}-{name}", submission)
+            assert verified.reward == 0.0
+            assert verified.details["protocol_compliance"] == 0.0
+            assert verified.details["correctness"] == 0.0
+
+
+def test_schema_valid_float_encoded_integers_are_rejected_by_mathematics(
+    tmp_path: Path,
+) -> None:
+    mutations = {
+        "start-index": lambda result: result.__setitem__("start_index", 4.0),
+        "witness-index": lambda result: result["epsilon_witnesses"][0].__setitem__(
+            "index", 4.0
+        ),
+        "rational-numerator": lambda result: result["point_pairs"][0][
+            "distance"
+        ].__setitem__("numerator", 1.0),
+        "rational-denominator": lambda result: result["point_pairs"][0][
+            "distance"
+        ].__setitem__("denominator", 4.0),
+        "epsilon-rational": lambda result: result["epsilon_witnesses"][0][
+            "epsilon"
+        ].__setitem__("numerator", 1.0),
+    }
+    for name, mutate in mutations.items():
+        submission = copy.deepcopy(_oracle())
+        mutate(submission["result"])
+        verified = _verify(tmp_path / f"float-{name}", submission)
+        assert verified.details["protocol_compliance"] == 1.0
+        assert verified.details["correctness"] == 0.0
+        assert verified.reward == 0.0
+
+
+def test_schema_valid_semantic_errors_are_mathematical_failures(
+    tmp_path: Path,
+) -> None:
+    submissions = {}
+
+    unordered = copy.deepcopy(_oracle())
+    witnesses = unordered["result"]["epsilon_witnesses"]
+    witnesses[0], witnesses[1] = witnesses[1], witnesses[0]
+    submissions["unordered-witnesses"] = unordered
+
+    noncontiguous = copy.deepcopy(_oracle())
+    noncontiguous["result"]["point_pairs"][1] = copy.deepcopy(
+        noncontiguous["result"]["point_pairs"][0]
+    )
+    submissions["noncontiguous-indices"] = noncontiguous
+
+    for name, submission in submissions.items():
+        verified = _verify(tmp_path / name, submission)
+        assert verified.details["protocol_compliance"] == 1.0
+        assert verified.details["correctness"] == 0.0
+        assert verified.reward == 0.0
 
 
 def test_tampered_input_preserves_correctness_and_gates_reward(

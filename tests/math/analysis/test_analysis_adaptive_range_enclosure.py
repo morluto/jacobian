@@ -644,7 +644,7 @@ def test_depth_zero_eight_variable_request_reserves_one_result_leaf() -> None:
     admission = _admit_adaptive_range(problem, started_at=monotonic())
     result = _compute_adaptive_range_enclosure(request)
 
-    assert admission.planned_evaluations == 1
+    assert admission.plan.planned_evaluations == 1
     assert admission.plan.planned_leaf_count == 1
     assert admission.planned_node_evaluations == 15
     assert isinstance(result.disposition, AdaptiveRangeBudgetExhausted)
@@ -729,7 +729,7 @@ def test_depth_zero_33_node_request_charges_only_the_reachable_root() -> None:
     )
     result = _compute_adaptive_range_enclosure(request)
 
-    assert admission.planned_evaluations == 1
+    assert admission.plan.planned_evaluations == 1
     assert admission.plan.planned_leaf_count == 1
     assert admission.planned_node_evaluations == 33
     assert isinstance(result.disposition, AdaptiveRangeTargetMet)
@@ -966,7 +966,7 @@ def test_admission_charge_covers_every_real_leaf_evaluation(
     result = _compute_adaptive_range_enclosure(request)
 
     assert_charged_work_parity(
-        charged={"arb_expression_evaluations": admission.planned_evaluations},
+        charged={"arb_expression_evaluations": admission.plan.planned_evaluations},
         executed={"arb_expression_evaluations": calls},
     )
     assert calls == result.evaluations_used == 7
@@ -1011,29 +1011,43 @@ def test_result_deserialization_does_not_reconstruct_partition_boxes() -> None:
     assert parsed.leaves[0].box.intervals[0].upper.as_fraction() == Fraction(1, 3)
 
 
-@pytest.mark.parametrize(
-    ("field", "value", "message"),
-    [
-        ("evaluations_used", 8, "requested evaluation budget"),
-        ("maximum_precision_bits_used", 256, "requested precision range"),
-    ],
-)
-def test_result_structural_counters_remain_within_the_request(
-    field: str, value: int, message: str
-) -> None:
+@pytest.mark.parametrize("budget", [1, 2, 3, 4, 5, 7, 8, 9])
+def test_adaptive_receipt_counts_precision_steps_and_binary_splits(budget: int) -> None:
+    # For x on [0,1] bisection cannot shrink the exact global width below 1.
+    # Root attempts use 32, 64, 100 bits. Each split then costs two evaluations.
     result = _run(
-        _quadratic(),
+        _var("x"),
         (("x", Fraction(0), Fraction(1)),),
-        target_width=Fraction(7, 16),
+        precision_bits=32,
+        maximum_precision_bits=100,
+        target_width=Fraction(1, 16),
+        max_evaluations=budget,
+        max_depth=3,
         max_leaves=4,
-        max_depth=2,
-        max_evaluations=7,
+    )
+    root_steps = min(budget, 3)
+    splits = min(3, (budget - root_steps) // 2)
+    assert len(result.leaves) == 1 + splits
+    assert result.evaluations_used == root_steps + 2 * splits
+    assert result.maximum_precision_bits_used == (32, 64, 100)[root_steps - 1]
+    assert isinstance(result.disposition, AdaptiveRangeBudgetExhausted)
+    assert result.disposition.reason == (
+        "MAX_LEAVES" if splits == 3 else "MAX_EVALUATIONS"
     )
     payload = result.model_dump(mode="json")
-    payload[field] = value
-
-    with pytest.raises(ValidationError, match=message):
-        AdaptiveRangeEnclosureResult.model_validate_json(json.dumps(payload))
+    assert (
+        AdaptiveRangeEnclosureResult.model_validate_json(json.dumps(payload)) == result
+    )
+    for field, value in (
+        ("evaluations_used", budget + 1),
+        ("evaluations_used", result.evaluations_used - 1),
+        ("maximum_precision_bits_used", 256),
+        ("maximum_precision_bits_used", 63),
+    ):
+        with pytest.raises(ValidationError):
+            AdaptiveRangeEnclosureResult.model_validate_json(
+                json.dumps({**payload, field: value})
+            )
 
 
 def test_result_preflights_authored_leaf_endpoints_before_fraction_work() -> None:
@@ -1093,8 +1107,8 @@ def test_result_deserialization_does_not_replay_computed_math(
 
     for name in (
         "_enclosure_width",
-        "_evaluated_hull",
-        "_precision_schedule",
+        "_evaluate_box_expression",
+        "_split_box",
     ):
         monkeypatch.setattr(adaptive, name, replayed)
 

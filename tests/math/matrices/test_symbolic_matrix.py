@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -27,22 +28,20 @@ from jacobian.math.matrices.symbolic._models import (
 )
 from jacobian.math.matrices.symbolic._tools import (
     TOOLS,
-)
-from jacobian.math.matrices.symbolic._tools import (
-    _run_characteristic as _run_characteristic_tool,
-)
-from jacobian.math.matrices.symbolic._tools import (
-    _run_determinant as _run_determinant_tool,
-)
-from jacobian.math.matrices.symbolic._tools import (
-    _run_eigenvalues as _run_eigenvalues_tool,
+    _run_characteristic,
+    _run_determinant,
+    _run_eigenvalues,
+    _run_product,
+    _run_rank,
 )
 from jacobian.math.matrices.symbolic.operations import (
-    symbolic_characteristic_polynomial,
     symbolic_determinant,
     symbolic_matrix_multiply,
-    symbolic_rank,
     verify_symbolic_eigenvalues,
+)
+from jacobian.math.matrices.symbolic.values import (
+    RationalFunctionVector,
+    RationalFunctionVectorBasis,
 )
 from jacobian.math.polynomials.values import (
     RationalFunction,
@@ -96,15 +95,7 @@ def _request(
     entries: Sequence[Sequence[RationalFunction]],
     variables: tuple[str, ...],
 ) -> SymbolicMatrixRequest:
-    normalized = tuple(map(tuple, entries))
-    return SymbolicMatrixRequest(
-        matrix=SymbolicMatrix(
-            variables=variables,
-            row_count=len(normalized),
-            column_count=len(normalized[0]) if normalized else 0,
-            entries=normalized,
-        )
-    )
+    return SymbolicMatrixRequest(matrix=_matrix(entries, variables))
 
 
 def _matrix(
@@ -124,21 +115,8 @@ def _product_request(
     right: Sequence[Sequence[RationalFunction]],
     variables: tuple[str, ...],
 ) -> SymbolicMatrixProductRequest:
-    normalized_left = tuple(map(tuple, left))
-    normalized_right = tuple(map(tuple, right))
     return SymbolicMatrixProductRequest(
-        left=SymbolicMatrix(
-            variables=variables,
-            row_count=len(normalized_left),
-            column_count=len(normalized_left[0]) if normalized_left else 0,
-            entries=normalized_left,
-        ),
-        right=SymbolicMatrix(
-            variables=variables,
-            row_count=len(normalized_right),
-            column_count=len(normalized_right[0]) if normalized_right else 0,
-            entries=normalized_right,
-        ),
+        left=_matrix(left, variables), right=_matrix(right, variables)
     )
 
 
@@ -146,15 +124,7 @@ def _square_request(
     entries: Sequence[Sequence[RationalFunction]],
     variables: tuple[str, ...],
 ) -> SquareSymbolicMatrixRequest:
-    normalized = tuple(map(tuple, entries))
-    return SquareSymbolicMatrixRequest(
-        matrix=SymbolicMatrix(
-            variables=variables,
-            row_count=len(normalized),
-            column_count=len(normalized[0]) if normalized else 0,
-            entries=normalized,
-        )
-    )
+    return SquareSymbolicMatrixRequest(matrix=_matrix(entries, variables))
 
 
 def _determinant_request(
@@ -170,58 +140,6 @@ def _characteristic_request(
 ) -> SymbolicCharacteristicPolynomialRequest:
     return SymbolicCharacteristicPolynomialRequest(
         matrix=_square_request(entries, variables).matrix
-    )
-
-
-def _run_determinant(
-    request: SymbolicDeterminantRequest,
-) -> SymbolicDeterminantResult:
-    return SymbolicDeterminantResult(
-        determinant=symbolic_determinant(
-            request.matrix.entries,
-            request.matrix.variables,
-        )
-    )
-
-
-def _run_rank(request: SymbolicMatrixRequest) -> SymbolicRankResult:
-    rank, pivot_columns = symbolic_rank(
-        request.matrix.entries,
-        request.matrix.variables,
-    )
-    return SymbolicRankResult(rank=rank, pivot_columns=pivot_columns)
-
-
-def _run_product(
-    request: SymbolicMatrixProductRequest,
-) -> SymbolicMatrix:
-    return symbolic_matrix_multiply(request.left, request.right)
-
-
-def _run_characteristic(
-    request: SymbolicCharacteristicPolynomialRequest,
-) -> SymbolicCharacteristicPolynomialResult:
-    degree, coefficients = symbolic_characteristic_polynomial(
-        request.matrix.entries,
-        request.matrix.variables,
-    )
-    return SymbolicCharacteristicPolynomialResult(
-        degree=degree,
-        coefficients_descending=coefficients,
-    )
-
-
-def _run_eigenvalues(
-    request: SymbolicCharacteristicPolynomialRequest,
-) -> SymbolicEigenvaluesResult:
-    degree, coefficients = symbolic_characteristic_polynomial(
-        request.matrix.entries,
-        request.matrix.variables,
-    )
-    return SymbolicEigenvaluesResult(
-        matrix=request.matrix,
-        characteristic_polynomial=coefficients,
-        degree=degree,
     )
 
 
@@ -1338,9 +1256,9 @@ def test_eigenvalue_verifier_is_total_for_forged_source_axes() -> None:
 @pytest.mark.parametrize(
     ("runner", "request_type"),
     (
-        (_run_determinant_tool, SymbolicDeterminantRequest),
-        (_run_characteristic_tool, SymbolicCharacteristicPolynomialRequest),
-        (_run_eigenvalues_tool, SymbolicCharacteristicPolynomialRequest),
+        (_run_determinant, SymbolicDeterminantRequest),
+        (_run_characteristic, SymbolicCharacteristicPolynomialRequest),
+        (_run_eigenvalues, SymbolicCharacteristicPolynomialRequest),
     ),
 )
 def test_symbolic_polynomial_runners_revalidate_forged_matrix_envelopes(
@@ -1426,36 +1344,77 @@ def test_nonreduced_matrix_entry_is_rejected_before_product_growth(
     assert exc_info.value.errors()[0]["type"] == "polynomial.not_coprime"
 
 
-def test_symbolic_eigenvalues_returns_polynomial_for_unrepresentable_roots() -> None:
-    variables = ("a",)
+@pytest.mark.parametrize("variables", [("a",), ("lambda",), ("b", "x")])
+@pytest.mark.parametrize("degree", [1, 2, 3, 5])
+def test_companion_coefficients_preserve_the_ordered_field(
+    variables: tuple[str, ...], degree: int
+) -> None:
+    # Companion of T**degree - T - a for degree > 1, or T - a in dimension one.
+    index = len(variables) - 1
+    powers = (0,) * index + (1,)
+    units = (0,) * len(variables)
+    a = _variable(variables, index)
     zero = _rf(variables)
-    one = _rf(variables, (1, 1, (0,)))
-    a = _variable(variables, 0)
-    request = _characteristic_request(
-        (
-            (zero, zero, zero, zero, a),
-            (one, zero, zero, zero, one),
-            (zero, one, zero, zero, zero),
-            (zero, zero, one, zero, zero),
-            (zero, zero, zero, one, zero),
-        ),
-        variables,
-    )
-    result = _run_eigenvalues(request)
-    assert result.matrix == request.matrix
-    assert result.degree == 5
-    assert len(result.characteristic_polynomial) == 6
-    assert verify_symbolic_eigenvalues(result)
+    one = _rf(variables, (1, 1, units))
+    rows = [[zero] * degree for _ in range(degree)]
+    rows[0][-1] = a
+    expected = [one] + [zero] * (degree - 1) + [_rf(variables, (-1, 1, powers))]
+    if degree > 1:
+        rows[1][-1] = one
+        expected[-2] = _rf(variables, (-1, 1, units))
+    for i in range(1, degree):
+        rows[i][i - 1] = one
+    request = _characteristic_request(rows, variables)
+    eigen = _run_eigenvalues(request)
+    assert eigen.matrix == request.matrix
+    assert eigen.degree == degree
+    assert eigen.characteristic_polynomial == tuple(expected)
+    assert _run_characteristic(request).coefficients_descending == tuple(expected)
+    assert verify_symbolic_eigenvalues(eigen)
 
 
-def test_symbolic_eigenvalues_retain_typed_polynomial_for_representable_roots() -> None:
-    request = _characteristic_request(
-        ((_constant(1), _constant(2)), (_constant(3), _constant(4))), ()
+@pytest.mark.parametrize(("height", "width"), [(1, 1), (2, 2), (3, 1), (2, 4)])
+def test_streamed_coordinate_groups_preserve_axes_and_entries(
+    height: int, width: int
+) -> None:
+    rows = tuple(
+        tuple(_constant(i * width + j) for j in range(width)) for i in range(height)
     )
-    result = _run_eigenvalues(request)
-    assert result.matrix == request.matrix
-    assert result.degree == 2
-    assert verify_symbolic_eigenvalues(result)
+
+    def groups() -> Iterator[Iterator[RationalFunction]]:
+        coordinates = ((i, value) for i, row in enumerate(rows) for value in row)
+        return (
+            (value for _, value in group)
+            for _, group in groupby(coordinates, key=lambda item: item[0])
+        )
+
+    matrix = SymbolicMatrix.model_validate({"variables": (), "entries": groups()})
+    assert (matrix.row_count, matrix.column_count, matrix.entries) == (
+        height,
+        width,
+        rows,
+    )
+    basis = RationalFunctionVectorBasis.model_validate(
+        {
+            "variables": (),
+            "vector_dimension": width,
+            "vectors": ({"variables": (), "entries": row} for row in groups()),
+        }
+    )
+    assert tuple(vector.entries for vector in basis.vectors) == rows
+
+
+@pytest.mark.parametrize("variables", [("x", "x"), ("a", "b", "a")])
+def test_empty_axes_still_require_distinct_field_variables(
+    variables: tuple[str, ...],
+) -> None:
+    for carrier, payload in (
+        (SymbolicMatrix, {"entries": ()}),
+        (RationalFunctionVector, {"entries": ()}),
+        (RationalFunctionVectorBasis, {"vector_dimension": 0, "vectors": ()}),
+    ):
+        with pytest.raises(ValidationError, match="variables must be unique"):
+            carrier.model_validate({"variables": variables, **payload})
 
 
 def test_symbolic_eigenvalue_forgery_reaches_consumer_verifier() -> None:

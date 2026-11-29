@@ -1,13 +1,17 @@
 """Canonical formal-series contracts for rational generating functions."""
 
 from fractions import Fraction
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
 from jacobian.canonical import encode_strict_json
-from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
+)
 from jacobian.math.combinatorics._recurrence_admission import (
     _lower_decimal_digits,
     _require_bounded_fraction,
@@ -145,13 +149,23 @@ def test_verifier_rejects_model_copy_scalar_corruption() -> None:
     assert not verify_rational_generating_function_coefficients(malformed)
 
 
+@pytest.mark.parametrize("point", [False, 0.0, Fraction(0), "0"])
+def test_native_expansion_point_is_integer_zero(point: Any) -> None:
+    with pytest.raises(OperationDomainValidationError, match="expansion at zero"):
+        rational_generating_function_coefficients(
+            (ONE,), (ONE,), "ASCENDING_POWERS_OF_X", point, 2
+        )
+    claim = _expand((ONE,), 2).model_copy(update={"expansion_point": point})
+    assert not verify_rational_generating_function_coefficients(claim)
+
+
 def test_verifier_rejects_overwork_before_scanning_a_forged_series() -> None:
     order = 250_000
     forged = RationalGeneratingFunctionCoefficientsResult.model_construct(
         numerator=(ONE,),
         denominator=(ONE, *((MINUS_ONE,) * 32)),
         coefficient_convention="ASCENDING_POWERS_OF_X",
-        expansion_point="0",
+        expansion_point=0,
         truncation_order=order,
         series=TruncatedSeries.model_construct(
             variable="x",
@@ -160,7 +174,12 @@ def test_verifier_rejects_overwork_before_scanning_a_forged_series() -> None:
         ),
     )
 
-    assert not verify_rational_generating_function_coefficients(forged)
+    with pytest.raises(OperationResourceAdmissionError) as exc:
+        verify_rational_generating_function_coefficients(forged)
+    assert (
+        exc.value.errors()[0]["type"]
+        == "combinatorics.generating_function_verification_work_bound"
+    )
 
 
 def test_decimal_digit_bound_counts_power_of_ten_exactly() -> None:
@@ -194,20 +213,3 @@ def test_denominator_degree_controls_the_recurrence_work_envelope() -> None:
 
 def test_large_constant_prefix_is_admitted_by_recurrence_work() -> None:
     assert len(_expand((ONE,), 250_000).series.coefficients) == 250_000
-
-
-def test_verifier_resource_refusal_is_not_disagreement(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.catalog.models import OperationResourceAdmissionError
-    from jacobian.math.combinatorics import operations
-
-    one = CanonicalRational(num=1, den=1)
-    minus_one = CanonicalRational(num=-1, den=1)
-    claim = operations.rational_generating_function_coefficients(
-        (one,), (one, minus_one), "ASCENDING_POWERS_OF_X", 0, 4
-    )
-    assert operations.verify_rational_generating_function_coefficients(claim)
-    monkeypatch.setattr(operations, "MAX_RATIONAL_SERIES_WORK_UNITS", 0)
-    with pytest.raises(OperationResourceAdmissionError):
-        operations.verify_rational_generating_function_coefficients(claim)

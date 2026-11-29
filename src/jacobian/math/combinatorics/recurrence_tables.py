@@ -89,7 +89,7 @@ def _require_table_admission(
                 code="combinatorics.polynomial_invariant",
                 message="coefficient polynomial degree is outside the bound",
             )
-        if polynomial[-1] == 0:
+        if len(polynomial) > 1 and polynomial[-1] == 0:
             raise OperationDomainValidationError(
                 location=("coefficient_polynomials", polynomial_index),
                 code="combinatorics.polynomial_invariant",

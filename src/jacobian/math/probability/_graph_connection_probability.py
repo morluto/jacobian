@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any, Literal, Self
 
-from pydantic import Field, StrictInt, model_validator
+from pydantic import Field, StrictBool, StrictInt, model_validator
 from pydantic_core import PydanticCustomError
 
 from jacobian._exact import CanonicalRational, require_bounded_rational
@@ -15,10 +16,13 @@ from jacobian.catalog.models import (
     OperationExample,
 )
 from jacobian.math.graphs._input import SimpleUndirectedGraphInput
-from jacobian.math.graphs.values import SimpleUndirectedGraph
+from jacobian.math.graphs.values import (
+    MAX_ENCODED_SIMPLE_GRAPH_VERTICES,
+    SimpleUndirectedGraph,
+)
 from jacobian.math.probability._models import MAX_INPUT_RATIONAL_DIGITS
 
-MAX_GRAPH_RELIABILITY_VERTICES = 16
+MAX_GRAPH_RELIABILITY_VERTICES = MAX_ENCODED_SIMPLE_GRAPH_VERTICES
 MAX_GRAPH_RELIABILITY_EDGES = 12
 MAX_GRAPH_RELIABILITY_STATES = 1 << MAX_GRAPH_RELIABILITY_EDGES
 
@@ -90,7 +94,7 @@ class GraphReliabilityState(StrictModel):
     open_edge_indices: tuple[StrictInt, ...] = Field(
         max_length=MAX_GRAPH_RELIABILITY_EDGES
     )
-    terminals_connected: bool
+    terminals_connected: StrictBool
     state_probability: CanonicalRational
 
     @model_validator(mode="after")
@@ -193,7 +197,12 @@ def _admit_graph_connection_request(
                 f"graph reliability exceeds the {MAX_GRAPH_RELIABILITY_EDGES}-edge bound"
             ),
         )
-    if tuple(item.edge for item in request.edge_probabilities) != request.graph.edges:
+    if len(request.edge_probabilities) != len(request.graph.edges) or any(
+        item.edge != edge
+        for item, edge in zip(
+            request.edge_probabilities, request.graph.edges, strict=True
+        )
+    ):
         raise OperationDomainValidationError(
             location=("edge_probabilities",),
             code="probability.graph_reliability.edge_probability_binding",
@@ -216,6 +225,17 @@ def _admit_graph_connection_request(
 
     probabilities = []
     for item in request.edge_probabilities:
+        if not _has_native_components(item.open_probability):
+            raise ValueError("graph reliability requires a native rational probability")
+        require_bounded_rational(
+            item.open_probability,
+            max_digits=MAX_INPUT_RATIONAL_DIGITS,
+            label="graph reliability edge probability",
+        )
+        if item.open_probability.den <= 0:
+            raise ValueError(
+                "graph reliability probability denominator must be positive"
+            )
         probability = item.open_probability.as_fraction()
         probabilities.append(fmpq(probability.numerator, probability.denominator))
     if any(not 0 <= probability <= 1 for probability in probabilities):
@@ -231,11 +251,10 @@ def _admit_graph_connection_request(
 
 
 def _terminals_connected(
-    vertices: tuple[str, ...],
     open_edges: tuple[tuple[str, str], ...],
     terminals: tuple[str, str],
 ) -> bool:
-    adjacency: dict[str, set[str]] = {vertex: set() for vertex in vertices}
+    adjacency: defaultdict[str, set[str]] = defaultdict(set)
     for left, right in open_edges:
         adjacency[left].add(right)
         adjacency[right].add(left)
@@ -248,16 +267,15 @@ def _terminals_connected(
                 return True
             seen.add(neighbor)
             pending.append(neighbor)
-    return terminals[1] in seen
+    return False
 
 
 def compute_graph_connection_probability(
-    request: GraphReliabilitySource,
+    request: GraphReliabilitySource | GraphConnectionProbabilityRequest,
 ) -> GraphConnectionProbabilityResult:
     """Compute exact terminal connectivity over every undirected edge subset."""
 
-    probabilities, state_count = _admit_graph_connection_request(request)
-    source = GraphReliabilitySource.model_validate(request.model_dump())
+    source, probabilities, state_count = _bind_reliability_source(request)
     return _compute_graph_connection_probability_admitted(
         source, probabilities, state_count
     )
@@ -285,11 +303,7 @@ def _compute_graph_connection_probability_admitted(
             state_probability *= (
                 probability if state_index & (1 << index) else 1 - probability
             )
-        connected = _terminals_connected(
-            source.graph.vertices,
-            open_edges,
-            source.terminals,
-        )
+        connected = _terminals_connected(open_edges, source.terminals)
         if connected:
             connection_probability += state_probability
         states.append(
@@ -310,28 +324,79 @@ def _compute_graph_connection_probability_admitted(
     )
 
 
+def _has_native_components(value: CanonicalRational) -> bool:
+    return (
+        type(value) is CanonicalRational
+        and type(value.num) is int
+        and type(value.den) is int
+    )
+
+
 def verify_graph_connection_probability(
     claim: GraphConnectionProbabilityResult,
 ) -> bool:
     """Verify the reliability ledger and aggregate claim against its source."""
 
     try:
-        expected = compute_graph_connection_probability(claim.source)
-        return expected == claim
-    except (TypeError, ValueError):
+        if (
+            type(claim) is not GraphConnectionProbabilityResult
+            or type(claim.source) is not GraphReliabilitySource
+            or type(claim.edge_count) is not int
+            or type(claim.visited_states) is not int
+            or type(claim.states) is not tuple
+            or len(claim.states) > MAX_GRAPH_RELIABILITY_STATES
+            or not _has_native_components(claim.connection_probability)
+        ):
+            return False
+        # Python equality identifies True with 1 and integral floats with ints.
+        # Check native ledger types directly without serializing supplied states.
+        for row in claim.states:
+            if (
+                type(row) is not GraphReliabilityState
+                or type(row.state_index) is not int
+                or type(row.terminals_connected) is not bool
+                or type(row.open_edge_indices) is not tuple
+                or len(row.open_edge_indices) > MAX_GRAPH_RELIABILITY_EDGES
+                or any(type(index) is not int for index in row.open_edge_indices)
+                or not _has_native_components(row.state_probability)
+            ):
+                return False
+        source, probabilities, state_count = _bind_reliability_source(claim.source)
+    except (AttributeError, TypeError, ValueError):
         return False
+    return (
+        _compute_graph_connection_probability_admitted(
+            source, probabilities, state_count
+        )
+        == claim
+    )
 
 
-def _compute_graph_connection_probability_request(
-    request: GraphConnectionProbabilityRequest,
-) -> GraphConnectionProbabilityResult:
-    """Project a transport request into the domain-owned computation."""
+def _bind_reliability_source(
+    request: GraphConnectionProbabilityRequest | GraphReliabilitySource,
+) -> tuple[GraphReliabilitySource, tuple[Any, ...], int]:
+    """Bind the admitted inputs to a canonical source for the powerset kernel."""
 
     probabilities, state_count = _admit_graph_connection_request(request)
-    source = GraphReliabilitySource.model_validate(request.model_dump())
-    return _compute_graph_connection_probability_admitted(
-        source, probabilities, state_count
+    source = GraphReliabilitySource.model_validate(
+        {
+            "graph": {"vertices": request.graph.vertices, "edges": request.graph.edges},
+            "edge_probabilities": tuple(
+                {
+                    "edge": item.edge,
+                    "open_probability": {
+                        "num": item.open_probability.num,
+                        "den": item.open_probability.den,
+                    },
+                }
+                for item in request.edge_probabilities
+            ),
+            "terminals": request.terminals,
+            "event": request.event,
+        },
+        strict=True,
     )
+    return source, probabilities, state_count
 
 
 _SQUARE_GRAPH = {
@@ -359,7 +424,7 @@ GRAPH_CONNECTION_PROBABILITY_OPERATION = MathTool(
     ),
     request_type=GraphConnectionProbabilityRequest,
     result_type=GraphConnectionProbabilityResult,
-    run=_compute_graph_connection_probability_request,
+    run=compute_graph_connection_probability,
     tags=(
         "probability",
         "graph",

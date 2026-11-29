@@ -13,6 +13,10 @@ from jacobian._exact import CanonicalRational, require_bounded_rational
 from jacobian._execution import current_request_execution
 from jacobian._models import StrictModel
 from jacobian.canonical import format_canonical_integer
+from jacobian.math.combinatorics.discrepancy._coloring import (
+    maximum_imbalance,
+    signed_set_sums,
+)
 
 MAX_GROUND_SET = 64
 MAX_SETS = 1_000
@@ -530,7 +534,7 @@ class DiscrepancyOptimumResult(StrictModel):
         )
 
     @model_validator(mode="after")
-    def require_structural_shape(self) -> Self:
+    def bind_optimum_to_coloring(self) -> Self:
         if len(self.optimal_coloring) != self.set_system.ground_set_size:
             raise _validation_error(
                 "optimal_coloring_length_mismatch",
@@ -540,25 +544,15 @@ class DiscrepancyOptimumResult(StrictModel):
             raise _validation_error(
                 "optimal_coloring_not_signed_binary", "coloring values must be +1 or -1"
             )
+        actual = maximum_imbalance(
+            signed_set_sums(self.set_system.sets, self.optimal_coloring)
+        )
+        if self.optimal_discrepancy != actual:
+            raise _validation_error(
+                "optimal_coloring_score",
+                "optimal discrepancy must equal the maximum absolute set imbalance of its coloring",
+            )
         return self
-
-
-def _proven_optimal_result(
-    set_system: FiniteSetSystem,
-    optimal_coloring: tuple[int, ...],
-    optimal_discrepancy: int,
-) -> DiscrepancyOptimumResult:
-    """Build a result after the owner kernel establishes its exact optimum.
-
-    The kernel may establish optimality by completing a bounded exact scan or
-    by combining a bounded incumbent search with an exact lower-bound proof.
-    """
-
-    return DiscrepancyOptimumResult._from_kernel(
-        set_system=set_system,
-        optimal_coloring=optimal_coloring,
-        optimal_discrepancy=optimal_discrepancy,
-    )
 
 
 __all__ = [

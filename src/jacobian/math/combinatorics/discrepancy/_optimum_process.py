@@ -41,7 +41,7 @@ _WORKER_FILE_SIZE_BYTES = 1_024 * 1_024
 
 
 def _optimum_worker_stdout_limit(set_system: FiniteSetSystem) -> int:
-    """Measure the largest result variant for this retained source."""
+    """Measure the upper response size for this retained source."""
 
     source = set_system.model_dump(mode="json")
     projection = {
@@ -66,7 +66,11 @@ def compute_optimal_discrepancy_isolated(
     lease = lease_operation_phases(
         _OPTIMUM_WORKER_WALL_SECONDS,
         admitted_response_bytes=stdout_limit,
-        validation_work=set_system.ground_set_size + len(set_system.sets),
+        validation_work=(
+            set_system.ground_set_size
+            + len(set_system.sets)
+            + sum(len(subset) for subset in set_system.sets)
+        ),
     )
     deadline = lease.operation_deadline
     try:
@@ -119,6 +123,7 @@ def compute_optimal_discrepancy_isolated(
         )
         if result.set_system != set_system:
             raise ValueError("worker result is not bound to the submitted set system")
+        request_checkpoint("after validating the discrepancy witness", lease=lease)
         return result
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
         raise RuntimeError(

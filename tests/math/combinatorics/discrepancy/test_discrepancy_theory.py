@@ -9,14 +9,22 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from fractions import Fraction
+from threading import Event
+from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
+import jacobian._execution as execution
 import jacobian.math.combinatorics.discrepancy._models as discrepancy_models
 import jacobian.math.combinatorics.discrepancy._optimum_process as optimum_process
 from jacobian._exact import CanonicalRational
-from jacobian._execution import OperationExecutionTimeoutError
+from jacobian._execution import (
+    OperationExecutionCancelledError,
+    OperationExecutionTimeoutError,
+    request_execution,
+)
 from jacobian.math.combinatorics.discrepancy._models import (
     MAX_COLUMN_INCIDENCES,
     MAX_MONITORED_COLUMNS,
@@ -558,6 +566,34 @@ class TestDiscrepancyEval:
         assert not verify_discrepancy(type(result).model_validate(forged))
 
 
+@pytest.mark.parametrize(
+    ("sets", "expected"),
+    [
+        (((0, 1),), 0),
+        (((0,), (1, 2)), 1),
+        (((0, 1), (0, 2), (1, 2)), 2),
+    ],
+)
+def test_decoded_optimum_binds_coloring_score(
+    sets: tuple[tuple[int, ...], ...], expected: int
+) -> None:
+    system = FiniteSetSystem(ground_set_size=3, sets=sets)
+    result = compute_optimal_discrepancy(DiscrepancyOptimumRequest(set_system=system))
+    scores = [
+        max(abs(sum(coloring[index] for index in row)) for row in sets)
+        for coloring in itertools.product((-1, 1), repeat=3)
+    ]
+    assert result.optimal_discrepancy == expected == min(scores)
+    assert (
+        DiscrepancyOptimumResult.model_validate_json(result.model_dump_json()) == result
+    )
+
+    wrong = result.model_dump(mode="json")
+    wrong["optimal_discrepancy"] = (expected + 1) % 3
+    with _validation_code("discrepancy_theory.optimal_coloring_score"):
+        DiscrepancyOptimumResult.model_validate_json(json.dumps(wrong))
+
+
 class TestDiscrepancyOptimum:
     @pytest.fixture(autouse=True)
     def _keep_backend_contract_tests_on_solver_path(
@@ -794,14 +830,14 @@ class TestDiscrepancyOptimum:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         payload = {
-            "set_system": {"ground_set_size": 2, "sets": [[0, 1]]},
+            "set_system": {"ground_set_size": 3, "sets": [[0, 1], [0, 2], [1, 2]]},
             "status": "OPTIMAL",
-            "optimal_coloring": [1, 1],
-            "optimal_discrepancy": 0,
+            "optimal_coloring": [1, 1, -1],
+            "optimal_discrepancy": 2,
         }
 
         def solver_must_not_run(_system: object, _allowed: int) -> str:
-            raise AssertionError("result deserialization must remain structural")
+            raise AssertionError("result deserialization must not solve for optimality")
 
         monkeypatch.setattr(
             discrepancy_models, "_feasibility_outcome", solver_must_not_run
@@ -809,7 +845,7 @@ class TestDiscrepancyOptimum:
 
         result = DiscrepancyOptimumResult.model_validate_json(json.dumps(payload))
 
-        assert result.optimal_discrepancy == 0
+        assert result.optimal_discrepancy == 2
 
     def test_zero_optimum_validates_without_a_lower_bound_solve(
         self, monkeypatch: pytest.MonkeyPatch
@@ -971,6 +1007,59 @@ class TestDiscrepancyOptimum:
             for subset in system.sets
         )
         assert replayed == result.optimal_discrepancy
+
+    @pytest.mark.parametrize(
+        ("cancel", "expected"),
+        (
+            (False, OperationExecutionTimeoutError),
+            (True, OperationExecutionCancelledError),
+        ),
+    )
+    def test_worker_witness_validation_respects_expiry_and_cancellation(
+        self,
+        cancel: bool,
+        expected: type[Exception],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        request = DiscrepancyOptimumRequest(
+            set_system=FiniteSetSystem(ground_set_size=2, sets=((0, 1),))
+        )
+        genuine = compute_optimal_discrepancy(request)
+        response = BoundedProcessResult(
+            returncode=0,
+            stdout=genuine.model_dump_json().encode(),
+            stderr=b"",
+            stdout_exceeded=False,
+            stderr_exceeded=False,
+            timed_out=False,
+        )
+        monkeypatch.setattr(
+            optimum_process, "run_bounded_process", lambda *_args, **_kwargs: response
+        )
+        cancelled = Event()
+        started = clock = monotonic()
+        monkeypatch.setattr(execution, "time", SimpleNamespace(monotonic=lambda: clock))
+        decode = DiscrepancyOptimumResult.model_validate
+
+        def validate_then_interrupt(payload: object) -> DiscrepancyOptimumResult:
+            nonlocal clock
+            result = decode(payload)
+            if cancel:
+                cancelled.set()
+            else:
+                clock = started + 3
+            return result
+
+        monkeypatch.setattr(
+            DiscrepancyOptimumResult, "model_validate", validate_then_interrupt
+        )
+        with (
+            request_execution(
+                started, outer_deadline=started + 2, cancellation_signal=cancelled
+            ),
+            pytest.raises(expected, match="after validating the discrepancy witness"),
+        ):
+            compute_optimal_discrepancy_isolated(request)
 
     @pytest.mark.parametrize(
         "timed_out",

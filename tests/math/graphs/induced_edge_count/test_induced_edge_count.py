@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 from itertools import combinations
+from math import comb
 
 import pytest
 
 from jacobian.catalog.models import OperationDomainValidationError
-from jacobian.math.graphs.induced_edge_count._models import (
-    InducedEdgeCountProfileRequest,
-)
 from jacobian.math.graphs.induced_edge_count.operations import (
     MAX_RETAINED_LABEL_CHARACTERS,
     compute_induced_edge_count_profile,
@@ -16,96 +13,76 @@ from jacobian.math.graphs.induced_edge_count.operations import (
 from jacobian.math.graphs.values import SimpleUndirectedGraph
 
 
-def _graph(
-    vertices: Sequence[str], edges: Sequence[tuple[str, str]]
-) -> SimpleUndirectedGraph:
-    return SimpleUndirectedGraph(
-        vertices=tuple(vertices),
-        edges=tuple((a, b) for a, b in edges),
+def test_exhaustive_four_vertex_profiles_and_first_witnesses() -> None:
+    labels = ("a", "b", "c", "d")
+    pairs = tuple(combinations(labels, 2))
+    subsets = [
+        tuple(label for i, label in enumerate(labels) if mask & (1 << i))
+        for mask in range(1 << len(labels))
+    ]
+    for edge_mask in range(1 << len(pairs)):
+        edges = tuple(edge for i, edge in enumerate(pairs) if edge_mask & (1 << i))
+        graph = SimpleUndirectedGraph(vertices=labels[::-1], edges=edges[::-1])
+        for k in range(len(labels) + 1):
+            groups: dict[int, list[tuple[str, ...]]] = {}
+            for subset in subsets:
+                if len(subset) == k:
+                    induced = len(set(combinations(subset, 2)).intersection(edges))
+                    groups.setdefault(induced, []).append(subset)
+
+            result = compute_induced_edge_count_profile(graph, k)
+            assert (result.graph, result.cardinality) == (graph, k)
+            assert [(r.edge_count, r.subset_count, r.witness) for r in result.rows] == [
+                (count, len(members), min(members))
+                for count, members in sorted(groups.items())
+            ]
+
+
+@pytest.mark.parametrize("k,n", [(1, 4), (1, 25), (1, 64), (2, 4), (2, 16), (2, 25)])
+@pytest.mark.parametrize("label_length", [100, 50_000, 180_000])
+def test_long_isolate_preserves_clique_profile(
+    k: int, n: int, label_length: int
+) -> None:
+    labels = tuple(f"v{i:02}" for i in range(n - 1))
+    isolate = "z" * label_length
+    graph = SimpleUndirectedGraph(
+        vertices=(isolate, *reversed(labels)), edges=tuple(combinations(labels, 2))
     )
+    result = compute_induced_edge_count_profile(graph, k)
+    expected = (
+        [(0, n, labels[:1])]
+        if k == 1
+        else [(0, n - 1, (labels[0], isolate)), (1, comb(n - 1, 2), labels[:2])]
+    )
+    assert [(r.edge_count, r.subset_count, r.witness) for r in result.rows] == expected
 
 
-def test_path3_k2_fixture() -> None:
-    """P3 at k=2: subsets {0,1} and {1,2} have 1 edge, {0,2} has 0."""
-    g = _graph(["0", "1", "2"], [("0", "1"), ("1", "2")])
-    result = compute_induced_edge_count_profile(g, 2)
-    assert len(result.rows) == 2
-    row0 = next(r for r in result.rows if r.edge_count == 0)
-    row1 = next(r for r in result.rows if r.edge_count == 1)
-    assert row0.subset_count == 1
-    assert row1.subset_count == 2
+def test_singletons_on_dense_graph_retain_only_the_first_witness() -> None:
+    labels = tuple(f"v{i:03}" for i in range(149))
+    graph = SimpleUndirectedGraph(
+        vertices=("z" * 600_000, *reversed(labels)),
+        edges=tuple(combinations(labels, 2)),
+    )
+    (row,) = compute_induced_edge_count_profile(graph, 1).rows
+    assert (row.edge_count, row.subset_count, row.witness) == (0, 150, labels[:1])
 
 
-def test_empty_cardinality() -> None:
-    """k=0: one empty subset with 0 edges."""
-    g = _graph(["a", "b"], [("a", "b")])
-    result = compute_induced_edge_count_profile(g, 0)
-    assert len(result.rows) == 1
-    assert result.rows[0].edge_count == 0
-    assert result.rows[0].subset_count == 1
-
-
-def test_full_cardinality() -> None:
-    """k=|V|: one subset (all vertices) with all edges."""
-    g = _graph(["a", "b", "c"], [("a", "b"), ("b", "c")])
-    result = compute_induced_edge_count_profile(g, 3)
-    assert len(result.rows) == 1
-    assert result.rows[0].edge_count == 2
-    assert result.rows[0].subset_count == 1
-
-
-def test_histogram_aggregation() -> None:
-    """The histogram is the aggregation of all retained rows."""
-    g = _graph(["a", "b", "c", "d"], [("a", "b"), ("b", "c"), ("c", "d"), ("a", "d")])
-    result = compute_induced_edge_count_profile(g, 2)
-    total = sum(r.subset_count for r in result.rows)
-    from math import comb
-
-    assert total == comb(4, 2)
-
-
-def test_witness_replay() -> None:
-    """Replay: verify the witness subset actually has the claimed edge count."""
-    g = _graph(["a", "b", "c"], [("a", "b"), ("b", "c")])
-    result = compute_induced_edge_count_profile(g, 2)
-    edges = set(g.edges)
-    for row in result.rows:
-        subset_set = set(row.witness)
-        count = sum(1 for a, b in edges if a in subset_set and b in subset_set)
-        assert count == row.edge_count
-
-
-def test_exhaustive_comparison() -> None:
-    """Compare against independent enumeration."""
-    g = _graph(["a", "b", "c", "d"], [("a", "b"), ("a", "c"), ("b", "c"), ("c", "d")])
-    k = 2
-    result = compute_induced_edge_count_profile(g, k)
-    expected: dict[int, int] = {}
-    edges = set(g.edges)
-    for subset in combinations(g.vertices, k):
-        subset_set = set(subset)
-        count = sum(1 for a, b in edges if a in subset_set and b in subset_set)
-        expected[count] = expected.get(count, 0) + 1
-    actual = {r.edge_count: r.subset_count for r in result.rows}
-    assert actual == expected
-
-
-def test_rejects_cardinality_too_large() -> None:
-    g = _graph(["a", "b"], [("a", "b")])
-    request = InducedEdgeCountProfileRequest(graph=g, cardinality=3)
-    with pytest.raises(OperationDomainValidationError):
-        compute_induced_edge_count_profile(request.graph, request.cardinality)
+@pytest.mark.parametrize("vertices,k", [(2, 3), (257, 257)])
+def test_native_cardinality_exceeding_graph_or_result_bound(
+    vertices: int, k: int
+) -> None:
+    graph = SimpleUndirectedGraph(vertices=tuple(map(str, range(vertices))), edges=())
+    with pytest.raises(OperationDomainValidationError) as error:
+        compute_induced_edge_count_profile(graph, k)
+    assert (
+        error.value.errors()[0]["type"]
+        == "graph.induced_edge_count.cardinality_too_large"
+    )
 
 
 def test_native_admission_rejects_excessive_subset_edge_work() -> None:
-    g = _graph(
-        [f"{index:02}" for index in range(20)],
-        [
-            (f"{left:02}", f"{right:02}")
-            for left in range(20)
-            for right in range(left + 1, 20)
-        ],
-    )
+    labels = tuple(f"{index:02}" for index in range(20))
+    g = SimpleUndirectedGraph(vertices=labels, edges=tuple(combinations(labels, 2)))
     with pytest.raises(OperationDomainValidationError) as exc_info:
         compute_induced_edge_count_profile(g, 10)
     assert (
@@ -116,7 +93,7 @@ def test_native_admission_rejects_excessive_subset_edge_work() -> None:
 
 def test_rejects_excessive_retained_label_allocation() -> None:
     label = "x" * (MAX_RETAINED_LABEL_CHARACTERS // 2 + 1)
-    graph = _graph((label,), ())
+    graph = SimpleUndirectedGraph(vertices=(label,), edges=())
 
     with pytest.raises(OperationDomainValidationError) as exc_info:
         compute_induced_edge_count_profile(graph, 1)
@@ -124,11 +101,3 @@ def test_rejects_excessive_retained_label_allocation() -> None:
         exc_info.value.errors()[0]["type"]
         == "graph.induced_edge_count.retained_labels_exceeded"
     )
-
-
-def test_result_preserves_source() -> None:
-    """Result retains the source graph and cardinality."""
-    g = _graph(["a", "b"], [("a", "b")])
-    result = compute_induced_edge_count_profile(g, 1)
-    assert result.graph == g
-    assert result.cardinality == 1

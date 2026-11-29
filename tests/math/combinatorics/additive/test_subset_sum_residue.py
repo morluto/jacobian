@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from itertools import product
 
 import pytest
 from pydantic import ValidationError
 
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics.additive import (
     IndexedIntegerSequence,
     IndexSubset,
@@ -224,19 +226,38 @@ def test_total_multiplicity_is_the_number_of_permitted_subsets(
     assert sum(map(int, result.residue_counts)) == expected_total
 
 
-def test_result_rejects_noncanonical_witness() -> None:
+@pytest.mark.parametrize("include_empty_subset", (False, True))
+def test_retained_witness_is_the_first_attaining_subset(
+    include_empty_subset: bool,
+) -> None:
     result = _run_residue(
         _request(
-            (0, 0),
+            (0, 1, 1, 0),
             3,
-            include_empty_subset=False,
+            include_empty_subset=include_empty_subset,
             include_witnesses=True,
         )
     )
     payload = result.model_dump(mode="json")
-    payload["residue_witnesses"][0] = {"indices": [1, 0]}
-    with pytest.raises(ValidationError):
-        SubsetSumResidueProfileResult.model_validate_json(json.dumps(payload))
+    assert (
+        SubsetSumResidueProfileResult.model_validate_json(json.dumps(payload)) == result
+    )
+    for residue, later_indices in ((0, [3]), (1, [2]), (1, [2, 0])):
+        forged = deepcopy(payload)
+        forged["residue_witnesses"][residue] = {"indices": later_indices}
+        with pytest.raises(ValidationError):
+            SubsetSumResidueProfileResult.model_validate_json(json.dumps(forged))
+
+
+@pytest.mark.parametrize("invalid_items", ((True,), (1.5,), [1]))
+def test_native_residue_source_requires_exact_integer_tuple(
+    invalid_items: object,
+) -> None:
+    source = IndexedIntegerSequence(items=(1,)).model_copy(
+        update={"items": invalid_items}
+    )
+    with pytest.raises(OperationDomainValidationError):
+        subset_sum_residue_profile(source, 3, True, True)
 
 
 def test_request_rejects_one_oversized_source_integer_before_parsing() -> None:

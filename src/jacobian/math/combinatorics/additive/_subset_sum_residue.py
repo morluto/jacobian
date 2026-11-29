@@ -10,8 +10,9 @@ from pydantic.json_schema import WithJsonSchema
 from pydantic_core import PydanticCustomError
 
 from jacobian._exact import DecimalIntegerEncoding
+from jacobian._execution import request_checkpoint
 from jacobian._models import StrictModel, canonicalize_json_containers
-from jacobian.canonical import format_canonical_integer
+from jacobian.canonical import decimal_digit_width
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics.additive.finite_abelian_subset_sum._models import (
     MAX_FINITE_ABELIAN_SUBSET_SUM_ORDER,
@@ -237,20 +238,9 @@ class SubsetSumResidueProfileRequest(StrictModel):
         sequence stays canonical.
         """
 
-        value = canonicalize_json_containers(value)
-
-        if not isinstance(value, Mapping):
-            return value
-        prepared: dict[str, object] = dict(value)
-        raw_source = prepared.get("source")
-        if isinstance(raw_source, Mapping):
-            source = dict(raw_source)
-            values = source.get("items")
-            if isinstance(values, list):
-                source["items"] = tuple(values)
-            prepared["source"] = source
-        _raw_source_shape(prepared.get("source"))
-        return prepared
+        if isinstance(value, Mapping):
+            _raw_source_shape(value.get("source"))
+        return canonicalize_json_containers(value)
 
     @model_validator(mode="after")
     def require_one_domain(self) -> Self:
@@ -321,35 +311,9 @@ class SubsetSumResidueProfileResult(StrictModel):
     def bound_raw_result(cls, value: object) -> object:
         """Reject oversized forged result containers before nested parsing."""
 
-        value = canonicalize_json_containers(value)
-
         if not isinstance(value, Mapping):
             return value
-
-        prepared: dict[str, object] = dict(value)
-        raw_source = prepared.get("source")
-        if isinstance(raw_source, Mapping):
-            source = dict(raw_source)
-            source_values = source.get("items")
-            if isinstance(source_values, list):
-                source["items"] = tuple(source_values)
-            prepared["source"] = source
-        raw_counts = prepared.get("residue_counts")
-        if isinstance(raw_counts, list):
-            prepared["residue_counts"] = tuple(raw_counts)
-        raw_witnesses = prepared.get("residue_witnesses")
-        if isinstance(raw_witnesses, list):
-            normalized_witnesses: list[object] = []
-            for raw_witness in raw_witnesses:
-                if isinstance(raw_witness, Mapping):
-                    witness = dict(raw_witness)
-                    raw_indices = witness.get("indices")
-                    if isinstance(raw_indices, list):
-                        witness["indices"] = tuple(raw_indices)
-                    normalized_witnesses.append(witness)
-                else:
-                    normalized_witnesses.append(raw_witness)
-            prepared["residue_witnesses"] = tuple(normalized_witnesses)
+        prepared = value
 
         source_shape = _raw_source_shape(prepared.get("source"))
         item_count = (
@@ -372,7 +336,7 @@ class SubsetSumResidueProfileResult(StrictModel):
         if product_mode and not (
             (isinstance(counts, (list, tuple)) and counts) or witnesses is not None
         ):
-            return prepared
+            return canonicalize_json_containers(prepared)
 
         _bound_raw_counts(
             counts,
@@ -384,7 +348,7 @@ class SubsetSumResidueProfileResult(StrictModel):
             expected_rows=expected_rows,
             item_count=item_count,
         )
-        return prepared
+        return canonicalize_json_containers(prepared)
 
     @model_validator(mode="after")
     def require_structural_shape(self) -> Self:
@@ -428,25 +392,23 @@ class SubsetSumResidueProfileResult(StrictModel):
                     "result_shape",
                     "residue_witnesses must contain exactly modulus rows",
                 )
+            if item_count * self.modulus > MAX_RESIDUE_PROFILE_WITNESS_INDEX_SLOTS:
+                raise _validation_error(
+                    "result_shape",
+                    "residue witness replay exceeds the admitted storage bound",
+                )
             residues = tuple(value % self.modulus for value in self.source.items)
-            for residue, (count, witness) in enumerate(
-                zip(self.residue_counts, self.residue_witnesses, strict=True)
+            expected = _first_residue_witnesses(
+                residues, self.modulus, self.include_empty_subset
+            )
+            if expected != self.residue_witnesses or any(
+                (count > 0) != (witness is not None)
+                for count, witness in zip(self.residue_counts, expected, strict=True)
             ):
-                if (count > 0) != (witness is not None):
-                    raise _validation_error(
-                        "result_shape",
-                        "exactly the reachable residues must carry witnesses",
-                    )
-                if witness is not None and (
-                    any(index >= item_count for index in witness.indices)
-                    or (not witness.indices and not self.include_empty_subset)
-                    or sum(residues[index] for index in witness.indices) % self.modulus
-                    != residue
-                ):
-                    raise _validation_error(
-                        "result_shape",
-                        "witness must attain its residue using permitted source indices",
-                    )
+                raise _validation_error(
+                    "result_shape",
+                    "each reachable residue requires its first attaining subset",
+                )
         return self
 
     def _require_product_profile(self) -> None:
@@ -524,73 +486,77 @@ class SubsetSumResidueProfileResult(StrictModel):
         )
 
 
-def _indices_from_mask(mask: int, item_count: int) -> tuple[int, ...]:
-    return tuple(index for index in range(item_count) if mask & (1 << index))
+def _subset_from_mask(mask: int) -> IndexSubset:
+    indices: list[int] = []
+    while mask:
+        bit = mask & -mask
+        indices.append(bit.bit_length() - 1)
+        mask ^= bit
+    return IndexSubset(indices=tuple(indices))
 
 
-def _compute_residue_profile(
-    source: IndexedIntegerSequence,
-    modulus: int,
-    include_empty_subset: bool,
-    include_witnesses: bool,
-) -> tuple[
-    tuple[ResidueMultiplicity, ...],
-    tuple[IndexSubset | None, ...] | None,
-]:
-    """Run the admitted dense recurrence over residues.
-
-    Witnesses are canonical by minimizing ``sum(2**i for i in I)``.  This is a
-    normalization only, not a minimum-cardinality claim.
-    """
-    counts = [0] * modulus
-    witness_masks: list[int | None] | None = (
-        [None] * modulus if include_witnesses else None
-    )
-    if include_empty_subset:
-        counts[0] = 1
-        if witness_masks is not None:
-            witness_masks[0] = 0
-
-    for index, raw_value in enumerate(source.items):
-        residue = int(raw_value) % modulus
-        next_counts = counts.copy()
-        next_witness_masks = witness_masks.copy() if witness_masks is not None else None
+def _first_residue_witnesses(
+    residues: tuple[int, ...], modulus: int, include_empty_subset: bool
+) -> tuple[IndexSubset | None, ...]:
+    """Record first attainment by increasing highest subset index."""
+    masks = {0: 0}
+    reachable = 1
+    residue_bits = (1 << modulus) - 1
+    nonempty_zero: int | None = None
+    for index, residue in enumerate(residues):
+        request_checkpoint("during residue witness reachability")
         bit = 1 << index
-
-        if not include_empty_subset:
-            next_counts[residue] += 1
-            if next_witness_masks is not None:
-                current = next_witness_masks[residue]
-                if current is None or bit < current:
-                    next_witness_masks[residue] = bit
-
-        for prior_residue, multiplicity in enumerate(counts):
-            if multiplicity == 0:
-                continue
-            target = (prior_residue + residue) % modulus
-            next_counts[target] += multiplicity
-            if next_witness_masks is not None and witness_masks is not None:
-                prior_mask = witness_masks[prior_residue]
-                if prior_mask is None:
-                    raise RuntimeError("positive multiplicity has no subset witness")
-                candidate = prior_mask | bit
-                current = next_witness_masks[target]
-                if current is None or candidate < current:
-                    next_witness_masks[target] = candidate
-
-        counts = next_counts
-        witness_masks = next_witness_masks
-
-    residue_counts = tuple(counts)
-    if witness_masks is None:
-        return residue_counts, None
-    residue_witnesses = tuple(
-        None
-        if mask is None
-        else IndexSubset(indices=_indices_from_mask(mask, len(source.items)))
-        for mask in witness_masks
+        if not include_empty_subset and nonempty_zero is None:
+            prior = masks.get((-residue) % modulus)
+            if prior is not None:
+                nonempty_zero = prior | bit
+        shifted = (
+            (reachable << residue) | (reachable >> (modulus - residue))
+        ) & residue_bits
+        new = shifted & ~reachable
+        while new:
+            lowest = new & -new
+            target = lowest.bit_length() - 1
+            # Translation is bijective, and every newly appended mask is
+            # greater than every mask from the earlier prefix.
+            masks[target] = masks[(target - residue) % modulus] | bit
+            new ^= lowest
+        reachable |= shifted
+        if reachable == residue_bits and (
+            include_empty_subset or nonempty_zero is not None
+        ):
+            break
+    if not include_empty_subset:
+        if nonempty_zero is None:
+            del masks[0]
+        else:
+            masks[0] = nonempty_zero
+    return tuple(
+        _subset_from_mask(masks[r]) if r in masks else None for r in range(modulus)
     )
-    return residue_counts, residue_witnesses
+
+
+def _count_residues(
+    residues: tuple[int, ...], modulus: int, include_empty_subset: bool
+) -> tuple[ResidueMultiplicity, ...]:
+    counts = [1] + [0] * (modulus - 1)
+    zero_count = 0
+    for residue in residues:
+        request_checkpoint("during subset-sum residue counting")
+        if residue == 0:
+            zero_count += 1
+            continue
+        # Keep the old row intact while adding its cyclic shift.
+        boundary = modulus - residue
+        shifted = counts[boundary:] + counts[:boundary]
+        counts = [
+            existing + added for existing, added in zip(counts, shifted, strict=True)
+        ]
+    if zero_count:
+        counts = [count << zero_count for count in counts]
+    if not include_empty_subset:
+        counts[0] -= 1
+    return tuple(counts)
 
 
 def subset_sum_residue_profile(
@@ -635,16 +601,18 @@ def subset_sum_residue_profile(
     _admit_subset_sum_residue_profile(
         source, modulus, include_empty_subset, include_witnesses
     )
-    residue_counts, residue_witnesses = _compute_residue_profile(
-        source, modulus, include_empty_subset, include_witnesses
-    )
+    residues = tuple(value % modulus for value in source.items)
     return SubsetSumResidueProfileResult._from_kernel(
         source,
         modulus,
         include_empty_subset,
         include_witnesses,
-        residue_counts=residue_counts,
-        residue_witnesses=residue_witnesses,
+        residue_counts=_count_residues(residues, modulus, include_empty_subset),
+        residue_witnesses=(
+            _first_residue_witnesses(residues, modulus, include_empty_subset)
+            if include_witnesses
+            else None
+        ),
     )
 
 
@@ -671,6 +639,15 @@ def _admit_subset_sum_residue_profile(
             code="additive_combinatorics.subset_sum_residue.boolean_domain",
             message="subset-sum residue flags must be booleans",
         )
+    if (
+        type(source) is not IndexedIntegerSequence
+        or type(getattr(source, "items", None)) is not tuple
+    ):
+        raise OperationDomainValidationError(
+            location=("source",),
+            code="additive_combinatorics.subset_sum_residue.source_shape",
+            message="source must be a canonical indexed integer sequence",
+        )
     item_count = len(source.items)
     if item_count + 1 > MAX_RESIDUE_PROFILE_MULTIPLICITY_BITS:
         raise OperationDomainValidationError(
@@ -678,23 +655,21 @@ def _admit_subset_sum_residue_profile(
             code="additive_combinatorics.subset_sum_residue.multiplicity_bound",
             message="subset multiplicities exceed the 4,096-bit intermediate bound",
         )
-    oversized = next(
-        (
-            index
-            for index, value in enumerate(source.items)
-            if abs(value) >= 10**MAX_RESIDUE_PROFILE_INPUT_INTEGER_DIGITS
-        ),
-        None,
-    )
-    if oversized is not None:
-        raise OperationDomainValidationError(
-            location=("source", oversized),
-            code="additive_combinatorics.subset_sum_residue.integer_bound",
-            message=f"source value at index {oversized} exceeds the 32,768-digit input bound",
-        )
-    total_input_digits = sum(
-        len(format_canonical_integer(abs(value))) for value in source.items
-    )
+    total_input_digits = 0
+    for index, value in enumerate(source.items):
+        if type(value) is not int:
+            raise OperationDomainValidationError(
+                location=("source", index),
+                code="additive_combinatorics.subset_sum_residue.source_integer",
+                message="source items must be exact integers",
+            )
+        if abs(value) >= 10**MAX_RESIDUE_PROFILE_INPUT_INTEGER_DIGITS:
+            raise OperationDomainValidationError(
+                location=("source", index),
+                code="additive_combinatorics.subset_sum_residue.integer_bound",
+                message=f"source value at index {index} exceeds the 32,768-digit input bound",
+            )
+        total_input_digits += decimal_digit_width(value)
     if total_input_digits > MAX_RESIDUE_PROFILE_TOTAL_INPUT_DIGITS:
         raise OperationDomainValidationError(
             location=("source",),

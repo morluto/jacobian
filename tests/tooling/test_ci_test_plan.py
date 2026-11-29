@@ -109,7 +109,11 @@ def test_linear_optimization_source_selects_existing_integration_evidence(
     plan = _plan([path])
 
     assert plan.run_math is True
-    assert plan.math_tests == ("tests/math/optimization",)
+    expected = ("tests/math/optimization",)
+    if path.endswith("/__init__.py"):
+        assert plan.math_tests == (*expected, "tests/math/public_api/test_namespace.py")
+    else:
+        assert plan.math_tests == expected
     assert [(shard.group, shard.splits) for shard in plan.math_shards] == [(1, 1)]
     assert plan.run_catalog is public_contract
     assert plan.run_catalog_examples is public_contract
@@ -179,6 +183,24 @@ def test_other_math_owners_do_not_inherit_linear_integration_evidence(
     assert plan.math_tests == (math_tests,)
     assert plan.python_lanes == lanes
     assert plan.boundary_lanes == ()
+
+
+def test_all_math_package_initializers_select_native_namespace_checks() -> None:
+    planner = _load()
+    namespace_test = Path("tests/math/public_api/test_namespace.py")
+    for initializer in (ROOT / "src/jacobian/math").rglob("__init__.py"):
+        path = initializer.relative_to(ROOT).as_posix()
+        plan = planner.build_plan(
+            event="pull_request",
+            base_revision="a" * 40,
+            head_revision="b" * 40,
+            changed_paths=[path],
+            repository=ROOT,
+        )
+        assert plan.run_math and (
+            not plan.math_tests
+            or any(namespace_test.is_relative_to(test) for test in plan.math_tests)
+        ), path
 
 
 def test_nested_math_owner_selects_its_top_level_test_root() -> None:

@@ -9,6 +9,8 @@ they do not exercise installation, state migration, or rollout machinery.
 from __future__ import annotations
 
 import json
+import sys
+from itertools import product
 from types import SimpleNamespace
 
 import httpx2
@@ -111,22 +113,6 @@ def test_remote_smoke_reports_unknown_discovery_fields_as_schema_drift() -> None
     assert failures[0].startswith("deployed operation discovery violates its schema:")
 
 
-def test_smoke_retry_classification_is_transport_only() -> None:
-    transient = ExceptionGroup(
-        "transport",
-        [httpx2.ConnectError("refused"), httpx2.ReadTimeout("cold start")],
-    )
-    deterministic = ExceptionGroup(
-        "contract",
-        [httpx2.ConnectError("refused"), RuntimeError("version mismatch")],
-    )
-
-    assert is_transient_transport_failure(transient) is True
-    assert is_transient_transport_failure(TransientSmokeError("cold worker")) is True
-    assert is_transient_transport_failure(deterministic) is False
-    assert is_transient_transport_failure(RuntimeError("catalog mismatch")) is False
-
-
 @pytest.mark.parametrize(
     ("status_code", "expected"),
     ((401, False), (403, False), (500, False), (502, True), (503, True), (504, True)),
@@ -151,20 +137,39 @@ async def test_smoke_response_hook_surfaces_http_status() -> None:
         await raise_for_http_error(response)
 
 
-@pytest.mark.parametrize(
-    ("failure", "expected_code"),
-    (
-        (httpx2.ConnectError("refused"), TRANSIENT_SMOKE_EXIT),
-        (RuntimeError("revision mismatch"), 1),
-    ),
-)
-def test_smoke_failure_exit_codes_are_stable(
-    failure: Exception,
-    expected_code: int,
+def test_smoke_exit_preserves_leaf_order_and_retryability_under_grouping(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        exit_for_smoke_failure("smoke", failure)
+    failures = (
+        (httpx2.ConnectError("refused"), True),
+        (httpx2.ReadTimeout("cold start"), True),
+        (TransientSmokeError("cold worker"), True),
+        (RuntimeError("revision mismatch"), False),
+    )
+    for size in (1, 2, 3):
+        for inputs in product(failures, repeat=size):
+            leaves = [failure for failure, _ in inputs]
+            retryable = all(expected for _, expected in inputs)
+            diagnostics = "; ".join(dict.fromkeys(map(str, leaves)))
+            flat = ExceptionGroup("transport", leaves)
+            nested: Exception = leaves[-1]
+            for leaf in reversed(leaves[:-1]):
+                nested = ExceptionGroup("adapter", [leaf, nested])
+            for error in (flat, nested):
+                assert is_transient_transport_failure(error) is retryable
+                with pytest.raises(SystemExit) as caught:
+                    exit_for_smoke_failure("smoke", error)
+                assert caught.value.code == (TRANSIENT_SMOKE_EXIT if retryable else 1)
+                assert capsys.readouterr().err == f"smoke failed: {diagnostics}\n"
 
-    assert exc_info.value.code == expected_code
-    assert str(failure) in capsys.readouterr().err
+
+def test_smoke_preserves_retry_exit_across_deeply_nested_groups(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    error: Exception = TimeoutError("cold start")
+    for _ in range(sys.getrecursionlimit() + 1):
+        error = ExceptionGroup("adapter", [error])
+    with pytest.raises(SystemExit) as caught:
+        exit_for_smoke_failure("smoke", error)
+    assert caught.value.code == TRANSIENT_SMOKE_EXIT
+    assert capsys.readouterr().err == "smoke failed: cold start\n"

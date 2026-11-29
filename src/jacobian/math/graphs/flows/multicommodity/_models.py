@@ -549,19 +549,6 @@ def derived_profile_digit_budget(flow: MulticommodityFlow) -> int:
     return measured_profile_components(flow).budget
 
 
-def _require_profile_output_admission(flow: MulticommodityFlow) -> AdmittedProfileScan:
-    """Admit the profile envelope and return its once-computed components.
-
-    The native operation runs this complete mathematical validation so every
-    accepted request reaches the kernel guaranteed admissible. The returned
-    scan is reused directly by the producer, so an accepted call executes
-    one charged pass.
-    """
-
-    scan = measured_profile_components(flow)
-    return scan
-
-
 class MulticommodityFlow(StrictModel):
     """A canonical sparse exact commodity-by-edge tensor over one FlowGraph.
 

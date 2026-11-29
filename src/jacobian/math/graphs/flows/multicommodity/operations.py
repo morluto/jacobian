@@ -8,33 +8,36 @@ from itertools import pairwise, product
 from pydantic_core import PydanticCustomError
 
 from jacobian._exact import CanonicalRational
+from jacobian._execution import (
+    OperationExecutionCancelledError,
+    OperationExecutionTimeoutError,
+    OperationResourceExhaustedError,
+)
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
-from jacobian.math.graphs.flows._models import CapacitatedEdge, FlowGraph
+from jacobian.math.graphs.flows._models import FlowGraph
+from jacobian.math.graphs.flows.multicommodity._admission import (
+    admit_decomposition_flow,
+    admit_flow_contract,
+    decode_solver_claim,
+)
 from jacobian.math.graphs.flows.multicommodity._decomposition import decompose_flow
 from jacobian.math.graphs.flows.multicommodity._kernel import profile_components
 from jacobian.math.graphs.flows.multicommodity._lp_solve import (
-    LPExecutionExceededError,
     admit_lp_envelope,
     congestion_program,
     feasibility_program,
     network_farkas_certificate,
-    require_congestion_tensor,
-    require_feasible_tensor,
-    solve_flow_program,
+    network_farkas_value,
     tensor_from_primal,
 )
 from jacobian.math.graphs.flows.multicommodity._models import (
-    MAX_COMMODITY_VERTEX_CELLS,
     MAX_DECOMPOSITION_INTERMEDIATE_DIGITS,
     MAX_DECOMPOSITION_TRAVERSAL_STEPS,
     MAX_DECOMPOSITION_VERTEX_CELLS,
-    MAX_SPARSE_FLOW_ENTRIES,
-    AdmittedProfileScan,
     CommodityDemand,
-    CommodityEdgeFlow,
     CommodityVertexViolation,
     EdgeCapacityViolation,
     MinimumCongestionResult,
@@ -43,68 +46,15 @@ from jacobian.math.graphs.flows.multicommodity._models import (
     MulticommodityFlowDecompositionResult,
     MulticommodityFlowProfileResult,
     MulticommodityFlowWitnessCheckResult,
+    NetworkFarkasCertificate,
     UnsplittablePath,
     UnsplittablePathViolation,
     UnsplittableRouting,
     UnsplittableRoutingCheckResult,
     UnsplittableRoutingFindResult,
-    _require_canonical_commodities,
-    _require_canonical_network,
-    _require_profile_output_admission,
+    measured_profile_components,
 )
-
-
-def _admit_decomposition_flow(flow: object) -> MulticommodityFlow:
-    """Re-establish the canonical flow contract at the native boundary.
-
-    ``model_construct`` and ``model_copy(update=...)`` deliberately bypass
-    Pydantic validators.  Revalidating a bounded structural dump prevents a
-    forged commodity, edge axis, ordering, or scalar from reaching the
-    decomposition kernel, while keeping semantic decomposition out of model
-    validation.
-    """
-
-    if not isinstance(flow, MulticommodityFlow):
-        raise OperationDomainValidationError(
-            location=("flow",),
-            code="graph.multicommodity_decomposition_requires_canonical_flow",
-            message="flow must be a canonical MulticommodityFlow value",
-        )
-    # Check container representation and cardinality before copying a native
-    # model that may have been forged with ``model_construct``.  The nested
-    # model revalidation below owns all axis, ordering, and scalar checks.
-    try:
-        network = flow.network
-        commodities = flow.commodities
-        entries = flow.entries
-        if (
-            not isinstance(network, FlowGraph)
-            or type(network.edges) is not tuple
-            or len(network.edges) > 512
-            or type(commodities) is not tuple
-            or not 1 <= len(commodities) <= MAX_COMMODITY_VERTEX_CELLS
-            or type(entries) is not tuple
-            or len(entries) > MAX_SPARSE_FLOW_ENTRIES
-            or any(not isinstance(edge, CapacitatedEdge) for edge in network.edges)
-            or any(not isinstance(item, CommodityDemand) for item in commodities)
-            or any(not isinstance(item, CommodityEdgeFlow) for item in entries)
-        ):
-            raise ValueError("invalid canonical flow container")
-    except Exception as exc:
-        raise OperationDomainValidationError(
-            location=("flow",),
-            code="graph.multicommodity_decomposition_invalid_canonical_flow",
-            message="flow does not satisfy its canonical container contract",
-        ) from exc
-    try:
-        payload = flow.model_dump(mode="python")
-        return MulticommodityFlow.model_validate(payload, strict=True)
-    except Exception as exc:
-        raise OperationDomainValidationError(
-            location=("flow",),
-            code="graph.multicommodity_decomposition_invalid_canonical_flow",
-            message="flow does not satisfy its canonical network, axis, and scalar contract",
-        ) from exc
+from jacobian.math.optimization._general_linear_program import general_linear_program
 
 
 def decompose_multicommodity_flow(
@@ -119,7 +69,7 @@ def decompose_multicommodity_flow(
     therefore returns empty path and cycle tuples rather than a special case.
     """
 
-    flow = _admit_decomposition_flow(flow)
+    flow = admit_decomposition_flow(flow)
     # A simple term removes at least one positive edge.  A term contains at
     # most one visit per source vertex (and one closing vertex for a cycle), so
     # this preflight bounds both term cardinality and unavoidable exact output
@@ -183,13 +133,13 @@ def compute_multicommodity_flow_profile(
     computation. Request parsing remains structural.
     """
 
-    return _profile_result(flow, _require_profile_output_admission(flow))
-
-
-def _profile_result(
-    flow: MulticommodityFlow,
-    admitted: AdmittedProfileScan,
-) -> MulticommodityFlowProfileResult:
+    try:
+        admitted = measured_profile_components(flow)
+    except PydanticCustomError as error:
+        # The scan refuses exact rational growth before expanding a fold.
+        raise OperationResourceAdmissionError(
+            location=("flow",), code=error.type, message=str(error)
+        ) from error
     (
         divergences,
         edge_profiles,
@@ -276,24 +226,20 @@ def check_multicommodity_flow_witness(
     )
 
 
-def _admit_flow_contract(
-    network: FlowGraph, commodities: tuple[CommodityDemand, ...]
-) -> None:
-    """Require the canonical contract shared by the solve-side operations."""
+def _routes_within_capacity(flow: MulticommodityFlow) -> bool:
+    profile = compute_multicommodity_flow_profile(flow)
+    return profile.all_demands_routed and profile.capacity_feasible
 
-    try:
-        _require_canonical_network(network)
-        _require_canonical_commodities(network, commodities)
-    except PydanticCustomError as error:
-        raise OperationDomainValidationError(
-            location=(), code=error.type, message=str(error)
-        ) from error
-    if not commodities:
-        raise OperationDomainValidationError(
-            location=("commodities",),
-            code="graph.multicommodity_contract_needs_a_commodity",
-            message="a flow contract needs at least one commodity",
-        )
+
+def _attains_congestion(
+    flow: MulticommodityFlow, congestion: CanonicalRational | None
+) -> bool:
+    profile = compute_multicommodity_flow_profile(flow)
+    return (
+        congestion is not None
+        and profile.all_demands_routed
+        and profile.congestion == congestion
+    )
 
 
 def solve_multicommodity_feasibility(
@@ -309,7 +255,7 @@ def solve_multicommodity_feasibility(
     verdict.
     """
 
-    _admit_flow_contract(network, commodities)
+    admit_flow_contract(network, commodities)
     if not network.edges:
         # Every admitted commodity has distinct terminals and positive demand,
         # so an edgeless network is infeasible.  Construct the elementary
@@ -330,20 +276,25 @@ def solve_multicommodity_feasibility(
         )
     program = feasibility_program(network, commodities)
     try:
-        outcome = solve_flow_program(program)
-    except LPExecutionExceededError as exc:
+        outcome = general_linear_program(program)
+    except (
+        OperationResourceExhaustedError,
+        OperationExecutionTimeoutError,
+        OperationExecutionCancelledError,
+    ) as exc:
         return MulticommodityFeasibilityResult._from_kernel(
             network,
             commodities,
             "UNKNOWN",
             unknown_reason="LP_EXECUTION_BOUND_EXCEEDED",
-            unknown_detail=exc.detail,
+            unknown_detail=str(exc),
         )
     if outcome.status == "OPTIMAL":
         if outcome.primal_candidate is None:
             raise RuntimeError("an optimal LP outcome carries its primal point")
         flow = tensor_from_primal(network, commodities, outcome.primal_candidate)
-        require_feasible_tensor(flow)
+        if not _routes_within_capacity(flow):
+            raise RuntimeError("a produced flow tensor must verify feasible")
         return MulticommodityFeasibilityResult._from_kernel(
             network, commodities, "FEASIBLE", flow=flow
         )
@@ -359,16 +310,46 @@ def solve_multicommodity_feasibility(
     raise RuntimeError("a feasibility program is never unbounded")
 
 
+def _farkas_balance_matches(
+    network: FlowGraph,
+    commodities: tuple[CommodityDemand, ...],
+    certificate: NetworkFarkasCertificate,
+) -> bool:
+    value = network_farkas_value(
+        network, commodities, certificate.node_potentials, certificate.edge_prices
+    )
+    return value is not None and value == certificate.farkas_value.as_fraction()
+
+
+def _separates_all_congestion_levels(
+    network: FlowGraph, certificate: NetworkFarkasCertificate
+) -> bool:
+    # The extra, nonnegative congestion variable has reduced cost
+    # -sum(price * capacity). Each factor is nonnegative.
+    return all(
+        edge.capacity.num == 0 or price.num == 0
+        for edge, price in zip(network.edges, certificate.edge_prices, strict=True)
+    )
+
+
 def verify_multicommodity_feasibility(
     claim: MulticommodityFeasibilityResult,
 ) -> bool:
-    """Check a feasibility claim by re-solving within the same envelope."""
+    """Verify a submitted tensor, a separating certificate, or an operational receipt."""
     try:
-        return (
-            solve_multicommodity_feasibility(claim.network, claim.commodities) == claim
-        )
-    except OperationDomainValidationError:
+        claim = decode_solver_claim(claim, MulticommodityFeasibilityResult)
+    except OperationResourceAdmissionError:
+        raise
+    except (AttributeError, TypeError, ValueError):
         return False
+    if claim.flow is not None:
+        return _routes_within_capacity(claim.flow)
+    if claim.certificate is not None:
+        return _farkas_balance_matches(
+            claim.network, claim.commodities, claim.certificate
+        )
+    replay = solve_multicommodity_feasibility(claim.network, claim.commodities)
+    return replay == claim
 
 
 def solve_minimum_congestion(
@@ -382,24 +363,28 @@ def solve_minimum_congestion(
     underlying routability; UNKNOWN carries the bounded backend reason.
     """
 
-    _admit_flow_contract(network, commodities)
+    admit_flow_contract(network, commodities)
     program = congestion_program(network, commodities)
     try:
-        outcome = solve_flow_program(program)
-    except LPExecutionExceededError as exc:
+        outcome = general_linear_program(program)
+    except (
+        OperationResourceExhaustedError,
+        OperationExecutionTimeoutError,
+        OperationExecutionCancelledError,
+    ) as exc:
         return MinimumCongestionResult._from_kernel(
             network,
             commodities,
             "UNKNOWN",
             unknown_reason="LP_EXECUTION_BOUND_EXCEEDED",
-            unknown_detail=exc.detail,
+            unknown_detail=str(exc),
         )
     if outcome.status == "OPTIMAL":
         if outcome.primal_candidate is None or outcome.primal_objective is None:
             raise RuntimeError("an optimal LP outcome carries its primal point")
-        congestion = outcome.primal_objective.as_fraction()
         flow = tensor_from_primal(network, commodities, outcome.primal_candidate)
-        require_congestion_tensor(network, commodities, flow, congestion)
+        if not _attains_congestion(flow, outcome.primal_objective):
+            raise RuntimeError("the solver tensor must attain its congestion objective")
         return MinimumCongestionResult._from_kernel(
             network,
             commodities,
@@ -413,6 +398,10 @@ def solve_minimum_congestion(
         certificate = network_farkas_certificate(
             network, commodities, outcome.farkas_constraints
         )
+        if not _separates_all_congestion_levels(network, certificate):
+            raise RuntimeError(
+                "congestion certificate has a negative reduced cost for its scale variable"
+            )
         return MinimumCongestionResult._from_kernel(
             network, commodities, "INFEASIBLE", certificate=certificate
         )
@@ -420,11 +409,29 @@ def solve_minimum_congestion(
 
 
 def verify_minimum_congestion(claim: MinimumCongestionResult) -> bool:
-    """Check a congestion claim by re-solving within the same envelope."""
+    """Verify an attaining tensor and compare its value with the exact optimum."""
     try:
-        return solve_minimum_congestion(claim.network, claim.commodities) == claim
-    except OperationDomainValidationError:
+        claim = decode_solver_claim(claim, MinimumCongestionResult)
+    except OperationResourceAdmissionError:
+        raise
+    except (AttributeError, TypeError, ValueError):
         return False
+    if claim.flow is not None and not _attains_congestion(claim.flow, claim.congestion):
+        return False
+    if claim.certificate is not None:
+        return _separates_all_congestion_levels(
+            claim.network, claim.certificate
+        ) and _farkas_balance_matches(
+            claim.network, claim.commodities, claim.certificate
+        )
+    if claim.flow is not None:
+        optimum = general_linear_program(
+            congestion_program(claim.network, claim.commodities)
+        )
+        return (
+            optimum.status == "OPTIMAL" and optimum.primal_objective == claim.congestion
+        )
+    return solve_minimum_congestion(claim.network, claim.commodities) == claim
 
 
 def check_unsplittable_routing(
@@ -578,7 +585,7 @@ def find_unsplittable_routing(
     yields a negative conclusion.
     """
 
-    _admit_flow_contract(network, commodities)
+    admit_flow_contract(network, commodities)
     if (
         type(max_paths_per_commodity) is not int
         or not 1 <= max_paths_per_commodity <= 4096
@@ -701,6 +708,8 @@ def verify_unsplittable_routing_find(
             )
             == claim
         )
+    except OperationResourceAdmissionError:
+        raise
     except (OperationDomainValidationError, ValueError):
         return False
 

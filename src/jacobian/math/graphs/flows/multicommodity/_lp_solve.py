@@ -11,13 +11,13 @@ failures stay operational and map to UNKNOWN, never to a verdict.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from fractions import Fraction
 
-from jacobian._exact import CanonicalRational, canonical_rational_component_digits
-from jacobian._execution import (
-    OperationExecutionCancelledError,
-    OperationExecutionTimeoutError,
-    OperationResourceExhaustedError,
+from jacobian._exact import (
+    MAX_CANONICAL_RATIONAL_DIGITS,
+    CanonicalRational,
+    canonical_rational_component_digits,
 )
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.graphs.flows._models import FlowGraph
@@ -27,11 +27,9 @@ from jacobian.math.graphs.flows.multicommodity._models import (
     MulticommodityFlow,
     NetworkFarkasCertificate,
 )
-from jacobian.math.optimization._general_linear_program import general_linear_program
 from jacobian.math.optimization._general_models import (
     MAX_GENERAL_RATIONAL_INPUT_DIGITS,
     GeneralFormRationalLinearProgram,
-    GeneralRationalLinearProgramResult,
     RationalLinearConstraint,
     RationalLinearObjective,
     RationalLinearProgramVariable,
@@ -42,20 +40,10 @@ from jacobian.math.optimization._models import (
 )
 
 __all__ = [
-    "LPExecutionExceededError",
     "admit_lp_envelope",
     "congestion_program",
     "feasibility_program",
-    "solve_flow_program",
 ]
-
-
-class LPExecutionExceededError(Exception):
-    """The exact LP backend stopped within its operational envelope."""
-
-    def __init__(self, detail: str) -> None:
-        super().__init__(detail)
-        self.detail = detail
 
 
 def _rational(value: int) -> CanonicalRational:
@@ -238,21 +226,6 @@ def congestion_program(
     )
 
 
-def solve_flow_program(
-    program: GeneralFormRationalLinearProgram,
-) -> GeneralRationalLinearProgramResult:
-    """Run the exact backend, mapping operational failures to UNKNOWN data."""
-
-    try:
-        return general_linear_program(program)
-    except (
-        OperationResourceExhaustedError,
-        OperationExecutionTimeoutError,
-        OperationExecutionCancelledError,
-    ) as exc:
-        raise LPExecutionExceededError(str(exc)) from exc
-
-
 def tensor_from_primal(
     network: FlowGraph,
     commodities: tuple[CommodityDemand, ...],
@@ -279,54 +252,6 @@ def tensor_from_primal(
     return MulticommodityFlow(
         network=network, commodities=commodities, entries=tuple(entries)
     )
-
-
-def require_feasible_tensor(flow: MulticommodityFlow) -> None:
-    """Replay a produced tensor through the witness checker, fail closed."""
-
-    from jacobian.math.graphs.flows.multicommodity.operations import (
-        check_multicommodity_flow_witness,
-    )
-
-    verdict = check_multicommodity_flow_witness(flow)
-    if verdict.status != "FEASIBLE":
-        raise RuntimeError("a produced flow tensor must verify feasible")
-
-
-def require_congestion_tensor(
-    network: FlowGraph,
-    commodities: tuple[CommodityDemand, ...],
-    flow: MulticommodityFlow,
-    congestion: Fraction,
-) -> None:
-    """Replay a congestion tensor: conservation, scaled caps, exact ratio."""
-
-    from jacobian.math.graphs.flows.multicommodity.operations import (
-        compute_multicommodity_flow_profile,
-    )
-
-    profile = compute_multicommodity_flow_profile(flow)
-    if not profile.all_demands_routed:
-        raise RuntimeError("a produced congestion tensor must route every demand")
-    maximum = Fraction(0)
-    for edge, edge_profile in zip(network.edges, profile.edge_profiles, strict=True):
-        load = edge_profile.load.as_fraction()
-        capacity = edge.capacity.as_fraction()
-        if capacity == 0:
-            if load != 0:
-                raise RuntimeError(
-                    "a produced congestion tensor loads no zero-capacity edge"
-                )
-            continue
-        if load > congestion * capacity:
-            raise RuntimeError(
-                "every positive-capacity load must fit the congestion ratio"
-            )
-        ratio = load / capacity
-        if ratio > maximum:
-            maximum = ratio
-    if maximum != congestion:
-        raise RuntimeError("the congestion ratio must equal the maximum load ratio")
 
 
 def network_farkas_certificate(
@@ -357,36 +282,62 @@ def network_farkas_certificate(
     prices = tuple(farkas_constraints[len(commodities) * rows_per_commodity :])
     if len(prices) != len(network.edges):
         raise RuntimeError("Farkas multipliers must cover every capacity row")
-    potential_values = [[value.as_fraction() for value in row] for row in potentials]
-    price_values = [price.as_fraction() for price in prices]
-    if any(price < 0 for price in price_values):
-        raise RuntimeError("Farkas edge prices must be nonnegative")
-    for commodity_index in range(len(commodities)):
-        for edge_index, edge in enumerate(network.edges):
-            slack = (
-                price_values[edge_index]
-                + potential_values[commodity_index][edge.source]
-                - potential_values[commodity_index][edge.target]
-            )
-            if slack < 0:
-                raise RuntimeError("every reduced stationarity must be nonnegative")
-    value = Fraction(0)
-    value += sum(
-        commodity.demand.as_fraction()
-        * (
-            potential_values[commodity_index][commodity.source]
-            - potential_values[commodity_index][commodity.sink]
-        )
-        for commodity_index, commodity in enumerate(commodities)
-    )
-    value += sum(
-        price * edge.capacity.as_fraction()
-        for price, edge in zip(price_values, network.edges, strict=True)
-    )
-    if value >= 0:
-        raise RuntimeError("the Farkas value must be strictly negative")
+    value = network_farkas_value(network, commodities, tuple(potentials), prices)
+    if value is None:
+        raise RuntimeError("solver multipliers do not separate the network constraints")
     return NetworkFarkasCertificate(
         node_potentials=tuple(potentials),
         edge_prices=prices,
         farkas_value=CanonicalRational.from_fraction(value),
     )
+
+
+def network_farkas_value(
+    network: FlowGraph,
+    commodities: tuple[CommodityDemand, ...],
+    potentials: tuple[tuple[CanonicalRational, ...], ...],
+    prices: tuple[CanonicalRational, ...],
+) -> Fraction | None:
+    """Evaluate the separating functional after its axes and scalars have been admitted."""
+    if any(price.num < 0 for price in prices):
+        return None
+    rows = tuple(tuple(v.as_fraction() for v in row) for row in potentials)
+    edge_prices = tuple(price.as_fraction() for price in prices)
+    for row in rows:
+        if any(
+            price + row[e.source] < row[e.target]
+            for e, price in zip(network.edges, edge_prices, strict=True)
+        ):
+            return None
+    demands = (
+        commodity.demand.as_fraction() * (row[commodity.source] - row[commodity.sink])
+        for commodity, row in zip(commodities, rows, strict=True)
+    )
+    capacities = (
+        price * edge.capacity.as_fraction()
+        for edge, price in zip(network.edges, edge_prices, strict=True)
+    )
+    value = _bounded_farkas_sum(demands, capacities)
+    return value if value < 0 else None
+
+
+def _bounded_farkas_sum(
+    demands: Iterable[Fraction], capacities: Iterable[Fraction]
+) -> Fraction:
+    # Each term is a product of at most three canonical scalar components on
+    # either side of its fraction, up to one carry. Bounding the running sum
+    # before the next addition prevents denominator growth across source rows.
+    value = Fraction()
+    for terms in (demands, capacities):
+        for term in terms:
+            value += term
+            if (
+                max(value.numerator.bit_length(), value.denominator.bit_length())
+                > 4 * MAX_CANONICAL_RATIONAL_DIGITS
+            ):
+                raise OperationResourceAdmissionError(
+                    location=("certificate",),
+                    code="graph.multicommodity_farkas_sum_bound",
+                    message="the Farkas balance exceeds the intermediate bit budget",
+                )
+    return value

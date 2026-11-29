@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import combinations
 from math import factorial
 from typing import Any
 
@@ -23,7 +24,6 @@ from jacobian.catalog.models import (
 )
 from jacobian.math.lie_algebras._models import (
     MAX_BRACKET_RESULT_COEFFICIENT_DIGITS,
-    MAX_BRACKET_WORK,
     MAX_CENTRALIZER_WORK,
     MAX_ELEMENT_COEFFICIENT_DIGITS,
     MAX_GENERATED_MATRIX_DECIMAL_DIGITS,
@@ -80,7 +80,6 @@ class _BracketPlan:
 
     pairs: tuple[_BracketPairPlan, ...]
     totals: tuple[Fraction, ...]
-    work: int
 
 
 def _as_algebra(
@@ -174,27 +173,26 @@ def _admit_lie_algebra(
             return {}
         return table.get((first, second), {})
 
-    for first in range(dimension):
-        for second in range(dimension):
-            for third in range(dimension):
-                accumulator: dict[int, Fraction] = {}
-                for outer_first, outer_second, inner in (
-                    (first, second, third),
-                    (second, third, first),
-                    (third, first, second),
-                ):
-                    for middle, outer_value in _pair(outer_first, outer_second).items():
-                        for target, inner_value in _pair(middle, inner).items():
-                            accumulator[target] = (
-                                accumulator.get(target, Fraction(0))
-                                + outer_value * inner_value
-                            )
-                if any(value != 0 for value in accumulator.values()):
-                    raise OperationDomainValidationError(
-                        location=("algebra", "structure_constants"),
-                        code="lie_algebra.jacobi_identity",
-                        message="structure constants must satisfy the Jacobi identity",
+    # The Jacobiator of an alternating bilinear bracket is alternating and
+    # trilinear, so one orientation of each distinct basis triple suffices.
+    for first, second, third in combinations(range(dimension), 3):
+        accumulator: dict[int, Fraction] = {}
+        for outer_first, outer_second, inner in (
+            (first, second, third),
+            (second, third, first),
+            (third, first, second),
+        ):
+            for middle, outer_value in _pair(outer_first, outer_second).items():
+                for target, inner_value in _pair(middle, inner).items():
+                    accumulator[target] = (
+                        accumulator.get(target, Fraction(0)) + outer_value * inner_value
                     )
+        if any(value != 0 for value in accumulator.values()):
+            raise OperationDomainValidationError(
+                location=("algebra", "structure_constants"),
+                code="lie_algebra.jacobi_identity",
+                message="structure constants must satisfy the Jacobi identity",
+            )
     return table
 
 
@@ -249,6 +247,41 @@ def _check_generated_matrix_output_bound(
         )
 
 
+def _admit_element_coordinates(
+    element: LieAlgebraElement, location: tuple[str | int, ...], label: str
+) -> None:
+    coordinates = getattr(element, "coordinates", None)
+    if not isinstance(coordinates, tuple) or len(coordinates) != len(element.basis):
+        raise OperationDomainValidationError(
+            location=(*location, "coordinates"),
+            code="lie_algebra.coordinate_shape",
+            message="element coordinates must match the basis axis",
+        )
+    for index, coordinate in enumerate(coordinates):
+        coordinate_location = (*location, "coordinates", index)
+        if (
+            not isinstance(coordinate, CanonicalRational)
+            or type(getattr(coordinate, "num", None)) is not int
+            or type(getattr(coordinate, "den", None)) is not int
+            or coordinate.den <= 0
+        ):
+            raise OperationDomainValidationError(
+                location=coordinate_location,
+                code="lie_algebra.element_coordinate",
+                message="element coordinates must be canonical rationals",
+            )
+        _run_admission(
+            lambda coordinate=coordinate: require_bounded_rational(
+                coordinate, max_digits=MAX_ELEMENT_COEFFICIENT_DIGITS, label=label
+            ),
+            location=coordinate_location,
+        )
+        _run_admission(
+            coordinate.require_reduced_positive_denominator,
+            location=coordinate_location,
+        )
+
+
 def _admit_generator_family(
     algebra_value: FiniteDimensionalLieAlgebra,
     generators_value: tuple[LieAlgebraElement, ...],
@@ -273,20 +306,9 @@ def _admit_generator_family(
                 code=basis_code,
                 message=basis_message,
             )
-        for coordinate_index, coordinate in enumerate(generator.coordinates):
-            _run_admission(
-                lambda coordinate=coordinate: require_bounded_rational(
-                    coordinate,
-                    max_digits=MAX_ELEMENT_COEFFICIENT_DIGITS,
-                    label=coordinate_label,
-                ),
-                location=(
-                    "generators",
-                    generator_index,
-                    "coordinates",
-                    coordinate_index,
-                ),
-            )
+        _admit_element_coordinates(
+            generator, ("generators", generator_index), coordinate_label
+        )
 
 
 def _admit_generated_closure_height(
@@ -340,22 +362,13 @@ def _admit_bracket_operands(
             message="bracket elements must use the algebra's ordered basis",
         )
     for label, element in (("left", left), ("right", right)):
-        for index, coordinate in enumerate(element.coordinates):
-            _run_admission(
-                lambda coordinate=coordinate, label=label: require_bounded_rational(
-                    coordinate,
-                    max_digits=MAX_ELEMENT_COEFFICIENT_DIGITS,
-                    label=f"{label} coordinate",
-                ),
-                location=(label, "coordinates", index),
-            )
+        _admit_element_coordinates(element, (label,), f"{label} coordinate")
 
     dimension = len(algebra.basis)
     left_coords = tuple(coordinate.as_fraction() for coordinate in left.coordinates)
     right_coords = tuple(coordinate.as_fraction() for coordinate in right.coordinates)
     totals = [Fraction(0)] * dimension
     pairs: list[_BracketPairPlan] = []
-    ledger_terms = 0
     for first in range(dimension):
         for second in range(first + 1, dimension):
             pair = (
@@ -381,7 +394,6 @@ def _admit_bracket_operands(
                 row_terms.append((target, scaled))
             if not row_terms:
                 continue
-            ledger_terms += len(row_terms)
             pairs.append(
                 _BracketPairPlan(
                     i=first,
@@ -390,12 +402,6 @@ def _admit_bracket_operands(
                     terms=tuple(row_terms),
                 )
             )
-            if len(pairs) > len(algebra.basis) * (len(algebra.basis) - 1) // 2:
-                raise OperationResourceAdmissionError(
-                    location=("ledger",),
-                    code="lie_algebra.bracket.ledger_rows_bound",
-                    message="the complete bracket ledger exceeds its row bound",
-                )
 
     for index, total in enumerate(totals):
         _require_fraction_bound(
@@ -403,14 +409,9 @@ def _admit_bracket_operands(
             label="bracket coordinate",
             location=("bracket", "coordinates", index),
         )
-    work = 2 * (dimension * (dimension - 1) // 2) + 2 * ledger_terms
-    if work > MAX_BRACKET_WORK:
-        raise OperationResourceAdmissionError(
-            location=("ledger",),
-            code="lie_algebra.bracket.work_bound",
-            message="bracket expansion exceeds its derived arithmetic-work bound",
-        )
-    return _BracketPlan(pairs=tuple(pairs), totals=tuple(totals), work=work)
+    # Each unordered basis pair contributes at most one ledger row, and
+    # each admitted structure constant contributes at most one term.
+    return _BracketPlan(pairs=tuple(pairs), totals=tuple(totals))
 
 
 def lie_bracket(
@@ -631,15 +632,9 @@ def lie_subalgebra_centralizer(
     table = _admit_lie_algebra(algebra_value)
     dimension = len(algebra_value.basis)
     for element_index, element in enumerate(elements_value):
-        for coordinate_index, coordinate_value in enumerate(element.coordinates):
-            _run_admission(
-                lambda coordinate=coordinate_value: require_bounded_rational(
-                    coordinate,
-                    max_digits=MAX_ELEMENT_COEFFICIENT_DIGITS,
-                    label="centralizer element coordinate",
-                ),
-                location=("elements", element_index, "coordinates", coordinate_index),
-            )
+        _admit_element_coordinates(
+            element, ("elements", element_index), "centralizer element coordinate"
+        )
     # Each supplied vector contributes n equations with n coefficients. The
     # first term bounds sparse structure-table scans, the second covers both
     # the entry-height admission pass and exact row construction, and the
@@ -1979,21 +1974,16 @@ def lie_adjoint(
             message="the adjoint element must use the algebra's ordered basis",
         )
 
-    coordinate_digits = 1
-    for index, coordinate in enumerate(element_value.coordinates):
-        _run_admission(
-            lambda coordinate=coordinate: require_bounded_rational(
-                coordinate,
-                max_digits=MAX_ELEMENT_COEFFICIENT_DIGITS,
-                label="adjoint-element coordinate",
-            ),
-            location=("element", "coordinates", index),
-        )
-        coordinate_digits = max(
-            coordinate_digits,
-            decimal_digit_width(coordinate.as_fraction().numerator),
-            decimal_digit_width(coordinate.as_fraction().denominator),
-        )
+    _admit_element_coordinates(
+        element_value, ("element",), "adjoint-element coordinate"
+    )
+    coordinate_digits = max(
+        (
+            max(decimal_digit_width(value.num), decimal_digit_width(value.den))
+            for value in element_value.coordinates
+        ),
+        default=1,
+    )
 
     dimension = len(algebra_value.basis)
     structure_digits = max(

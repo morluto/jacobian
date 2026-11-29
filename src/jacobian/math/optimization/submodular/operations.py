@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from fractions import Fraction
 
+from pydantic_core import PydanticCustomError
+
 from jacobian._exact import CanonicalRational, require_bounded_rational
+from jacobian._execution import request_checkpoint
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.optimization.submodular._models import (
     MAX_SUBMODULAR_SCAN_VALUE_DIGITS,
@@ -14,6 +17,8 @@ from jacobian.math.optimization.submodular._models import (
     SetFunctionEvalResult,
     SubmodularityCheckResult,
     SubmodularityViolation,
+    _require_source_subset,
+    _subset_mask,
 )
 
 
@@ -21,17 +26,17 @@ def _subset_label(mask: int, size: int) -> tuple[int, ...]:
     return tuple(index for index in range(size) if mask & (1 << index))
 
 
-def _table_by_mask(function: SetFunction) -> dict[int, Fraction]:
-    table: dict[int, Fraction] = {}
-    for entry in function.entries:
-        mask = 0
-        for element in entry.subset:
-            mask |= 1 << element
-        table[mask] = entry.value.as_fraction()
-    return table
+def _admit_table(function: SetFunction) -> dict[int, int]:
+    try:
+        return function._require_complete_entries()
+    except PydanticCustomError as error:
+        raise OperationDomainValidationError(
+            location=("function", "entries"), code=error.type, message=error.message()
+        ) from error
 
 
-def _admit_scan(function: SetFunction) -> None:
+def _scan_table(function: SetFunction) -> tuple[Fraction, ...]:
+    order = _admit_table(function)
     for entry in function.entries:
         try:
             require_bounded_rational(
@@ -46,27 +51,25 @@ def _admit_scan(function: SetFunction) -> None:
                 message=str(error),
             ) from error
 
+    return tuple(
+        function.entries[order[mask]].value.as_fraction() for mask in range(len(order))
+    )
+
 
 def evaluate_set_function(
     function: SetFunction,
     subset: tuple[int, ...],
 ) -> SetFunctionEvalResult:
     """Evaluate f(S) by table lookup."""
-    return SetFunctionEvalResult(
-        function=function,
-        subset=subset,
-        value=_lookup(function, subset),
-    )
-
-
-def _lookup(
-    function: SetFunction,
-    subset: tuple[int, ...],
-) -> CanonicalRational:
-    """Look up f(S) in the request-validated complete table."""
-    key = tuple(sorted(subset))
-    return next(
-        entry.value for entry in function.entries if tuple(sorted(entry.subset)) == key
+    try:
+        _require_source_subset(subset, function.ground_set_size)
+    except PydanticCustomError as error:
+        raise OperationDomainValidationError(
+            location=("subset",), code=error.type, message=error.message()
+        ) from error
+    index = _admit_table(function)[_subset_mask(subset)]
+    return SetFunctionEvalResult.model_construct(
+        function=function, subset=subset, value=function.entries[index].value
     )
 
 
@@ -78,11 +81,12 @@ def check_monotonicity(function: SetFunction) -> MonotonicityCheckResult:
     checks; violating any one covering relation violates some comparable
     pair, so the local scan is exact.
     """
-    _admit_scan(function)
+    table = _scan_table(function)
     size = function.ground_set_size
-    table = _table_by_mask(function)
 
     for mask in range(1 << size):
+        if mask % 256 == 0:
+            request_checkpoint("during set-function scan")
         value_mask = table[mask]
         for index in range(size):
             bit = 1 << index
@@ -90,26 +94,17 @@ def check_monotonicity(function: SetFunction) -> MonotonicityCheckResult:
                 continue
             supersets_value = table[mask | bit]
             if value_mask > supersets_value:
-                return MonotonicityCheckResult(
+                return MonotonicityCheckResult.model_construct(
                     function=function,
                     is_monotone=False,
                     violation=MonotonicityViolation(
                         subset=_subset_label(mask, size),
                         added_element=index,
-                        lower_value=next(
-                            entry.value
-                            for entry in function.entries
-                            if tuple(sorted(entry.subset)) == _subset_label(mask, size)
-                        ),
-                        upper_value=next(
-                            entry.value
-                            for entry in function.entries
-                            if tuple(sorted(entry.subset))
-                            == _subset_label(mask | bit, size)
-                        ),
+                        lower_value=CanonicalRational.from_fraction(value_mask),
+                        upper_value=CanonicalRational.from_fraction(supersets_value),
                     ),
                 )
-    return MonotonicityCheckResult(function=function, is_monotone=True)
+    return MonotonicityCheckResult.model_construct(function=function, is_monotone=True)
 
 
 def check_submodularity(function: SetFunction) -> SubmodularityCheckResult:
@@ -124,15 +119,16 @@ def check_submodularity(function: SetFunction) -> SubmodularityCheckResult:
     scan, and it is complete: any violated inequality anywhere in 2^N has a
     violated local instance (take S minimal inside the differing part).
     """
-    _admit_scan(function)
+    table = _scan_table(function)
     size = function.ground_set_size
-    table = _table_by_mask(function)
 
     full_mask = (1 << size) - 1
     complement_pairs = [
         (1 << i, 1 << j) for i in range(size) for j in range(i + 1, size)
     ]
     for mask in range(1 << size):
+        if mask % 256 == 0:
+            request_checkpoint("during set-function scan")
         base_value = table[mask]
         remaining = full_mask & ~mask
         for bit_i, bit_j in complement_pairs:
@@ -141,7 +137,7 @@ def check_submodularity(function: SetFunction) -> SubmodularityCheckResult:
             lhs = table[mask | bit_i] + table[mask | bit_j]
             rhs = base_value + table[mask | bit_i | bit_j]
             if lhs < rhs:
-                return SubmodularityCheckResult(
+                return SubmodularityCheckResult.model_construct(
                     function=function,
                     is_submodular=False,
                     violation=SubmodularityViolation(
@@ -152,7 +148,9 @@ def check_submodularity(function: SetFunction) -> SubmodularityCheckResult:
                         right_sum=CanonicalRational.from_fraction(rhs),
                     ),
                 )
-    return SubmodularityCheckResult(function=function, is_submodular=True)
+    return SubmodularityCheckResult.model_construct(
+        function=function, is_submodular=True
+    )
 
 
 def verify_monotonicity(claim: MonotonicityCheckResult) -> bool:
@@ -168,8 +166,8 @@ def verify_set_function_evaluation(claim: SetFunctionEvalResult) -> bool:
     """Verify a source-bound table lookup claim."""
 
     try:
-        return _lookup(claim.function, claim.subset) == claim.value
-    except (StopIteration, ValueError):
+        return evaluate_set_function(claim.function, claim.subset).value == claim.value
+    except OperationDomainValidationError:
         return False
 
 

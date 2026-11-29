@@ -12,7 +12,7 @@ from typing import Any, Literal, NoReturn
 import sympy
 from pydantic_core import PydanticCustomError
 
-from jacobian._exact import CanonicalRational
+from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS, CanonicalRational
 from jacobian._execution import (
     OperationExecutionCancelledError,
     OperationExecutionTimeoutError,
@@ -872,24 +872,40 @@ def verify_ideal_membership_certificate(
         )
         if claim.multiplier is None or claim.cofactors is None:
             return False
-        cofactor_terms = 0
-        for cofactor in claim.cofactors:
-            require_polynomial_budget(
-                cofactor,
-                maximum_terms=MAX_CERTIFICATE_INPUT_TERMS,
-                maximum_exponent=MAX_INPUT_EXPONENT,
-                maximum_coefficient_digits=MAX_COEFFICIENT_DIGITS,
-                label="certificate cofactor",
+        term_products = sum(
+            len(cofactor.polynomial.terms) * len(generator.polynomial.terms)
+            for cofactor, generator in zip(
+                claim.cofactors, claim.ideal.generators, strict=True
             )
-            cofactor_terms += len(cofactor.polynomial.terms)
-        if (
-            cofactor_terms
-            * sum(
-                len(generator.polynomial.terms) for generator in claim.ideal.generators
+        )
+        if term_products > _MAX_CERTIFICATE_NONZEROS:
+            raise OperationResourceAdmissionError(
+                location=("cofactors",),
+                code="polynomial.ideal_certificate.verification_work_exceeded",
+                message="paired generator-cofactor products exceed the verification work limit",
             )
-            > _MAX_CERTIFICATE_NONZEROS
-        ):
-            return False
+        # Generators have at most MAX_COEFFICIENT_DIGITS digits per component.
+        # Spend the same aggregate coefficient budget on wider, sparser claims.
+        cofactor_digits = min(
+            MAX_CANONICAL_RATIONAL_DIGITS,
+            MAX_COEFFICIENT_DIGITS
+            * (_MAX_CERTIFICATE_NONZEROS // max(1, term_products)),
+        )
+        for index, cofactor in enumerate(claim.cofactors):
+            try:
+                require_polynomial_budget(
+                    cofactor,
+                    maximum_terms=MAX_CERTIFICATE_INPUT_TERMS,
+                    maximum_exponent=MAX_INPUT_EXPONENT,
+                    maximum_coefficient_digits=cofactor_digits,
+                    label="certificate cofactor",
+                )
+            except ValueError as error:
+                raise OperationResourceAdmissionError(
+                    location=("cofactors", index),
+                    code="polynomial.ideal_certificate.cofactor_budget_exceeded",
+                    message=str(error),
+                ) from error
         if any(
             sum(term.exponents) > claim.cofactor_degree_bound
             for cofactor in claim.cofactors

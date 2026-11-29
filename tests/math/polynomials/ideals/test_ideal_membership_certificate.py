@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import islice, product
+
 import pytest
 import sympy
 
@@ -190,6 +192,67 @@ def test_generated_linear_work_is_rejected_at_the_certificate_boundary() -> None
 
     assert error.value.errors()[0]["loc"] == ("cofactor_degree_bound",)
     assert "linear" in error.value.errors()[0]["type"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_verifier_charges_corresponding_generator_and_cofactor_terms(
+    reverse: bool,
+) -> None:
+    variables = ("x", "y")
+
+    def poly(keys: tuple[tuple[int, ...], ...], coefficient: int) -> RationalPolynomial:
+        return _polynomial(
+            variables, tuple((coefficient, key) for key in sorted(keys, reverse=True))
+        )
+
+    dense = tuple(islice(product(range(21), repeat=2), 300))
+    support = tuple(e for e in product(range(11), repeat=2) if sum(e) <= 10)
+    unit = ((0, 0),)
+    zero = poly((), 0)
+
+    def claim(
+        pairs: tuple[tuple[RationalPolynomial, RationalPolynomial], ...],
+    ) -> IdealMembershipCertificateResult:
+        ordered = pairs[::-1] if reverse else pairs
+        return IdealMembershipCertificateResult(
+            ideal=RationalPolynomialIdeal(
+                variables=variables, generators=tuple(g for g, c in ordered)
+            ),
+            polynomial=zero,
+            cofactor_degree_bound=10,
+            status="CERTIFICATE",
+            multiplier=1,
+            cofactors=tuple(c for g, c in ordered),
+        )
+
+    # C - C + G * 0 = 0; dropping any monomial of the second C breaks equality.
+    for weight in (1, 10**128):
+        c = poly(support, weight)
+        for same in (True, False):
+            second = c if same else poly(support[:-1], weight)
+            certificate = claim(
+                ((poly(unit, 1), c), (poly(unit, -1), second), (poly(dense, 1), zero))
+            )
+            assert verify_ideal_membership_certificate(certificate) is same
+
+    # This true identity has 2 * 250 * 66 paired monomial products.
+    c = poly(support, 1)
+    over_budget = claim(((poly(dense[:250], 1), c), (poly(dense[:250], -1), c)))
+    with pytest.raises(OperationResourceAdmissionError) as error:
+        verify_ideal_membership_certificate(over_budget)
+    assert (
+        error.value.errors()[0]["type"]
+        == "polynomial.ideal_certificate.verification_work_exceeded"
+    )
+
+    wide = poly(support, 10**128)
+    over_height = claim(((poly(dense[:240], 1), wide), (poly(dense[:240], -1), wide)))
+    with pytest.raises(OperationResourceAdmissionError) as error:
+        verify_ideal_membership_certificate(over_height)
+    assert (
+        error.value.errors()[0]["type"]
+        == "polynomial.ideal_certificate.cofactor_budget_exceeded"
+    )
 
 
 def test_membership_verifier_propagates_source_resource_admission() -> None:

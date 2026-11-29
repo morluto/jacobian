@@ -5,7 +5,6 @@ import pytest
 from jacobian.catalog.catalog import Catalog
 from jacobian.catalog.models import (
     OperationDescriptor,
-    OperationDiscoveryMatch,
     OperationMatchRequest,
 )
 from jacobian.catalog.search import (
@@ -15,7 +14,9 @@ from jacobian.catalog.search import (
 )
 
 
-def _positions(need: str, *target_operation_ids: str) -> dict[str, int]:
+def _positions(
+    need: str, *target_operation_ids: str, namespace: str | None = None
+) -> dict[str, int]:
     """Find the global ranks of named operations without scanning later pages."""
 
     assert target_operation_ids
@@ -27,7 +28,11 @@ def _positions(need: str, *target_operation_ids: str) -> dict[str, int]:
     while True:
         result = catalog.match(
             OperationMatchRequest(
-                need=need, limit=20, cursor=cursor, search_mode="broad"
+                need=need,
+                limit=20,
+                cursor=cursor,
+                search_mode="broad",
+                namespace=namespace,
             )
         )
         for index, match in enumerate(result.matches):
@@ -41,26 +46,6 @@ def _positions(need: str, *target_operation_ids: str) -> dict[str, int]:
 
 
 def test_determinant_need_ranks_determinants_before_charpolys() -> None:
-    catalog = Catalog.open()
-    cursor: str | None = None
-    matches: list[OperationDiscoveryMatch] = []
-    while True:
-        result = catalog.match(
-            OperationMatchRequest(
-                need="return the exact determinant of a rational matrix",
-                namespace="matrix",
-                limit=20,
-                cursor=cursor,
-                search_mode="broad",
-            )
-        )
-        matches.extend(result.matches)
-        if result.next_cursor is None:
-            break
-        cursor = result.next_cursor
-
-    positions = {match.operation_id: index for index, match in enumerate(matches)}
-
     determinant_ids = (
         "matrix.determinant.compute",
         "matrix.symbolic.determinant.compute",
@@ -68,6 +53,12 @@ def test_determinant_need_ranks_determinants_before_charpolys() -> None:
     characteristic_polynomial_ids = (
         "matrix.characteristic_polynomial.compute",
         "matrix.symbolic.characteristic_polynomial.compute",
+    )
+    positions = _positions(
+        "return the exact determinant of a rational matrix",
+        *determinant_ids,
+        *characteristic_polynomial_ids,
+        namespace="matrix",
     )
     assert set(determinant_ids) <= positions.keys()
     assert set(characteristic_polynomial_ids) <= positions.keys()

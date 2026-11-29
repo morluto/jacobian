@@ -57,7 +57,7 @@ FACTORIZATION_OPERATIONS = (
     MathTool(
         operation_id="integer.compute.divisors",
         title="Enumerate positive divisors",
-        description="Enumerate and return every positive divisor exactly, including the input's absolute value. Worker timeout, cancellation, or failure raises an execution error without a partial enumeration.",
+        description="Return the list of every positive divisor of an integer, including its absolute value. Worker timeout, cancellation, or failure raises an execution error without a partial enumeration.",
         request_type=FactorizationRequest,
         result_type=DivisorListResult,
         run=enumerate_divisors,

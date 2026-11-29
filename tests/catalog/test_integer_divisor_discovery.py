@@ -6,37 +6,42 @@ from jacobian.catalog.catalog import Catalog
 from jacobian.catalog.models import OperationMatchRequest
 
 
+def test_positive_divisor_search_distinguishes_the_requested_result() -> None:
+    catalog = Catalog.open()
+    for verb, expected in (
+        ("list", "integer.compute.divisors"),
+        ("enumerate", "integer.compute.divisors"),
+        ("sum", "integer.compute.divisor_sum"),
+        ("count", "integer.compute.divisor_count"),
+    ):
+        for noun in ("positive divisors", "the positive divisors"):
+            result = catalog.match(
+                OperationMatchRequest(need=f"{verb} {noun}", limit=1)
+            )
+            assert [match.operation_id for match in result.matches] == [expected], (
+                verb,
+                noun,
+            )
+
+
 @pytest.mark.parametrize(
-    ("query", "operation_id"),
+    ("need", "expected"),
     (
+        ("positive divisors", "integer.compute.divisors"),
         ("return every positive divisor of an integer", "integer.compute.divisors"),
         ("return the sum of all positive divisors", "integer.compute.divisor_sum"),
     ),
 )
-def test_positive_divisor_language_keeps_existing_first_rank(
-    query: str,
-    operation_id: str,
+def test_complete_divisor_names_select_the_requested_postcondition(
+    need: str, expected: str
 ) -> None:
-    result = Catalog.open().match(OperationMatchRequest(need=query, limit=8))
+    result = Catalog.open().match(OperationMatchRequest(need=need, limit=1))
+    assert [match.operation_id for match in result.matches] == [expected]
 
-    assert result.matches[0].operation_id == operation_id
 
-
-def test_complete_divisor_declarations_do_not_claim_proper_result_postconditions() -> (
-    None
-):
-    catalog = Catalog.open()
-    divisors = catalog.operation("integer.compute.divisors")
-    divisor_sum = catalog.operation("integer.compute.divisor_sum")
-
-    assert divisors is not None
-    assert "every positive divisor" in divisors.description
-    assert "proper-divisor" not in divisors.description
-    assert "aliquot" not in divisors.description
-    assert divisor_sum is not None
-    assert "every positive divisor" in divisor_sum.description
-    assert "proper-divisor" not in divisor_sum.description
-    assert "aliquot" not in divisor_sum.description
+def test_aliquot_sum_does_not_select_the_complete_divisor_sum() -> None:
+    result = Catalog.open().match(OperationMatchRequest(need="aliquot sum"))
+    assert "integer.compute.divisor_sum" not in {m.operation_id for m in result.matches}
 
 
 def test_prime_field_system_discovery_surfaces_applicable_primitives() -> None:

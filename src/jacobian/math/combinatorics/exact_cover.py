@@ -1134,13 +1134,10 @@ def minimum_generalized_exact_cover(  # noqa: C901
         visited += 1
         request_checkpoint("during minimum exact-cover search")
         if uncovered == 0:
+            # All covers contain the same forced rows. Inserting those sorted
+            # IDs preserves the order between equal-length residual witnesses.
             selected_ids = tuple(
-                sorted(
-                    (
-                        *forced_ids,
-                        *(remaining_rows[index].row_id for index in selected_indices),
-                    )
-                )
+                sorted(remaining_rows[index].row_id for index in selected_indices)
             )
             if incumbent is None or (len(selected_ids), selected_ids) < (
                 len(incumbent),
@@ -1153,9 +1150,7 @@ def minimum_generalized_exact_cover(  # noqa: C901
         # cardinality: they cannot reach a cover of equal or smaller size while
         # primary items remain uncovered. Keeping the equal-size frontier is
         # necessary for the canonical lexicographic tie witness.
-        if incumbent is not None and len(forced_ids) + len(selected_indices) >= len(
-            incumbent
-        ):
+        if incumbent is not None and len(selected_indices) >= len(incumbent):
             continue
         chosen_rows = 0
         fewest = row_count + 1
@@ -1200,7 +1195,7 @@ def minimum_generalized_exact_cover(  # noqa: C901
         )
         request_checkpoint("after minimum exact-cover result construction")
         return result
-    selected_ids = incumbent
+    selected_ids = tuple(sorted((*forced_ids, *incumbent)))
     upper_bound = len(selected_ids)
     result = MinimumGeneralizedExactCoverResult._from_kernel(
         instance=instance,

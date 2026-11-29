@@ -386,6 +386,27 @@ class SubsetSumResidueProfileResult(StrictModel):
                 "result_shape",
                 "residue multiplicities must account for every permitted subset",
             )
+        residues = tuple(value % self.modulus for value in self.source.items)
+        inclusive_counts = self.residue_counts
+        if not self.include_empty_subset:
+            inclusive_counts = (inclusive_counts[0] + 1, *inclusive_counts[1:])
+        # Complementing every index maps residue r to the full sum minus r.
+        full_sum = sum(residues) % self.modulus
+        if any(
+            count != inclusive_counts[(full_sum - residue) % self.modulus]
+            for residue, count in enumerate(inclusive_counts)
+        ):
+            raise _validation_error(
+                "count_symmetry",
+                "residue multiplicities must respect subset complementation",
+            )
+        # Adding any subset of the zero-residue positions leaves the sum unchanged.
+        zero_mask = (1 << residues.count(0)) - 1
+        if zero_mask and any(count & zero_mask for count in inclusive_counts):
+            raise _validation_error(
+                "zero_factor",
+                "residue multiplicities must account for every choice of zero-residue positions",
+            )
         if self.residue_witnesses is not None:
             if len(self.residue_witnesses) != self.modulus:
                 raise _validation_error(
@@ -397,7 +418,6 @@ class SubsetSumResidueProfileResult(StrictModel):
                     "result_shape",
                     "residue witness replay exceeds the admitted storage bound",
                 )
-            residues = tuple(value % self.modulus for value in self.source.items)
             expected = _first_residue_witnesses(
                 residues, self.modulus, self.include_empty_subset
             )

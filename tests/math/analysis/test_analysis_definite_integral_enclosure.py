@@ -810,6 +810,23 @@ def test_dispatch_start_time_is_part_of_the_owner_deadline() -> None:
         _compute_definite_integral_enclosure(request)
 
 
+@pytest.mark.parametrize("lower", [Fraction(-2), Fraction(0), Fraction(1, 3)])
+def test_missing_root_preflight_cannot_conclude_zero_measure(
+    monkeypatch: pytest.MonkeyPatch, lower: Fraction
+) -> None:
+    from jacobian.math.analysis import _definite_integral_enclosure as integral
+
+    monkeypatch.setattr(integral, "_preflight_box_expression", lambda *_: None)
+    with pytest.raises(RuntimeError, match="root preflight"):
+        _run(_const(1), lower=lower, upper=lower + 1)
+
+    zero_measure = _run(_const(1), lower=lower, upper=lower)
+    assert isinstance(zero_measure.outcome, DefiniteIntegralTargetMet)
+    assert isinstance(zero_measure.outcome.leaves[0], DefiniteIntegralZeroMeasureLeaf)
+    assert zero_measure.outcome.enclosure.lower.as_fraction() == 0
+    assert zero_measure.outcome.enclosure.upper.as_fraction() == 0
+
+
 def test_owner_checkpoints_observe_request_cancellation() -> None:
     cancellation = Event()
     cancellation.set()

@@ -666,9 +666,14 @@ class DefiniteIntegralEnclosureResult(DefiniteIntegralEnclosureRequest):
 
 
 @dataclass(frozen=True, slots=True)
-class _DefiniteIntegralAdmission:
+class _ZeroMeasureIntegralAdmission:
     deadline: float
-    root_preflight: _BoxPreflight | None
+
+
+@dataclass(frozen=True, slots=True)
+class _PositiveMeasureIntegralAdmission:
+    deadline: float
+    root_preflight: _BoxPreflight
 
 
 @dataclass(frozen=True, slots=True)
@@ -721,14 +726,14 @@ def _require_deadline(deadline: float, stage: str) -> None:
 
 def _admit_definite_integral(
     request: DefiniteIntegralEnclosureRequest, *, started_at: float
-) -> _DefiniteIntegralAdmission:
+) -> _ZeroMeasureIntegralAdmission | _PositiveMeasureIntegralAdmission:
     deadline = started_at + request.wall_seconds
     bind_request_deadline(deadline)
     _require_deadline(deadline, "before semantic preflight")
 
     source = request.box.intervals[0]
     if source.lower == source.upper:
-        return _DefiniteIntegralAdmission(deadline=deadline, root_preflight=None)
+        return _ZeroMeasureIntegralAdmission(deadline=deadline)
 
     nodes = _bounded_expression_nodes(request.expression)
     maximum_subproblems = 2 * request.max_leaves - 1
@@ -789,7 +794,11 @@ def _admit_definite_integral(
             message=str(exc),
         ) from exc
     _require_deadline(deadline, "after semantic preflight")
-    return _DefiniteIntegralAdmission(
+    if not isinstance(
+        root_preflight, (_RationalBounds, IntervalExpressionDomainFailure)
+    ):
+        raise RuntimeError("integral root preflight returned no recognized outcome")
+    return _PositiveMeasureIntegralAdmission(
         deadline=deadline,
         root_preflight=root_preflight,
     )
@@ -1011,10 +1020,10 @@ def _compute_definite_integral_enclosure(
     execution = current_request_execution()
     started_at = execution.started_at if execution is not None else monotonic()
     admission = _admit_definite_integral(request, started_at=started_at)
+    if isinstance(admission, _ZeroMeasureIntegralAdmission):
+        return _finish_zero_measure_result(request, deadline=admission.deadline)
     source = request.box.intervals[0]
     root_preflight = admission.root_preflight
-    if root_preflight is None:
-        return _finish_zero_measure_result(request, deadline=admission.deadline)
     root: _EvaluatedIntegralLeaf
     if isinstance(root_preflight, IntervalExpressionDomainFailure):
         root = _UnprovenIntegralLeaf((), source, root_preflight, "preflight")

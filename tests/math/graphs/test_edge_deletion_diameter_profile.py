@@ -5,8 +5,10 @@ from __future__ import annotations
 import time
 from collections import deque
 from collections.abc import Sequence
+from itertools import combinations, pairwise
 
 import pytest
+from pydantic import ValidationError
 
 from jacobian._execution import (
     OperationExecutionCancelledError,
@@ -21,9 +23,7 @@ from jacobian.math.graphs.edge_deletion_diameter_profile import (
     edge_deletion_diameter_profile,
 )
 from jacobian.math.graphs.edge_deletion_diameter_profile.operations import (
-    MAX_EDGE_DELETION_DIAMETER_WORK,
     MAX_RETAINED_LABEL_CHARACTERS,
-    _diameter_profile_work,
 )
 from jacobian.math.graphs.values import SimpleUndirectedGraph
 
@@ -68,6 +68,7 @@ def _assert_defining_invariant(graph: SimpleUndirectedGraph) -> None:
     assert result.source_diameter == _independent_diameter(graph.vertices, graph.edges)
     assert len(result.entries) == len(graph.edges)
     for index, entry in enumerate(result.entries):
+        assert (entry.edge_index, entry.edge) == (index, graph.edges[index])
         remaining = tuple(
             edge for edge_index, edge in enumerate(graph.edges) if edge_index != index
         )
@@ -81,35 +82,16 @@ def _assert_defining_invariant(graph: SimpleUndirectedGraph) -> None:
             assert independent >= result.source_diameter
 
 
-def test_path_three_vertices_disconnected() -> None:
-    g = _graph(["0", "1", "2"], [["0", "1"], ["1", "2"]])
-    result = edge_deletion_diameter_profile(g)
-    assert result.source_diameter == 2
-    assert len(result.entries) == 2
-    for entry in result.entries:
-        assert entry.result == "DISCONNECTED"
-        assert entry.diameter is None
-    _assert_defining_invariant(g)
-
-
-def test_triangle_becomes_path() -> None:
-    g = _graph(["0", "1", "2"], [["0", "1"], ["0", "2"], ["1", "2"]])
-    result = edge_deletion_diameter_profile(g)
-    assert result.source_diameter == 1
-    for entry in result.entries:
-        assert entry.result == "DIAMETER"
-        assert entry.diameter == 2
-    _assert_defining_invariant(g)
-
-
-def test_square_cycle() -> None:
-    g = _graph(["0", "1", "2", "3"], [["0", "1"], ["0", "3"], ["1", "2"], ["2", "3"]])
-    result = edge_deletion_diameter_profile(g)
-    assert result.source_diameter == 2
-    for entry in result.entries:
-        assert entry.result == "DIAMETER"
-        assert entry.diameter == 3
-    _assert_defining_invariant(g)
+def test_every_connected_graph_through_four_vertices_matches_independent_deletions() -> (
+    None
+):
+    for size in range(1, 5):
+        vertices = tuple(map(str, range(size)))
+        possible = tuple(combinations(vertices, 2))
+        for count in range(len(possible) + 1):
+            for edges in combinations(possible, count):
+                if _independent_diameter(vertices, edges) is not None:
+                    _assert_defining_invariant(_graph(vertices, edges))
 
 
 def test_disconnected_rejected() -> None:
@@ -139,19 +121,6 @@ def test_json_round_trip() -> None:
     assert replay == result
 
 
-def test_complete_graph_remains_connected() -> None:
-    g = _graph(
-        ["0", "1", "2", "3"],
-        [["0", "1"], ["0", "2"], ["0", "3"], ["1", "2"], ["1", "3"], ["2", "3"]],
-    )
-    result = edge_deletion_diameter_profile(g)
-    assert result.source_diameter == 1
-    for entry in result.entries:
-        assert entry.result == "DIAMETER"
-        assert entry.diameter == 2
-    _assert_defining_invariant(g)
-
-
 def test_singleton_has_zero_diameter_and_round_trips() -> None:
     """A connected singleton has eccentricity 0; the public schema must retain it."""
 
@@ -164,44 +133,67 @@ def test_singleton_has_zero_diameter_and_round_trips() -> None:
     assert replay.source_diameter == 0
 
 
-def test_native_owner_package_exports_the_operation() -> None:
-    from jacobian.math.graphs.edge_deletion_diameter_profile import (
-        edge_deletion_diameter_profile as exported,
-    )
-    from jacobian.math.graphs.edge_deletion_diameter_profile.operations import (
-        edge_deletion_diameter_profile as kernel,
-    )
-
-    assert exported is kernel
-    result = exported(_graph(["0", "1"], [["0", "1"]]))
-    assert result.source_diameter == 1
-    assert result.entries[0].result == "DISCONNECTED"
-
-
-def test_sparse_path_beyond_the_old_vertex_ceiling_is_admitted() -> None:
-    """A 65-vertex path is cheaper than the former 64-vertex dense envelope."""
-
-    vertex_count = 65
-    vertices = [str(index) for index in range(vertex_count)]
-    edges = [sorted((str(index), str(index + 1))) for index in range(vertex_count - 1)]
-    assert (
-        _diameter_profile_work(vertex_count, vertex_count - 1)
-        <= MAX_EDGE_DELETION_DIAMETER_WORK
-    )
+@pytest.mark.parametrize("cycle", [False, True])
+def test_long_path_with_an_optional_triangle_charges_only_connected_deletions(
+    cycle: bool,
+) -> None:
+    size = 420
+    vertices = tuple(f"{i:03d}" for i in range(size))
+    edges = list(pairwise(vertices))
+    if cycle:
+        edges.append((vertices[0], vertices[2]))
     result = edge_deletion_diameter_profile(_graph(vertices, edges))
-    assert result.source_diameter == vertex_count - 1
-    assert len(result.entries) == vertex_count - 1
-    assert all(entry.result == "DISCONNECTED" for entry in result.entries)
+    assert result.source_diameter == size - 1 - int(cycle)
+    expected = (
+        {
+            (vertices[0], vertices[1]): size - 2,
+            (vertices[0], vertices[2]): size - 1,
+            (vertices[1], vertices[2]): size - 1,
+        }
+        if cycle
+        else {}
+    )
+    for entry in result.entries:
+        assert entry.diameter == expected.get(entry.edge)
+        assert entry.result == (
+            "DIAMETER" if entry.edge in expected else "DISCONNECTED"
+        )
+
+
+@pytest.mark.parametrize("source,deleted", [(0, 2), (3, 2), (2, 1), (1, 3)])
+def test_decoded_diameters_respect_graph_order_and_deletion_monotonicity(
+    source: int, deleted: int
+) -> None:
+    graph = _graph(("a", "b", "c"), (("a", "b"), ("a", "c"), ("b", "c")))
+    raw = edge_deletion_diameter_profile(graph).model_dump(mode="json")
+    raw["source_diameter"] = source
+    raw["entries"][0]["diameter"] = deleted
+    with pytest.raises(ValidationError, match="diameter"):
+        EdgeDeletionDiameterProfileResult.model_validate(raw)
+
+
+@pytest.mark.parametrize("remove_edge", [True, False])
+def test_decoded_connected_profile_respects_the_minimum_edge_count(
+    remove_edge: bool,
+) -> None:
+    result = edge_deletion_diameter_profile(_graph(("a", "b"), (("a", "b"),)))
+    payload = result.model_dump(mode="json")
+    if remove_edge:
+        payload["graph"]["edges"] = []
+        payload["entries"] = []
+        expected = "graph.connected_edge_count"
+    else:
+        payload["entries"][0].update(result="DIAMETER", diameter=1)
+        expected = "graph.tree_deletion"
+    with pytest.raises(ValidationError) as exc:
+        EdgeDeletionDiameterProfileResult.model_validate(payload)
+    assert exc.value.errors()[0]["type"] == expected
 
 
 def test_work_bound_charges_per_vertex_traversals() -> None:
     """Forgetting the n eccentricity factor would admit this complete graph."""
 
     vertex_count = 50
-    edge_count = vertex_count * (vertex_count - 1) // 2
-    work = _diameter_profile_work(vertex_count, edge_count)
-    assert work > MAX_EDGE_DELETION_DIAMETER_WORK
-    assert edge_count * (vertex_count + edge_count) <= MAX_EDGE_DELETION_DIAMETER_WORK
     vertices = [f"{index:02d}" for index in range(vertex_count)]
     edges = [
         [vertices[left], vertices[right]]

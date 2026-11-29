@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from itertools import combinations
 from math import comb
 from typing import Annotated, Self
@@ -17,6 +18,8 @@ from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
 from jacobian.math.combinatorics.finite_structures.hypergraphs.colorings import (
     IndexedHyperedgeColoring,
 )
+
+from ._support import color_supports
 
 ColorIndex = Annotated[int, Field(ge=0, lt=MAX_EDGES, strict=True)]
 SourceEdgeWitness = Annotated[
@@ -60,10 +63,14 @@ class MonochromaticCompleteSubhypergraphProfile(StrictModel):
         if self.hypergraph.vertices != source.vertices:
             raise ValueError("profile must retain the source vertex axis")
         edges = self.hypergraph.edges
-        if len(self.candidate_colors) != len(edges):
-            raise ValueError("candidate colors must align with target edges")
-        if len(self.source_edge_witnesses) != len(edges):
-            raise ValueError("source-edge witnesses must align with target edges")
+        if (
+            not len(self.candidate_colors)
+            == len(self.source_edge_witnesses)
+            == len(edges)
+        ):
+            raise ValueError(
+                "candidate colors and source-edge witnesses must align with target edges"
+            )
         source_edges = {members: edge_id for edge_id, members in source.edges}
         if len(source_edges) != len(source.edges) or any(
             len(members) != self.source_uniformity for members in source_edges
@@ -96,7 +103,24 @@ class MonochromaticCompleteSubhypergraphProfile(StrictModel):
                     raise ValueError(
                         "witnesses must bind each target subset to a source edge of the claimed color"
                     )
+        self._require_exact_color_cardinalities(source_edges, colors)
         return self
+
+    def _require_exact_color_cardinalities(
+        self, source_edges: dict[tuple[str, ...], str], colors: dict[str, int]
+    ) -> None:
+        if self.target_uniformity == self.source_uniformity:
+            return
+        actual = Counter(self.candidate_colors)
+        supports = color_supports(
+            (colors[edge_id], members) for members, edge_id in source_edges.items()
+        )
+        for color, support in supports.items():
+            expected = support.target_count(
+                self.source_uniformity, self.target_uniformity
+            )
+            if expected is not None and actual[color] != expected:
+                raise ValueError("target count must match the complete color support")
 
 
 __all__ = [

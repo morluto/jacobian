@@ -31,6 +31,8 @@ from jacobian.math.combinatorics.finite_structures.hypergraphs.monochromatic_com
     MonochromaticCompleteSubhypergraphProfile,
 )
 
+from ._support import color_supports
+
 __all__ = ["construct"]
 
 MAX_PROFILE_WORK = 2_000_000
@@ -126,14 +128,15 @@ def _preflight_result(
     coloring: IndexedHyperedgeColoring,
     source_uniformity: int,
     target_uniformity: int,
-    candidate_count: int,
-    required_edges: int,
+    active_vertex_count: int,
 ) -> None:
     """Admit complete work and a source-sensitive output envelope."""
 
     source = coloring.hypergraph
     source_edges = source.edges
-    vertex_count = len(source.vertices)
+    vertex_count = active_vertex_count
+    candidate_count = comb(vertex_count, target_uniformity)
+    required_edges = comb(target_uniformity, source_uniformity)
     candidate_upper_bound = min(
         candidate_count,
         len(source_edges)
@@ -207,10 +210,6 @@ def _admit(
     source = coloring.hypergraph
     _validate_uniformities(source_uniformity, target_uniformity, len(source.vertices))
     source_lookup = _build_source_lookup(coloring, source_uniformity)
-    vertex_count = len(source.vertices)
-    source_edges = source.edges
-    candidate_count = comb(vertex_count, target_uniformity)
-    required_edges = comb(target_uniformity, source_uniformity)
     if source_uniformity == target_uniformity:
         return _Admission(
             source_uniformity=source_uniformity,
@@ -219,11 +218,23 @@ def _admit(
             source_lookup=source_lookup,
             mode=_Search.SOURCE_EDGES,
         )
-    if len(source_edges) < required_edges:
+    supports = color_supports(
+        (color, members) for members, (_, color) in source_lookup.items()
+    )
+    active_vertices = {
+        vertex
+        for support in supports.values()
+        if support.target_count(source_uniformity, target_uniformity) != 0
+        for vertex in support.vertices
+    }
+    target_vertices = tuple(
+        vertex for vertex in source.vertices if vertex in active_vertices
+    )
+    if len(target_vertices) < target_uniformity:
         return _Admission(
             source_uniformity=source_uniformity,
             target_uniformity=target_uniformity,
-            target_vertices=source.vertices,
+            target_vertices=(),
             source_lookup=source_lookup,
             mode=_Search.EMPTY,
         )
@@ -231,14 +242,13 @@ def _admit(
         coloring,
         source_uniformity,
         target_uniformity,
-        candidate_count,
-        required_edges,
+        len(target_vertices),
     )
 
     return _Admission(
         source_uniformity=source_uniformity,
         target_uniformity=target_uniformity,
-        target_vertices=source.vertices,
+        target_vertices=target_vertices,
         source_lookup=source_lookup,
         mode=_Search.ENUMERATE,
     )

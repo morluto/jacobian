@@ -254,16 +254,55 @@ def test_source_sensitive_candidate_bound_rejects_large_possible_profile() -> No
     assert exc_info.value.errors()[0]["type"] == "monochromatic_profile.candidate_bound"
 
 
-def test_enumerated_target_count_is_charged_for_sparse_high_uniformity() -> None:
+def test_sparse_high_uniformity_omits_ineligible_colors_before_search() -> None:
     vertices = tuple(str(index) for index in range(40))
     members = [
         tuple(str(index) for index in range(start, start + 10)) for start in range(11)
     ]
     source = make_coloring(vertices, members, [0] * 11)
+    assert construct(source, 10, 11).hypergraph.edges == ()
 
+
+def test_large_eligible_axis_still_charges_complete_search() -> None:
+    vertices = tuple(str(index) for index in range(40))
+    members = [
+        tuple(vertices[(start + step) % len(vertices)] for step in range(10))
+        for start in range(40)
+    ]
+    source = make_coloring(vertices, members, [0] * 40)
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         construct(source, 10, 11)
     assert exc_info.value.errors()[0]["type"] == "monochromatic_profile.work_bound"
+
+
+@pytest.mark.parametrize("uniformity", (1, 2, 3))
+def test_complete_color_support_exposes_every_target_on_a_sparse_axis(
+    uniformity: int,
+) -> None:
+    import json
+
+    vertices = tuple(f"v{index:03}" for index in range(256))
+    support = (vertices[2], vertices[51], vertices[101], vertices[-1])
+    source = make_coloring(
+        vertices, complete_edges(support, uniformity), [0] * ncr(4, uniformity)
+    )
+    result = construct(source, uniformity, uniformity + 1)
+    expected = set(combinations(support, uniformity + 1))
+    assert {members for _, members in result.hypergraph.edges} == expected
+    payload = result.model_dump(mode="json")
+    assert (
+        MonochromaticCompleteSubhypergraphProfile.model_validate_json(
+            json.dumps(payload)
+        )
+        == result
+    )
+    for path in ("candidate_colors", "source_edge_witnesses"):
+        payload[path].pop()
+    payload["hypergraph"]["edges"].pop()
+    with pytest.raises(ValueError, match="complete color support"):
+        MonochromaticCompleteSubhypergraphProfile.model_validate_json(
+            json.dumps(payload)
+        )
 
 
 def test_long_source_labels_remain_native_admissible() -> None:

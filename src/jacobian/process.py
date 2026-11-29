@@ -884,7 +884,11 @@ def _worker_exited(process: subprocess.Popen[bytes], timeout: float) -> bool:
             return True
         time.sleep(min(timeout, 0.01))
         return False
-    if hasattr(select, "kqueue"):
+    if (
+        sys.platform != "linux"
+        and sys.platform != "win32"
+        and hasattr(select, "kqueue")
+    ):
         with closing(select.kqueue()) as events:
             watch = select.kevent(
                 process.pid,

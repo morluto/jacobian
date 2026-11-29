@@ -38,6 +38,8 @@ from jacobian.math.combinatorics.posets.core._models import (
     MAX_ANTICHAIN_PROFILE_CANDIDATES,
     MAX_ANTICHAIN_PROFILE_ELEMENTS,
     MAX_LINEAR_EXTENSION_ELEMENTS,
+    MAX_POSET_ELEMENTS,
+    MAX_POSET_RELATIONS,
     AntichainProfileResult,
     ElementLabel,
     ElementRank,
@@ -61,6 +63,9 @@ from jacobian.math.combinatorics.posets.core._models import (
     RelationInterpretation,
     ZetaTransformResult,
     _compute_poset_extremal_elements,
+    _require_incidence_values,
+    _require_mobius_intervals,
+    _require_subset,
     _validate_poset_extremal_elements,
     _validate_poset_incomparable_pairs,
     _validate_poset_rank_structure,
@@ -83,21 +88,6 @@ def _run_admission(admission: Any) -> None:
         ) from exc
 
 
-def _admit_finite_poset(
-    elements: tuple[str, ...],
-    relation: tuple[PresentationPair, ...],
-    interpretation: RelationInterpretation,
-    reflexive_pairs: ReflexivePairPolicy,
-) -> None:
-    """Verify that a presentation describes a finite partial order."""
-
-    _run_admission(
-        lambda: _validated_presentation(
-            elements, relation, interpretation, reflexive_pairs
-        )
-    )
-
-
 def _admit_canonical_poset(poset: FinitePoset) -> None:
     """Admit the partial-order relation before running a consumer kernel."""
     if type(poset) is not FinitePoset:
@@ -107,6 +97,23 @@ def _admit_canonical_poset(poset: FinitePoset) -> None:
             message="poset claims do not describe its canonical finite poset",
         )
     try:
+        _canonical_carrier_elements(poset.elements)
+        if (
+            any(
+                len(v) > MAX_POSET_RELATIONS
+                for v in (
+                    poset.strict_order_pairs,
+                    poset.cover_relations,
+                    poset.incomparable_pairs,
+                )
+            )
+            or any(
+                len(v) > len(poset.elements)
+                for v in (poset.minimal_elements, poset.maximal_elements)
+            )
+            or (poset.ranks is not None and len(poset.ranks) > len(poset.elements))
+        ):
+            raise ValueError("poset claims exceed the admitted carrier")
         strict, reduction = _validated_presentation(
             poset.elements,
             tuple(
@@ -177,6 +184,8 @@ def _canonical_carrier_elements(elements: object) -> tuple[str, ...]:
 
     if type(elements) is not tuple:
         raise TypeError("elements must be a tuple")
+    if len(elements) > MAX_POSET_ELEMENTS:
+        raise ValueError("poset carrier exceeds the point limit")
     for entry in elements:
         if type(entry) is not str:
             raise TypeError("carrier labels must be canonical strings")
@@ -221,16 +230,6 @@ def _canonical_claims_match(
     strict: set[tuple[str, str]],
     reduction: set[tuple[str, str]],
 ) -> bool:
-    try:
-        _canonical_carrier_elements(poset.elements)
-    except (
-        AttributeError,
-        PydanticCustomError,
-        TypeError,
-        ValidationError,
-        ValueError,
-    ):
-        return False
     if tuple(sorted(set(poset.elements))) != poset.elements:
         return False
     if type(poset.graded) is not bool:
@@ -299,11 +298,13 @@ def _canonical_claims_match(
 
 def lower_closure(poset: FinitePoset, subset: tuple[str, ...]) -> LowerClosureResult:
     _admit_canonical_poset(poset)
+    _run_admission(lambda: _require_subset(poset, subset, allow_empty=False))
     return _lower_closure_kernel(poset, subset)
 
 
 def upper_closure(poset: FinitePoset, subset: tuple[str, ...]) -> UpperClosureResult:
     _admit_canonical_poset(poset)
+    _run_admission(lambda: _require_subset(poset, subset, allow_empty=False))
     return _upper_closure_kernel(poset, subset)
 
 
@@ -316,81 +317,17 @@ def induced_subposet(
     poset: FinitePoset, subset: tuple[str, ...]
 ) -> InducedSubposetResult:
     _admit_canonical_poset(poset)
+    _run_admission(lambda: _require_subset(poset, subset, allow_empty=False))
     return _induced_subposet_kernel(poset, subset)
 
 
 def verify_finite_poset(poset: FinitePoset) -> bool:
     """Verify all retained canonical order/profile claims of a poset value."""
     try:
-        if type(poset) is not FinitePoset:
-            return False
-        _canonical_carrier_elements(poset.elements)
-        if tuple(sorted(set(poset.elements))) != poset.elements:
-            return False
-        if type(poset.graded) is not bool:
-            return False
-        authored_strict = _canonical_ordered_pairs(poset.strict_order_pairs)
-        authored_covers = _canonical_ordered_pairs(poset.cover_relations)
-        strict, reduction = _validated_presentation(
-            poset.elements,
-            tuple(
-                PresentationPair(lower=pair.lower, upper=pair.upper)
-                for pair in authored_strict
-            ),
-            RelationInterpretation.COMPARABLE_PAIRS,
-            ReflexivePairPolicy.FORBIDDEN,
-        )
-        if (
-            tuple(OrderedPair(lower=a, upper=b) for a, b in sorted(strict))
-            != authored_strict
-        ):
-            return False
-        if (
-            tuple(OrderedPair(lower=a, upper=b) for a, b in sorted(reduction))
-            != authored_covers
-        ):
-            return False
-        _validate_poset_incomparable_pairs(
-            poset.elements, poset.incomparable_pairs, strict
-        )
-        expected_minimal, expected_maximal = _compute_poset_extremal_elements(
-            poset.elements, strict
-        )
-        _validate_poset_extremal_elements(
-            _canonical_element_labels(poset.minimal_elements),
-            _canonical_element_labels(poset.maximal_elements),
-            expected_minimal,
-            expected_maximal,
-        )
-        expected_ranks = canonical_poset_ranks(poset.elements, reduction)
-        _validate_poset_rank_structure(
-            poset.elements,
-            poset.graded,
-            _revalidated_ranks(poset.ranks),
-            expected_ranks,
-            expected_minimal,
-            expected_maximal,
-            reduction,
-        )
-        return finite_poset_digest(
-            elements=poset.elements,
-            strict_order_pairs=poset.strict_order_pairs,
-            cover_relations=poset.cover_relations,
-            incomparable_pairs=poset.incomparable_pairs,
-            minimal_elements=poset.minimal_elements,
-            maximal_elements=poset.maximal_elements,
-            graded=poset.graded,
-            ranks=poset.ranks,
-        ) == _canonical_poset_digest(poset.poset_digest)
-    except (
-        AttributeError,
-        OperationDomainValidationError,
-        PydanticCustomError,
-        TypeError,
-        ValidationError,
-        ValueError,
-    ):
+        _admit_canonical_poset(poset)
+    except OperationDomainValidationError:
         return False
+    return True
 
 
 def maximal_chains(poset: FinitePoset) -> MaximalChainEnumerationResult:
@@ -420,51 +357,51 @@ def _networkx() -> Any:
     return importlib.import_module("networkx")
 
 
-def _presentation_graph(
-    elements: tuple[str, ...],
-    relation: tuple[PresentationPair, ...],
-    nx: Any,
-) -> Any:
-    graph = nx.DiGraph()
-    graph.add_nodes_from(elements)
-    graph.add_edges_from(
-        (pair.lower, pair.upper) for pair in relation if pair.lower != pair.upper
-    )
-    return graph
-
-
 def materialize_finite_poset(
     elements: tuple[str, ...],
     relation: tuple[PresentationPair, ...],
     interpretation: RelationInterpretation,
     reflexive_pairs: ReflexivePairPolicy,
 ) -> FinitePoset:
-    _admit_finite_poset(elements, relation, interpretation, reflexive_pairs)
-    nx = _networkx()
-    graph = _presentation_graph(elements, relation, nx)
-    if interpretation is RelationInterpretation.COVER_EDGES:
-        reduction_graph = graph
-        closure_graph = nx.transitive_closure_dag(graph)
-    else:
-        closure_graph = graph
-        reduction_graph = nx.transitive_reduction(graph)
+    try:
+        _canonical_carrier_elements(elements)
+        if (
+            type(relation) is not tuple
+            or len(relation) > MAX_POSET_RELATIONS
+            or type(interpretation) is not RelationInterpretation
+            or type(reflexive_pairs) is not ReflexivePairPolicy
+            or any(
+                type(pair) is not PresentationPair
+                or type(pair.lower) is not str
+                or type(pair.upper) is not str
+                for pair in relation
+            )
+        ):
+            raise ValueError("invalid relation presentation")
+        strict_set, reduction = _validated_presentation(
+            elements, relation, interpretation, reflexive_pairs
+        )
+    except PydanticCustomError as exc:
+        raise OperationDomainValidationError(
+            location=("poset",), code=exc.type, message=exc.message()
+        ) from exc
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise OperationDomainValidationError(
+            location=("poset",),
+            code="poset.invalid_presentation",
+            message="poset presentation must use bounded carrier labels and typed relation pairs",
+        ) from exc
     elements = tuple(sorted(elements))
-    strict_pairs = tuple(sorted(closure_graph.edges()))
-    covers = tuple(sorted(reduction_graph.edges()))
-    strict_set = set(strict_pairs)
+    strict_pairs = tuple(sorted(strict_set))
+    covers = tuple(sorted(reduction))
     incomparable = tuple(
         IncomparablePair(left=left, right=right)
         for index, left in enumerate(elements)
         for right in elements[index + 1 :]
         if (left, right) not in strict_set and (right, left) not in strict_set
     )
-    minimal = tuple(
-        element for element in elements if closure_graph.in_degree(element) == 0
-    )
-    maximal = tuple(
-        element for element in elements if closure_graph.out_degree(element) == 0
-    )
-    ranks = canonical_poset_ranks(elements, set(covers))
+    minimal, maximal = _compute_poset_extremal_elements(elements, strict_set)
+    ranks = canonical_poset_ranks(elements, reduction)
     order_pairs = tuple(
         OrderedPair(lower=lower, upper=upper) for lower, upper in strict_pairs
     )
@@ -601,6 +538,7 @@ def mobius_function(
     intervals: tuple[PosetInterval, ...],
 ) -> MobiusFunctionResult:
     _admit_canonical_poset(poset)
+    _run_admission(lambda: _require_mobius_intervals(poset, scope, intervals))
     return _compute_mobius(poset, scope, intervals, include_recurrence=False)
 
 
@@ -690,6 +628,13 @@ def closure(
     closure_type: Literal["LOWER", "UPPER"],
 ) -> PosetClosureResult:
     _admit_canonical_poset(poset)
+    _run_admission(lambda: _require_subset(poset, subset.elements, allow_empty=True))
+    if closure_type not in ("LOWER", "UPPER"):
+        raise OperationDomainValidationError(
+            location=("closure_type",),
+            code="poset.invalid_closure_type",
+            message="closure_type must be LOWER or UPPER",
+        )
     elements = set(poset.elements)
     order_pairs = {(p.lower, p.upper) for p in poset.strict_order_pairs}
     order_set = order_pairs | {(e, e) for e in elements}
@@ -720,6 +665,7 @@ def zeta_transform(
     function_values: tuple[MobiusValue, ...],
 ) -> ZetaTransformResult:
     _admit_canonical_poset(poset)
+    _run_admission(lambda: _require_incidence_values(poset, function_values))
     comparable = {(p.lower, p.upper) for p in poset.strict_order_pairs}
     func_lookup = {(v.lower, v.upper): v.value for v in function_values}
     all_intervals = []
@@ -746,6 +692,8 @@ def incidence_convolution(
     second: tuple[MobiusValue, ...],
 ) -> IncidenceConvolutionResult:
     _admit_canonical_poset(poset)
+    _run_admission(lambda: _require_incidence_values(poset, first))
+    _run_admission(lambda: _require_incidence_values(poset, second))
     comparable = {(p.lower, p.upper) for p in poset.strict_order_pairs}
     first_lookup = {(v.lower, v.upper): v.value for v in first}
     second_lookup = {(v.lower, v.upper): v.value for v in second}

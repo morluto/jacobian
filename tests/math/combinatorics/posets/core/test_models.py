@@ -644,3 +644,47 @@ def test_selected_mobius_scope_rejects_nonintervals_and_empty_selection() -> Non
             }
         )
     _assert_code(exc, "poset.interval_is_comparable")
+
+
+def test_native_restrictions_and_incidence_functions_stay_on_the_named_carrier() -> (
+    None
+):
+    from jacobian.math.combinatorics.posets.core import operations as native
+    from jacobian.math.combinatorics.posets.core._models import MobiusValue
+
+    chain = _materialize(["a", "b"], [("a", "b")])
+    foreign = "foreign"
+    for restrict in (
+        native.induced_subposet,
+        native.lower_closure,
+        native.upper_closure,
+    ):
+        for invalid in ((), (foreign,), (*chain.elements, foreign)):
+            with pytest.raises(OperationDomainValidationError):
+                restrict(chain, invalid)
+    x, y = chain.elements[:2]
+    row = MobiusValue(lower=x, upper=y, value=1)
+    for invalid_rows in (
+        (row, row),
+        (MobiusValue(lower=y, upper=x, value=1),),
+        (MobiusValue(lower=foreign, upper=x, value=1),),
+    ):
+        with pytest.raises(OperationDomainValidationError):
+            native.zeta_transform(chain, invalid_rows)
+        for first, second in (((), invalid_rows), (invalid_rows, ())):
+            with pytest.raises(OperationDomainValidationError):
+                native.incidence_convolution(chain, first, second)
+
+
+def test_native_presentation_enforces_carrier_limit_before_closure() -> None:
+    request = FinitePosetRequest.model_validate({"interpretation": "COVER_EDGES"})
+    elements = tuple(f"v{i:02}" for i in range(65))
+    with pytest.raises(OperationDomainValidationError):
+        materialize_finite_poset(
+            elements, (), request.interpretation, request.reflexive_pairs
+        )
+    assert verify_finite_poset(
+        materialize_finite_poset(
+            elements[:-1], (), request.interpretation, request.reflexive_pairs
+        )
+    )

@@ -560,6 +560,49 @@ class PosetInterval(StrictModel):
     upper: ElementLabel
 
 
+def _require_mobius_intervals(
+    poset: FinitePoset, scope: MobiusScope, intervals: tuple[PosetInterval, ...]
+) -> None:
+    if scope not in (MobiusScope.COMPLETE_MATRIX, MobiusScope.SELECTED_INTERVALS):
+        raise _validation_error("invalid_mobius_scope", "unknown Möbius scope")
+    if len(intervals) > MAX_POSET_RELATIONS or any(
+        type(r) is not PosetInterval
+        or type(r.lower) is not str
+        or type(r.upper) is not str
+        for r in intervals
+    ):
+        raise _validation_error("invalid_intervals", "expected bounded poset intervals")
+    pairs = tuple((item.lower, item.upper) for item in intervals)
+    if len(pairs) != len(set(pairs)):
+        raise _validation_error(
+            "selected_intervals_unique", "selected intervals must be unique"
+        )
+    if scope is MobiusScope.COMPLETE_MATRIX:
+        if intervals:
+            raise _validation_error(
+                "complete_scope_no_intervals",
+                "complete Möbius scope must not list intervals",
+            )
+    elif not intervals:
+        raise _validation_error(
+            "selected_scope_nonempty",
+            "selected Möbius scope requires at least one interval",
+        )
+    carrier = set(poset.elements)
+    comparable = {(pair.lower, pair.upper) for pair in poset.strict_order_pairs}
+    for lower, upper in pairs:
+        if lower not in carrier or upper not in carrier:
+            raise _validation_error(
+                "interval_endpoint_in_carrier",
+                "selected interval endpoint is outside the poset",
+            )
+        if lower != upper and (lower, upper) not in comparable:
+            raise _validation_error(
+                "interval_is_comparable",
+                "selected interval must satisfy lower <= upper",
+            )
+
+
 class MobiusFunctionRequest(StrictModel):
     poset: FinitePoset
     scope: MobiusScope = MobiusScope.COMPLETE_MATRIX
@@ -570,37 +613,7 @@ class MobiusFunctionRequest(StrictModel):
 
     @model_validator(mode="after")
     def require_explicit_interval_scope(self) -> Self:
-        pairs = tuple((item.lower, item.upper) for item in self.intervals)
-        if len(pairs) != len(set(pairs)):
-            raise _validation_error(
-                "selected_intervals_unique", "selected intervals must be unique"
-            )
-        if self.scope is MobiusScope.COMPLETE_MATRIX:
-            if self.intervals:
-                raise _validation_error(
-                    "complete_scope_no_intervals",
-                    "complete Möbius scope must not list intervals",
-                )
-        elif not self.intervals:
-            raise _validation_error(
-                "selected_scope_nonempty",
-                "selected Möbius scope requires at least one interval",
-            )
-        carrier = set(self.poset.elements)
-        comparable = {
-            (pair.lower, pair.upper) for pair in self.poset.strict_order_pairs
-        }
-        for lower, upper in pairs:
-            if lower not in carrier or upper not in carrier:
-                raise _validation_error(
-                    "interval_endpoint_in_carrier",
-                    "selected interval endpoint is outside the poset",
-                )
-            if lower != upper and (lower, upper) not in comparable:
-                raise _validation_error(
-                    "interval_is_comparable",
-                    "selected interval must satisfy lower <= upper",
-                )
+        _require_mobius_intervals(self.poset, self.scope, self.intervals)
         return self
 
 
@@ -672,6 +685,20 @@ class PosetSubset(StrictModel):
     )
 
 
+def _require_subset(
+    poset: FinitePoset, subset: tuple[str, ...], *, allow_empty: bool
+) -> None:
+    if (not allow_empty and not subset) or len(subset) > MAX_POSET_ELEMENTS:
+        raise _validation_error("subset_size", "subset exceeds its permitted size")
+    carrier = set(poset.elements)
+    for element in subset:
+        if type(element) is not str or element not in carrier:
+            raise _validation_error(
+                "subset_elements_in_carrier" if allow_empty else "subset_in_carrier",
+                "subset elements must be poset elements",
+            )
+
+
 class PosetClosureRequest(StrictModel):
     """Request lower/upper closure of a subset in a poset."""
 
@@ -681,13 +708,7 @@ class PosetClosureRequest(StrictModel):
 
     @model_validator(mode="after")
     def require_subset_in_carrier(self) -> Self:
-        carrier = set(self.poset.elements)
-        for element in self.subset.elements:
-            if element not in carrier:
-                raise _validation_error(
-                    "subset_elements_in_carrier",
-                    "subset elements must be poset elements",
-                )
+        _require_subset(self.poset, self.subset.elements, allow_empty=True)
         return self
 
 
@@ -700,6 +721,40 @@ class PosetClosureResult(StrictModel):
     )
 
 
+def _require_incidence_values(
+    poset: FinitePoset, rows: tuple[MobiusValue, ...]
+) -> None:
+    if len(rows) > MAX_POSET_RELATIONS or any(
+        type(r) is not MobiusValue
+        or type(r.lower) is not str
+        or type(r.upper) is not str
+        or type(r.value) is not int
+        for r in rows
+    ):
+        raise _validation_error(
+            "invalid_function_values",
+            "expected bounded integer values on poset intervals",
+        )
+    pairs = {(r.lower, r.upper) for r in rows}
+    if len(pairs) != len(rows):
+        raise _validation_error(
+            "function_intervals_unique", "function values must have unique intervals"
+        )
+    carrier = set(poset.elements)
+    comparable = {(p.lower, p.upper) for p in poset.strict_order_pairs}
+    for lower, upper in pairs:
+        if lower not in carrier or upper not in carrier:
+            raise _validation_error(
+                "function_endpoints_in_carrier",
+                "function value endpoints must be poset elements",
+            )
+        if lower != upper and (lower, upper) not in comparable:
+            raise _validation_error(
+                "function_interval_comparable",
+                "function value must satisfy lower <= upper",
+            )
+
+
 class ZetaTransformRequest(StrictModel):
     """Compute the zeta transform of a function on the poset."""
 
@@ -710,25 +765,7 @@ class ZetaTransformRequest(StrictModel):
 
     @model_validator(mode="after")
     def require_function_domain_covers(self) -> Self:
-        pairs = {v.lower + "|" + v.upper for v in self.function_values}
-        if len(pairs) != len(self.function_values):
-            raise _validation_error(
-                "function_intervals_unique",
-                "function values must have unique intervals",
-            )
-        carrier = set(self.poset.elements)
-        comparable = {(p.lower, p.upper) for p in self.poset.strict_order_pairs}
-        for v in self.function_values:
-            if v.lower not in carrier or v.upper not in carrier:
-                raise _validation_error(
-                    "function_endpoints_in_carrier",
-                    "function value endpoints must be poset elements",
-                )
-            if v.lower != v.upper and (v.lower, v.upper) not in comparable:
-                raise _validation_error(
-                    "function_interval_comparable",
-                    "function value must satisfy lower <= upper",
-                )
+        _require_incidence_values(self.poset, self.function_values)
         return self
 
 
@@ -747,26 +784,8 @@ class IncidenceConvolutionRequest(StrictModel):
 
     @model_validator(mode="after")
     def require_unique_values(self) -> Self:
-        for label, values in (("first", self.first), ("second", self.second)):
-            pairs = {v.lower + "|" + v.upper for v in values}
-            if len(pairs) != len(values):
-                raise _validation_error(
-                    "function_intervals_unique",
-                    f"{label} values must have unique intervals",
-                )
-            carrier = set(self.poset.elements)
-            comparable = {(p.lower, p.upper) for p in self.poset.strict_order_pairs}
-            for v in values:
-                if v.lower not in carrier or v.upper not in carrier:
-                    raise _validation_error(
-                        "function_endpoints_in_carrier",
-                        f"{label} value endpoints must be poset elements",
-                    )
-                if v.lower != v.upper and (v.lower, v.upper) not in comparable:
-                    raise _validation_error(
-                        "function_interval_comparable",
-                        f"{label} value must satisfy lower <= upper",
-                    )
+        _require_incidence_values(self.poset, self.first)
+        _require_incidence_values(self.poset, self.second)
         return self
 
 

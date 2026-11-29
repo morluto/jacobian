@@ -5,28 +5,21 @@ from __future__ import annotations
 from typing import Self
 
 from pydantic import Field, model_validator
-from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel
 from jacobian.math.combinatorics.posets.core._models import (
     MAX_POSET_ELEMENTS,
     ElementLabel,
     FinitePoset,
+    _require_subset,
 )
-
-
-def _validation_error(reason: str, message: str) -> PydanticCustomError:
-    return PydanticCustomError(f"poset.{reason}", message)
-
 
 # ---------------------------------------------------------------------------
 # Requests
 # ---------------------------------------------------------------------------
 
 
-class LowerClosureRequest(StrictModel):
-    """Compute the lower closure ↓S of a subset S in a finite poset."""
-
+class _SubsetRequest(StrictModel):
     poset: FinitePoset
     subset: tuple[ElementLabel, ...] = Field(
         min_length=1, max_length=MAX_POSET_ELEMENTS
@@ -34,32 +27,16 @@ class LowerClosureRequest(StrictModel):
 
     @model_validator(mode="after")
     def require_subset_in_poset(self) -> Self:
-        elements = set(self.poset.elements)
-        for s in self.subset:
-            if s not in elements:
-                raise _validation_error(
-                    "subset_in_carrier", f"subset element {s!r} is not in the poset"
-                )
+        _require_subset(self.poset, self.subset, allow_empty=False)
         return self
 
 
-class UpperClosureRequest(StrictModel):
-    """Compute the upper closure ↑S of a subset S in a finite poset."""
+class LowerClosureRequest(_SubsetRequest):
+    """Compute the lower closure of a nonempty subset."""
 
-    poset: FinitePoset
-    subset: tuple[ElementLabel, ...] = Field(
-        min_length=1, max_length=MAX_POSET_ELEMENTS
-    )
 
-    @model_validator(mode="after")
-    def require_subset_in_poset(self) -> Self:
-        elements = set(self.poset.elements)
-        for s in self.subset:
-            if s not in elements:
-                raise _validation_error(
-                    "subset_in_carrier", f"subset element {s!r} is not in the poset"
-                )
-        return self
+class UpperClosureRequest(_SubsetRequest):
+    """Compute the upper closure of a nonempty subset."""
 
 
 class DualPosetRequest(StrictModel):
@@ -68,23 +45,8 @@ class DualPosetRequest(StrictModel):
     poset: FinitePoset
 
 
-class InducedSubposetRequest(StrictModel):
-    """Compute the induced subposet on a given element subset."""
-
-    poset: FinitePoset
-    subset: tuple[ElementLabel, ...] = Field(
-        min_length=1, max_length=MAX_POSET_ELEMENTS
-    )
-
-    @model_validator(mode="after")
-    def require_subset_in_poset(self) -> Self:
-        elements = set(self.poset.elements)
-        for s in self.subset:
-            if s not in elements:
-                raise _validation_error(
-                    "subset_in_carrier", f"subset element {s!r} is not in the poset"
-                )
-        return self
+class InducedSubposetRequest(_SubsetRequest):
+    """Restrict the order to a nonempty subset of its carrier."""
 
 
 # ---------------------------------------------------------------------------

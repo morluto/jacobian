@@ -1848,59 +1848,45 @@ def marking_reachability(
             sequence=FiringSequence(transitions=()),
             explored_state_count=1,
         )
-    states: list[tuple[int, ...]] = [initial]
-    state_index = {initial: 0}
-    # Each entry stores (parent state index, transition fired).
-    predecessor: list[tuple[int, int] | None] = [None]
-    queue: deque[int] = deque([0])
+    predecessor: dict[tuple[int, ...], tuple[tuple[int, ...], int] | None] = {
+        initial: None
+    }
+    queue = deque([initial])
     incomplete_reasons: set[MarkingReachabilityLimit] = set()
 
-    def witness(state: int) -> tuple[int, ...]:
+    def witness(state: tuple[int, ...]) -> tuple[int, ...] | None:
         transitions: list[int] = []
-        entry = predecessor[state]
-        while entry is not None:
-            parent, transition = entry
+        while (entry := predecessor[state]) is not None:
+            if len(transitions) == MAX_FIRING_SEQUENCE_LENGTH:
+                return None
+            state, transition = entry
             transitions.append(transition)
-            entry = predecessor[parent]
         transitions.reverse()
         return tuple(transitions)
 
     while queue:
-        source_index = queue.popleft()
-        source = _bound_marking(net, initial_marking, states[source_index])
+        tokens = queue.popleft()
+        source = _bound_marking(net, initial_marking, tokens)
         for transition in _enabled_transition_indices(net, source):
             _, successor = _fire_transition_tokens(net, source, transition)
             if any(token > MAX_PETRI_MARKING for token in successor):
                 incomplete_reasons.add("MARKING_LIMIT")
                 continue
-            target_index = state_index.get(successor)
-            if target_index is None:
-                if len(states) >= max_states:
-                    incomplete_reasons.add("STATE_LIMIT")
-                    continue
-                target_index = len(states)
-                state_index[successor] = target_index
-                states.append(successor)
-                predecessor.append((source_index, transition))
-                queue.append(target_index)
+            if successor in predecessor:
+                continue
+            if len(predecessor) >= max_states:
+                incomplete_reasons.add("STATE_LIMIT")
+                continue
+            predecessor[successor] = (tokens, transition)
             if successor == target:
-                transitions = witness(target_index)
-                replay_bound = _firing_sequence_replay_output_bound(
-                    net, initial_marking, len(transitions)
-                )
-                if replay_bound > MAX_FIRING_SEQUENCE_REPLAY_MATERIALIZED_BYTES:
-                    incomplete_reasons.add("SEQUENCE_LIMIT")
-                    return MarkingReachabilityResult(
-                        net=net,
-                        initial_marking=initial_marking,
-                        target_marking=target_marking,
-                        max_states=max_states,
-                        status="INCOMPLETE",
-                        sequence=None,
-                        explored_state_count=len(states),
-                        incomplete_reasons=tuple(sorted(incomplete_reasons)),
+                transitions = witness(target)
+                if (
+                    transitions is None
+                    or _firing_sequence_replay_output_bound(
+                        net, initial_marking, len(transitions)
                     )
-                if len(transitions) > MAX_FIRING_SEQUENCE_LENGTH:
+                    > MAX_FIRING_SEQUENCE_REPLAY_MATERIALIZED_BYTES
+                ):
                     incomplete_reasons.add("SEQUENCE_LIMIT")
                     return MarkingReachabilityResult(
                         net=net,
@@ -1909,7 +1895,7 @@ def marking_reachability(
                         max_states=max_states,
                         status="INCOMPLETE",
                         sequence=None,
-                        explored_state_count=len(states),
+                        explored_state_count=len(predecessor),
                         incomplete_reasons=tuple(sorted(incomplete_reasons)),
                     )
                 return MarkingReachabilityResult(
@@ -1919,8 +1905,10 @@ def marking_reachability(
                     max_states=max_states,
                     status="REACHABLE",
                     sequence=FiringSequence(transitions=transitions),
-                    explored_state_count=len(states),
+                    explored_state_count=len(predecessor),
                 )
+
+            queue.append(successor)
 
     return MarkingReachabilityResult(
         net=net,
@@ -1928,7 +1916,7 @@ def marking_reachability(
         target_marking=target_marking,
         max_states=max_states,
         status="INCOMPLETE" if incomplete_reasons else "UNREACHABLE",
-        explored_state_count=len(states),
+        explored_state_count=len(predecessor),
         incomplete_reasons=tuple(sorted(incomplete_reasons)),
     )
 

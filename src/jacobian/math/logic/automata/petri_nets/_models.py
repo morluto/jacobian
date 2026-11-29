@@ -813,10 +813,29 @@ class MarkingReachabilityResult(StrictModel):
             raise _validation_error(
                 "incomplete_reasons", "incomplete reasons must be sorted and unique"
             )
+        if (
+            "STATE_LIMIT" in self.incomplete_reasons
+            and self.explored_state_count != self.max_states
+        ):
+            raise _validation_error(
+                "reachability_state_limit",
+                "a state-limit cut requires a full state budget",
+            )
+        same_marking = self.initial_marking.tokens == self.target_marking.tokens
+        if self.status == "UNREACHABLE" and same_marking:
+            raise _validation_error(
+                "reachability_identity",
+                "the initial marking is reachable by the empty sequence",
+            )
         if self.status == "REACHABLE":
             if self.sequence is None:
                 raise _validation_error(
                     "reachability_witness", "REACHABLE requires a firing sequence"
+                )
+            if not self.sequence.transitions and not same_marking:
+                raise _validation_error(
+                    "reachability_empty_witness",
+                    "an empty sequence preserves its marking",
                 )
             if len(self.sequence.transitions) > MAX_FIRING_SEQUENCE_LENGTH:
                 raise _validation_error(

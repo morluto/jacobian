@@ -13,19 +13,28 @@ from jacobian.process import run_bounded_process
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
+@pytest.mark.parametrize("natural_exit", [False, True], ids=["timeout", "natural-exit"])
 @pytest.mark.parametrize("supervisor", ["worker", "repository command"])
-def test_a_timeout_drains_pipes_without_resignalling_the_group(
-    supervisor: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_group_signal_precedes_reaping_and_is_sent_only_once(
+    supervisor: str, natural_exit: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     killpg = os.killpg
     signals = []
 
     def observe(group: int, sig: int) -> None:
-        signals.append((group, sig))
+        if sig == signal.SIGKILL:
+            try:
+                os.kill(group, 0)  # An unreaped child still reserves its PID.
+                reserved = True
+            except ProcessLookupError:
+                reserved = False
+            signals.append((sig, reserved))
         killpg(group, sig)
 
     monkeypatch.setattr(os, "killpg", observe)
-    program = "import os, time; os.write(1, b'!'); time.sleep(30)"
+    program = "import os, time; os.write(1, b'!')"
+    if not natural_exit:
+        program += "; time.sleep(30)"
     if supervisor == "worker":
         worker = run_bounded_process(
             [sys.executable, "-c", program],
@@ -35,7 +44,8 @@ def test_a_timeout_drains_pipes_without_resignalling_the_group(
             stderr_limit=32,
             environment=dict(os.environ),
         )
-        assert worker.timed_out and worker.stdout == b"!"
+        assert worker.timed_out is (not natural_exit)
+        assert worker.stdout == b"!"
     else:
         # Keep a real reader inside its sink while the command times out.
         release = Event()
@@ -61,4 +71,4 @@ def test_a_timeout_drains_pipes_without_resignalling_the_group(
             )
         finally:
             release.set()
-    assert [sig for _, sig in signals] == [signal.SIGKILL]
+    assert signals == [(signal.SIGKILL, True)]

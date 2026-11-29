@@ -17,9 +17,11 @@ conversion to a typed mathematical result.
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -27,7 +29,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -769,11 +771,21 @@ class _WorkerProcessTree:
     def kill(self) -> None:
         if os.name == "posix":
             with self._lock:
-                if self._group_id is not None:
+                if self._group_id is None or self._process.returncode is not None:
+                    return
+                try:
+                    os.killpg(self._group_id, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # Darwin reports EPERM for a group containing only its
+                    # zombie leader. Reap it and probe for any remaining group.
+                    if sys.platform != "darwin" or self._process.poll() is None:
+                        raise
                     with suppress(ProcessLookupError):
-                        os.killpg(self._group_id, signal.SIGKILL)
-                    # A released group ID may disappear or be reused.
-                    self._group_id = None
+                        os.killpg(self._group_id, 0)
+                        raise
+                self._group_id = None
             return
 
         taskkill = self._tools.taskkill_executable if self._tools is not None else None
@@ -855,6 +867,40 @@ class _MonitorOutcome(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+def _worker_exited(process: subprocess.Popen[bytes], timeout: float) -> bool:
+    """Observe exit while the leader's PID still reserves the process-group ID."""
+    if process.returncode is not None:
+        return True
+    if hasattr(os, "waitid"):
+        # WNOWAIT leaves the exit status for the coordinator after group cleanup.
+        if os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+            return True
+        time.sleep(min(timeout, 0.01))
+        return False
+    if hasattr(select, "kqueue"):
+        with closing(select.kqueue()) as events:
+            watch = select.kevent(
+                process.pid,
+                filter=select.KQ_FILTER_PROC,
+                flags=select.KQ_EV_ADD,
+                fflags=select.KQ_NOTE_EXIT,
+            )
+            notices = events.control([watch], 1, timeout)
+        if notices and notices[0].flags & select.KQ_EV_ERROR:
+            # An already exited, unreaped child may be absent from kqueue.
+            error = notices[0].data
+            if error != errno.ESRCH:
+                raise OSError(error, os.strerror(error))
+        return bool(notices)
+    if os.name == "posix":
+        raise RuntimeError("POSIX worker needs non-reaping child exit observation")
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
 def _monitor_bounded_process(
     process: subprocess.Popen[bytes],
     *,
@@ -866,18 +912,16 @@ def _monitor_bounded_process(
     # Setup may consume the execution allowance or observe cancellation before
     # monitoring starts. Check controls in their documented order even when
     # the child has already exited.
+    exited = False
     while True:
         if cancellation_event is not None and cancellation_event.is_set():
             return _MonitorOutcome.CANCELLED
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return _MonitorOutcome.TIMED_OUT
-        if process.poll() is not None:
+        if exited:
             return _MonitorOutcome.EXITED
-        try:
-            process.wait(timeout=min(0.1, remaining))
-        except subprocess.TimeoutExpired:
-            continue
+        exited = _worker_exited(process, min(0.1, remaining))
 
 
 def run_bounded_process(
@@ -1050,14 +1094,12 @@ def run_bounded_process(
                 deadline=execution_deadline,
                 cancellation_event=cancellation_event,
             )
-            if outcome is not _MonitorOutcome.EXITED:
-                tree.kill()
-                process.wait()
         finally:
             # A clean worker may leave descendants holding inherited pipe
             # handles. Terminate the process group before draining so those
             # handles cannot turn successful completion into a false timeout.
             tree.kill()
+            process.wait()
             # Each reader owns its buffered stream and closes it on exit. A
             # detached descendant can retain a pipe past the request deadline.
             for reader in readers:

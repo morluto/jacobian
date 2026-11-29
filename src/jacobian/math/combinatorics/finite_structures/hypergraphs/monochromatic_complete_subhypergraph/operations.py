@@ -225,7 +225,7 @@ def _admit(
         vertex
         for support in supports.values()
         if support.target_count(source_uniformity, target_uniformity) != 0
-        for vertex in support.vertices
+        for vertex in support.degrees
     }
     target_vertices = tuple(
         vertex for vertex in source.vertices if vertex in active_vertices

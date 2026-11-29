@@ -48,6 +48,8 @@ def _load_manifest(root: Path, name: str) -> dict[str, Any]:
             )
     except FileNotFoundError:
         return {}
+    except ValueError as exc:
+        raise ValueError(f"{name}: {exc}") from exc
 
 
 def collect_versions(root: Path) -> dict[str, str | None]:

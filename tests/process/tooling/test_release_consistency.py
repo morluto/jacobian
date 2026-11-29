@@ -125,13 +125,24 @@ def test_release_reads_only_the_editable_project_and_its_declared_version(
         path.write_text(original)
 
 
+_EDITABLE = "[[package]]\nname='jacobian'\nsource={editable='.'}\nversion='0.11.0'\n"
+
+
 @pytest.mark.parametrize(
-    "content", ["[tool.other]\nversion='0.11.0'\n", "[project]\nversion=11\n"]
+    ("filename", "content"),
+    [
+        ("pyproject.toml", "[tool.other]\nversion='0.11.0'\n"),
+        ("pyproject.toml", "[project]\nversion=11\n"),
+        ("pyproject.toml", "[project"),
+        ("server.json", "{"),
+        ("uv.lock", _EDITABLE.replace("editable='.'", "registry='elsewhere'")),
+        ("uv.lock", _EDITABLE * 2),
+    ],
 )
-def test_existing_project_requires_its_own_version(
-    tmp_path: Path, content: str
+def test_invalid_release_manifest_fails_at_the_declaring_file(
+    tmp_path: Path, filename: str, content: str
 ) -> None:
-    (tmp_path / "pyproject.toml").write_text(content)
+    (tmp_path / filename).write_text(content)
     result = run_ci_script(
         "check-release-consistency",
         "--root",
@@ -141,4 +152,4 @@ def test_existing_project_requires_its_own_version(
         check=False,
     )
     assert result.returncode == 1
-    assert "pyproject.toml" in result.stderr
+    assert filename in result.stderr

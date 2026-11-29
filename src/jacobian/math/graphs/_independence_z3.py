@@ -62,6 +62,21 @@ def _independence_worker_stdout_limit(graph: SimpleUndirectedGraph) -> int:
     )
 
 
+def _greedy_independent_vertices(graph: SimpleUndirectedGraph) -> tuple[str, ...]:
+    """Build a deterministic feasible witness from the graph in degree order."""
+    neighbors: dict[str, set[str]] = {vertex: set() for vertex in graph.vertices}
+    for left, right in graph.edges:
+        neighbors[left].add(right)
+        neighbors[right].add(left)
+    chosen: list[str] = []
+    blocked: set[str] = set()
+    for vertex in sorted(graph.vertices, key=lambda v: (len(neighbors[v]), v)):
+        if vertex not in blocked:
+            chosen.append(vertex)
+            blocked.update(neighbors[vertex])
+    return tuple(sorted(chosen))
+
+
 def _integer_bound(value: Any, fallback: int) -> int:
     import z3
 
@@ -110,7 +125,7 @@ def _solve_independence_number_values_kernel(
             detail="the empty graph has independence number zero",
         )
 
-    incumbent: tuple[str, ...] = (min(vertices),)
+    incumbent = _greedy_independent_vertices(graph)
     remaining_ms = int(
         (resource_budget.wall_seconds - (time.monotonic() - started)) * 1000
     )
@@ -165,7 +180,7 @@ def _solve_independence_number_values_kernel(
                     upper_bound=len(incumbent),
                     incumbent_vertices=incumbent,
                     termination_reason="OPTIMUM_ESTABLISHED",
-                    detail="bounded Z3 optimization seeded by a NetworkX feasible witness",
+                    detail="bounded Z3 optimization seeded by a greedy feasible witness",
                 )
             remaining_ms = int(
                 (resource_budget.wall_seconds - (time.monotonic() - started)) * 1000
@@ -214,7 +229,7 @@ def _solve_independence_number_values_kernel(
                         upper_bound=len(incumbent),
                         incumbent_vertices=incumbent,
                         termination_reason="OPTIMUM_ESTABLISHED",
-                        detail="bounded Z3 optimization seeded by a NetworkX feasible witness",
+                        detail="bounded Z3 optimization seeded by a greedy feasible witness",
                     )
     elif status == z3.unsat:
         raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
@@ -246,7 +261,10 @@ def solve_independence_number_values(
     lease = lease_operation_phases(
         resource_budget.wall_seconds,
         admitted_response_bytes=stdout_limit,
-        validation_work=len(graph.vertices) + len(graph.edges),
+        validation_work=(
+            len(graph.vertices) * max(1, len(graph.vertices).bit_length())
+            + 3 * len(graph.edges)
+        ),
     )
     deadline = lease.operation_deadline
     try:
@@ -296,6 +314,10 @@ def solve_independence_number_values(
             decode_result=decode,
             checkpoint=lambda: require_execution_deadline(deadline),
         )
+        if result.status == "EXACT" and result.incumbent_value < len(
+            _greedy_independent_vertices(graph)
+        ):
+            raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
         request_checkpoint("after graph independence response validation")
         require_execution_deadline(deadline)
         return result

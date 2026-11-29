@@ -41,9 +41,6 @@ from jacobian.math.geometry.differential._execution import (
     require_lie_derivative_deadline,
 )
 from jacobian.math.geometry.differential._models import RationalLieDerivativeRequest
-from jacobian.math.geometry.differential._recognition_process import (
-    recognize_canonical_rational_functions,
-)
 from jacobian.math.geometry.differential.values import (
     MAX_RATIONAL_TENSOR_COMPONENTS,
     MAX_RATIONAL_TENSOR_LOCUS_GUARDS,
@@ -56,6 +53,9 @@ from jacobian.math.polynomials._conversions import (
     sparse_rational_polynomial_to_sympy,
 )
 from jacobian.math.polynomials.rational_functions import _bounds as rational_bounds
+from jacobian.math.polynomials.rational_functions._recognition_process import (
+    recognize_canonical_rational_functions,
+)
 from jacobian.math.polynomials.values import RationalFunction, SparseRationalPolynomial
 
 type Coefficient = int | tuple[int, int]

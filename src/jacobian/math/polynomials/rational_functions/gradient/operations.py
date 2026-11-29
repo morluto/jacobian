@@ -18,10 +18,6 @@ from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
-from jacobian.math.geometry.differential._recognition_process import (
-    RationalFunctionRecognitionCandidate,
-    recognize_canonical_rational_functions,
-)
 from jacobian.math.polynomials.rational_functions._bounds import (
     BoundsLedger,
     BoundWorkCategory,
@@ -37,6 +33,10 @@ from jacobian.math.polynomials.rational_functions._bounds import (
 )
 from jacobian.math.polynomials.rational_functions._bounds import (
     _differentiate_fraction as _derivative_bound,
+)
+from jacobian.math.polynomials.rational_functions._recognition_process import (
+    RationalFunctionRecognitionCandidate,
+    recognize_canonical_rational_functions,
 )
 from jacobian.math.polynomials.rational_functions.gradient._gcd_process import (
     DerivativeGcdFactor,

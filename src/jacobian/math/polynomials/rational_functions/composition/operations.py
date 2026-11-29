@@ -19,10 +19,6 @@ from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
-from jacobian.math.geometry.differential._recognition_process import (
-    RationalFunctionRecognitionCandidate,
-    recognize_canonical_rational_functions,
-)
 from jacobian.math.polynomials._conversions import (
     rational_polynomial_from_sympy,
     sparse_rational_polynomial_to_sympy,
@@ -43,6 +39,10 @@ from jacobian.math.polynomials.rational_functions._bounds import (
     _total_degree_term_bound,
     _validate_canonical_result_bound,
     _zero_polynomial,
+)
+from jacobian.math.polynomials.rational_functions._recognition_process import (
+    RationalFunctionRecognitionCandidate,
+    recognize_canonical_rational_functions,
 )
 from jacobian.math.polynomials.rational_functions.composition._models import (
     RationalFunctionMapComposition,

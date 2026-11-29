@@ -12,7 +12,11 @@ from typing import Any, Literal, NoReturn
 import sympy
 from pydantic_core import PydanticCustomError
 
-from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS, CanonicalRational
+from jacobian._exact import (
+    MAX_CANONICAL_INTEGER_DIGITS,
+    MAX_CANONICAL_RATIONAL_DIGITS,
+    CanonicalRational,
+)
 from jacobian._execution import (
     OperationExecutionCancelledError,
     OperationExecutionTimeoutError,
@@ -99,6 +103,7 @@ from jacobian.math.polynomials.values import (
 _MAX_CERTIFICATE_COLUMNS = 1_024
 _MAX_CERTIFICATE_ROWS = 2_048
 _MAX_CERTIFICATE_NONZEROS = MAX_SPARSE_RATIONAL_MATRIX_NONZEROS
+_CERTIFICATE_MULTIPLIER_LIMIT = 10**MAX_CANONICAL_INTEGER_DIGITS
 
 
 @dataclass(frozen=True)
@@ -855,27 +860,38 @@ def verify_ideal_membership_certificate(
 ) -> bool:
     """Verify a serialized ideal-membership identity against its sources."""
 
-    if claim.status == "NO_CERTIFICATE_WITHIN_BOUND":
-        return (
-            ideal_membership_certificate(
-                claim.ideal,
-                claim.polynomial,
-                claim.cofactor_degree_bound,
-            )
-            == claim
-        )
     try:
+        if type(claim) is not IdealMembershipCertificateResult:
+            return False
+        if claim.status == "NO_CERTIFICATE_WITHIN_BOUND":
+            if claim.multiplier is not None or claim.cofactors is not None:
+                return False
+            return (
+                ideal_membership_certificate(
+                    claim.ideal, claim.polynomial, claim.cofactor_degree_bound
+                )
+                == claim
+            )
+        if claim.status != "CERTIFICATE":
+            return False
+        multiplier = claim.multiplier
+        cofactors = claim.cofactors
+        if (
+            type(multiplier) is not int
+            or not 0 < multiplier < _CERTIFICATE_MULTIPLIER_LIMIT
+            or type(cofactors) is not tuple
+            or len(cofactors) != len(claim.ideal.generators)
+        ):
+            return False
         _admit_membership_certificate(
             claim.ideal,
             claim.polynomial,
             claim.cofactor_degree_bound,
         )
-        if claim.multiplier is None or claim.cofactors is None:
-            return False
         term_products = sum(
             len(cofactor.polynomial.terms) * len(generator.polynomial.terms)
             for cofactor, generator in zip(
-                claim.cofactors, claim.ideal.generators, strict=True
+                cofactors, claim.ideal.generators, strict=True
             )
         )
         if term_products > _MAX_CERTIFICATE_NONZEROS:
@@ -891,7 +907,7 @@ def verify_ideal_membership_certificate(
             MAX_COEFFICIENT_DIGITS
             * (_MAX_CERTIFICATE_NONZEROS // max(1, term_products)),
         )
-        for index, cofactor in enumerate(claim.cofactors):
+        for index, cofactor in enumerate(cofactors):
             try:
                 require_polynomial_budget(
                     cofactor,
@@ -906,9 +922,10 @@ def verify_ideal_membership_certificate(
                     code="polynomial.ideal_certificate.cofactor_budget_exceeded",
                     message=str(error),
                 ) from error
+        IdealMembershipCertificateResult.model_validate(claim)
         if any(
             sum(term.exponents) > claim.cofactor_degree_bound
-            for cofactor in claim.cofactors
+            for cofactor in cofactors
             for term in cofactor.polynomial.terms
         ):
             return False
@@ -918,13 +935,11 @@ def verify_ideal_membership_certificate(
         return False
     target = rational_polynomial_to_sympy(claim.polynomial).as_expr()
     identity = sympy.Integer(0)
-    for cofactor, generator in zip(
-        claim.cofactors, claim.ideal.generators, strict=True
-    ):
+    for cofactor, generator in zip(cofactors, claim.ideal.generators, strict=True):
         identity += rational_polynomial_to_sympy(cofactor).as_expr() * (
             rational_polynomial_to_sympy(generator).as_expr()
         )
-    return bool(sympy.expand(identity - claim.multiplier * target) == 0)
+    return bool(sympy.expand(identity - multiplier * target) == 0)
 
 
 def verify_groebner_basis(claim: GroebnerBasisResult) -> bool:

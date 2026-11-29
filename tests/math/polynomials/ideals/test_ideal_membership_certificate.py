@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from itertools import islice, product
 
 import pytest
 import sympy
+from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
@@ -128,6 +130,17 @@ def test_negative_result_is_limited_to_the_declared_cofactor_degree() -> None:
         IdealMembershipCertificateResult.model_validate_json(result.model_dump_json())
         == result
     )
+
+    assert verify_ideal_membership_certificate(result)
+    for field, native, wire in (("multiplier", 1, "1"), ("cofactors", (), [])):
+        assert not verify_ideal_membership_certificate(
+            result.model_copy(update={field: native})
+        )
+        forged = {**result.model_dump(mode="json"), field: wire}
+        with pytest.raises(ValidationError, match="carries no certificate fields"):
+            IdealMembershipCertificateResult.model_validate_json(
+                json.dumps(forged), strict=True
+            )
 
 
 def test_certificate_search_rejects_expansion_before_enumeration() -> None:
@@ -294,3 +307,29 @@ def test_immediate_certificate_precedes_full_cofactor_search(zero: bool) -> None
     assert result.cofactors is not None
     assert result.cofactors[0] == target
     assert verify_ideal_membership_certificate(result)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    (
+        {"multiplier": 0},
+        {"multiplier": -1},
+        {"multiplier": True},
+        {"multiplier": 1.0},
+        {"status": "OTHER"},
+    ),
+)
+def test_certificate_verification_requires_a_positive_exact_multiplier_and_known_status(
+    mutation: dict[str, object],
+) -> None:
+    variables = ("x",)
+    generator = _polynomial(variables, ((1, (1,)),))
+    zero = _polynomial(variables, ())
+    result = ideal_membership_certificate(
+        _request((generator,), zero, 0).ideal, zero, 0
+    )
+    assert verify_ideal_membership_certificate(result)
+    if mutation.get("multiplier") == 0:
+        # A zero multiplier purported to prove 1 belongs to (x).
+        mutation = {**mutation, "polynomial": _polynomial(variables, ((1, (0,)),))}
+    assert not verify_ideal_membership_certificate(result.model_copy(update=mutation))

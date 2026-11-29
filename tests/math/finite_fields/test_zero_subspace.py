@@ -1,5 +1,8 @@
 """Zero matrix subspaces retain their ambient axes through restriction."""
 
+import hashlib
+import json
+
 import pytest
 from tests.error_assertions import error_code
 
@@ -21,7 +24,7 @@ from jacobian.math.finite_fields import (
 pytestmark = pytest.mark.requires_backend("flint")
 
 
-@pytest.mark.parametrize("column_count", [0, 2])
+@pytest.mark.parametrize("column_count", [0, 2, 25, 26])
 def test_zero_subspace_composes_through_restriction_and_rank(column_count: int) -> None:
     field = finite_field(2, (1, 1, 1))
     rows = Axis(name="rows", labels=("x", "y"))
@@ -56,10 +59,21 @@ def test_zero_subspace_composes_through_restriction_and_rank(column_count: int) 
     assert all(entry.rank == 0 for entry in ledger.entries)
     distribution = orbit_distribution(ledger)
     assert distribution.counts == ((1, 5 * (1 + 4**column_count)),)
-    assert (
-        type(distribution).model_validate_json(distribution.model_dump_json())
-        == distribution
-    )
+    decoded = type(distribution).model_validate_json(distribution.model_dump_json())
+    assert decoded == distribution
+    assert decoded.digest == distribution.digest
+    if column_count <= 25:
+        # Previously representable histograms retain their source identifiers.
+        encoded = json.dumps(
+            {
+                "counts": distribution.counts,
+                "ledger": ledger.digest,
+                "value_type": "orbit-distribution",
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode()
+        assert distribution.digest == "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def test_empty_subspace_digest_retains_ambient_axes() -> None:

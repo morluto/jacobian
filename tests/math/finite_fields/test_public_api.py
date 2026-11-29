@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from typing import Literal
 
 import pytest
 from flint import nmod_mat
+from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from jacobian.catalog.models import OperationDomainValidationError
@@ -27,6 +29,10 @@ from jacobian.math.finite_fields import (
     verify_orbit_distribution,
 )
 from jacobian.math.finite_fields._tools import TOOLS
+from jacobian.math.finite_fields.values import (
+    MAX_ORBIT_DISTRIBUTION_COUNT_DIGITS,
+    OrbitDistribution,
+)
 from jacobian.math.matrices.finite_fields.linear_algebra import rank
 
 pytestmark = pytest.mark.requires_backend("flint")
@@ -316,18 +322,54 @@ def test_serialized_orbit_distribution_is_a_claim_checked_by_its_consumer() -> N
     assert not verify_orbit_distribution(forged_decoded)
 
 
-def test_orbit_count_codec_separates_native_and_json_integer_validation() -> None:
+def test_orbit_count_wire_schemas_match_the_json_decoder() -> None:
     subspace, directions = _slice_a_values()
     distribution = orbit_distribution(direction_rank_ledger(subspace, directions))
-    native_payload = distribution.model_dump()
-    native_payload["counts"] = ((1, 9), (8, 48), (16, 12))
-
-    native = type(distribution).model_validate(native_payload)
-    assert native.counts == distribution.counts
-    wire_payload = distribution.model_dump(mode="json")
-    wire_payload["counts"] = ((1, 9), (8, 48), (16, 12))
-    with pytest.raises(ValidationError):
-        type(distribution).model_validate_json(json.dumps(wire_payload))
+    payload = distribution.model_dump(mode="json")
+    modes: tuple[Literal["validation", "serialization"], ...] = (
+        "validation",
+        "serialization",
+    )
+    validators = [
+        Draft202012Validator(schema)
+        for mode in modes
+        for schema in OrbitDistribution.model_json_schema(mode=mode)["properties"][
+            "counts"
+        ]["items"]["prefixItems"]
+    ]
+    limit = MAX_ORBIT_DISTRIBUTION_COUNT_DIGITS
+    for value in (
+        "0",
+        "9",
+        "1" * limit,
+        "1" * (limit + 1),
+        "",
+        "01",
+        "-1",
+        "+1",
+        "1\n",
+        "\u0661",
+        9,
+        True,
+        None,
+    ):
+        admissible = (
+            isinstance(value, str)
+            and 1 <= len(value) <= limit
+            and value.isascii()
+            and value.isdecimal()
+            and (value == "0" or not value.startswith("0"))
+        )
+        assert all(check.is_valid(value) == admissible for check in validators), repr(
+            value
+        )[:40]
+        payload["counts"] = [["1", value]]
+        if admissible:
+            model = OrbitDistribution.model_validate_json(json.dumps(payload))
+            assert model.model_dump(mode="json")["counts"] == payload["counts"]
+        else:
+            with pytest.raises(ValidationError):
+                OrbitDistribution.model_validate_json(json.dumps(payload))
 
 
 def test_orbit_count_digit_bound_accepts_inclusive_power_of_two_boundary() -> None:

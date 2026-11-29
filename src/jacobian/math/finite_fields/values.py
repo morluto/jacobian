@@ -12,6 +12,7 @@ from pydantic import (
     PlainSerializer,
     StrictInt,
     ValidationInfo,
+    WithJsonSchema,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
@@ -156,6 +157,13 @@ OrbitCountInteger = Annotated[
     int,
     BeforeValidator(_parse_orbit_count_integer),
     PlainSerializer(format_canonical_integer, return_type=str, when_used="json"),
+    WithJsonSchema(
+        {
+            "type": "string",
+            "pattern": r"^(?:0|[1-9][0-9]*)(?![\s\S])",
+            "maxLength": MAX_ORBIT_DISTRIBUTION_COUNT_DIGITS,
+        }
+    ),
 ]
 
 
@@ -1183,21 +1191,6 @@ class OrbitDistribution(StrictModel):
                 "finite_field.orbit_counts_structural_shape",
                 "orbit counts must be bounded, nonnegative, unique, and canonically ordered",
             )
-        if any(orbit_size < 1 for orbit_size, _ in self.counts):
-            raise _validation_error(
-                "finite_field.orbit_size_positive",
-                "orbit sizes must be positive",
-            )
-        if len({orbit_size for orbit_size, _ in self.counts}) != len(self.counts):
-            raise _validation_error(
-                "finite_field.orbit_counts_unique_sizes",
-                "orbit count rows must have unique orbit sizes",
-            )
-        if self.counts != tuple(sorted(self.counts)):
-            raise _validation_error(
-                "finite_field.orbit_counts_canonical_order",
-                "orbit count rows must be sorted by orbit size",
-            )
         return self
 
     @classmethod
@@ -1208,7 +1201,11 @@ class OrbitDistribution(StrictModel):
     def digest(self) -> str:
         return _digest(
             {
-                "counts": [list(item) for item in self.counts],
+                # Preserve existing identifiers for RFC 8785-safe counts.
+                "counts": [
+                    [v if v < 2**53 else format_canonical_integer(v) for v in row]
+                    for row in self.counts
+                ],
                 "ledger": self.ledger.digest,
                 "value_type": "orbit-distribution",
             }

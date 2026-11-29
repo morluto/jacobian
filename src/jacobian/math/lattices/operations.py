@@ -134,7 +134,12 @@ def reduce_basis(
             "zbasis",
             "exact",
         )
-    return reduced, transformation, int(reduced.rank())
+    # LLL returns zero rows for redundant generators and a basis in the rest.
+    rank = sum(
+        any(reduced[row, column] for column in range(reduced.ncols()))
+        for row in range(reduced.nrows())
+    )
+    return reduced, transformation, rank
 
 
 def _basis_int_list(lattice: IntegerLattice) -> list[list[int]]:

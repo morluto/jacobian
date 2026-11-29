@@ -198,6 +198,11 @@ class LatticeReductionResult(StrictModel):
                 "lll_rank_exceeds_shape",
                 "LLL rank cannot exceed either source basis dimension",
             )
+        if self.rank != sum(any(row) for row in self.reduced_basis.entries):
+            raise _validation_error(
+                "lll_rank_mismatch",
+                "LLL rank must count the nonzero rows of the reduced basis",
+            )
         if len(self.transformation.entries) != rows:
             raise _validation_error(
                 "lll_transformation_rows",

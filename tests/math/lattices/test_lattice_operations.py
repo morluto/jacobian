@@ -477,6 +477,25 @@ def test_integer_matrix_still_parses_order_33_identity() -> None:
     assert len(matrix.entries[0]) == MAX_MATRIX_DIMENSION + 1
 
 
+def test_two_row_lll_preserves_rank_and_unimodular_action() -> None:
+    for a, b, c, d in product((-1, 0, 1), repeat=4):
+        matrix = IntegerMatrix(entries=((a, b), (c, d)))
+        result = reduce_lattice_basis(LatticeReductionRequest(basis=matrix))
+        expected_rank = 2 if a * d != b * c else int(any((a, b, c, d)))
+        assert result.rank == expected_rank
+        (u, v), (w, x) = result.transformation.entries
+        assert abs(u * x - v * w) == 1
+        assert result.reduced_basis.entries == (
+            (u * a + v * c, u * b + v * d),
+            (w * a + x * c, w * b + x * d),
+        )
+        payload = result.model_dump(mode="json")
+        payload["rank"] = (expected_rank + 1) % 3
+        with pytest.raises(ValidationError) as caught:
+            LatticeReductionResult.model_validate_json(json.dumps(payload))
+        assert error_code(caught.value) == "lattice.lll_rank_mismatch"
+
+
 def test_single_row_lll_retains_the_generator_and_its_rank() -> None:
     for width in range(1, 5):
         for row in product((-2, 0, 3), repeat=width):

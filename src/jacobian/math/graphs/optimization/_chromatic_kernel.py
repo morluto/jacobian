@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
-from jacobian._execution import remaining_timeout_ms
+from jacobian._execution import (
+    BackendFailureReason,
+    OperationBackendError,
+    remaining_timeout_ms,
+)
 from jacobian.math.graphs.optimization._budget import remaining_ms as _remaining_ms
 from jacobian.math.graphs.optimization._coloring_models import (
     ChromaticGraph,
@@ -77,14 +82,18 @@ def build_simple_graph(graph: SimpleUndirectedGraph) -> Any:
     return g
 
 
+@dataclass(frozen=True, slots=True)
+class ChromaticSearchResult:
+    result: GraphChromaticNumberOutput
+    lower_clique: tuple[str, ...]
+
+
 def solve_chromatic_number(
-    networkx_graph: Any,
-    *,
     graph: ChromaticGraph,
-    vertices: tuple[str, ...],
+    *,
     wall_seconds: int,
     started: float,
-) -> GraphChromaticNumberOutput:
+) -> ChromaticSearchResult:
     """Bounded Z3 k-colorability search returning EXACT or UNKNOWN.
 
     The result is always contract-valid.  EXACT carries the chromatic
@@ -95,38 +104,40 @@ def solve_chromatic_number(
 
     import z3
 
+    vertices = graph.vertices
     n = len(vertices)
     if n == 0:
-        return GraphChromaticNumberOutput(
-            status="EXACT",
-            vertices=vertices,
-            order=0,
-            chromatic_number=0,
-            lower_bound=0,
-            upper_bound=0,
-            coloring={},
-            solver_status="SPECIAL_CASE",
-            tested=(),
-            detail="the empty graph requires zero colors",
+        return ChromaticSearchResult(
+            GraphChromaticNumberOutput(
+                status="EXACT",
+                vertices=vertices,
+                order=0,
+                chromatic_number=0,
+                lower_bound=0,
+                upper_bound=0,
+                coloring={},
+                solver_status="SPECIAL_CASE",
+                tested=(),
+                detail="the empty graph requires zero colors",
+            ),
+            (),
         )
 
+    seed = tuple(graph.edges[0]) if graph.edges else vertices[:1]
     if _remaining_ms(started, wall_seconds) <= 0:
         return _unknown_chromatic_result(
             vertices=vertices,
-            lower_bound=2 if networkx_graph.number_of_edges() else 1,
+            lower_clique=seed,
             upper_bound=n,
             coloring={vertex: color for color, vertex in enumerate(vertices)},
             tested=[],
             detail="the chromatic-number wall-clock budget expired",
         )
 
-    # DSATUR supplies a deterministic proper coloring and usually a much
-    # tighter starting upper bound than assigning every vertex its own color.
-    # A maximum-clique computation supplies an exact lower bound.  Both are
-    # private bounds only; exactness still comes from settling every remaining
-    # k-colorability decision.
     import networkx as nx
 
+    networkx_graph = build_simple_graph(graph)
+    # A proper DSATUR coloring and a clique supply the initial bounds.
     greedy_raw = nx.coloring.greedy_color(
         networkx_graph, strategy="saturation_largest_first"
     )
@@ -135,55 +146,55 @@ def solve_chromatic_number(
     if _remaining_ms(started, wall_seconds) <= 0:
         return _unknown_chromatic_result(
             vertices=vertices,
-            lower_bound=2 if networkx_graph.number_of_edges() else 1,
+            lower_clique=seed,
             upper_bound=upper_bound,
             coloring=greedy,
             tested=[],
             detail="the chromatic-number wall-clock budget expired",
         )
-    # This is only a lower-bound seed; exactness comes from the k-colorability
-    # checks below. Enumerating every maximal clique can be exponential even
-    # though a single valid clique gives the required bound.
-    clique_number = (
-        len(nx.approximation.max_clique(networkx_graph))
-        if networkx_graph.number_of_edges()
-        else 1
-    )
-    lower_bound = clique_number if networkx_graph.number_of_edges() else 1
+    # One clique supplies a lower bound without enumerating maximal cliques.
+    if graph.edges:
+        clique = tuple(sorted(nx.approximation.max_clique(networkx_graph)))
+        if len(clique) > len(seed):
+            seed = clique
+    starting_lower_bound = len(seed)
     if _remaining_ms(started, wall_seconds) <= 0:
         return _unknown_chromatic_result(
             vertices=vertices,
-            lower_bound=lower_bound,
+            lower_clique=seed,
             upper_bound=upper_bound,
             coloring=greedy,
             tested=[],
             detail="the chromatic-number wall-clock budget expired",
         )
-    if upper_bound == lower_bound:
-        return GraphChromaticNumberOutput(
-            status="EXACT",
-            vertices=vertices,
-            order=n,
-            chromatic_number=upper_bound,
-            lower_bound=upper_bound,
-            upper_bound=upper_bound,
-            coloring={str(node): int(color) for node, color in greedy.items()},
-            solver_status="SPECIAL_CASE",
-            tested=(),
-            detail="a maintained greedy coloring and graph edge bound coincide",
+    if upper_bound == starting_lower_bound:
+        return ChromaticSearchResult(
+            GraphChromaticNumberOutput(
+                status="EXACT",
+                vertices=vertices,
+                order=n,
+                chromatic_number=upper_bound,
+                lower_bound=upper_bound,
+                upper_bound=upper_bound,
+                coloring=greedy,
+                solver_status="SPECIAL_CASE",
+                tested=(),
+                detail="a proper coloring and a clique establish matching bounds",
+            ),
+            seed,
         )
 
-    tested: list[ChromaticSearchStep] = []
+    rejected: list[ChromaticSearchStep] = []
     encoded_graph = canonical_graph(graph)
-    for colors in range(lower_bound, upper_bound + 1):
+    for colors in range(starting_lower_bound, upper_bound + 1):
         remaining_ms = _remaining_ms(started, wall_seconds)
         if remaining_ms <= 0:
             return _unknown_chromatic_result(
                 vertices=vertices,
-                lower_bound=lower_bound,
+                lower_clique=seed,
                 upper_bound=upper_bound,
                 coloring=greedy,
-                tested=tested,
+                tested=rejected,
                 detail="the chromatic-number wall-clock budget expired",
             )
         solver = z3.Solver()
@@ -203,24 +214,24 @@ def solve_chromatic_number(
 
         result = solver.check()
         if result == z3.unknown:
-            tested.append(ChromaticSearchStep(colors=colors, status="UNKNOWN"))
             return _unknown_chromatic_result(
                 vertices=vertices,
-                lower_bound=lower_bound,
+                lower_clique=seed,
                 upper_bound=upper_bound,
                 coloring=greedy,
-                tested=tested,
+                tested=[
+                    *rejected,
+                    ChromaticSearchStep(colors=colors, status="UNKNOWN"),
+                ],
                 detail=(
                     "Z3 did not settle the k-colorability decision within the "
                     "remaining wall-clock budget"
                 ),
             )
         if result == z3.unsat:
-            tested.append(ChromaticSearchStep(colors=colors, status="UNSATISFIABLE"))
-            lower_bound = colors + 1
+            rejected.append(ChromaticSearchStep(colors=colors, status="UNSATISFIABLE"))
             continue
 
-        tested.append(ChromaticSearchStep(colors=colors, status="SATISFIABLE"))
         model = solver.model()
         coloring = {
             node: next(
@@ -235,46 +246,50 @@ def solve_chromatic_number(
             )
             for index, node in enumerate(encoded_graph.vertices)
         }
-        return GraphChromaticNumberOutput(
-            status="EXACT",
-            vertices=vertices,
-            order=n,
-            chromatic_number=colors,
-            lower_bound=colors,
-            upper_bound=colors,
-            coloring={str(node): int(color) for node, color in coloring.items()},
-            solver_status="SATISFIABLE",
-            tested=tuple(tested),
-            detail="Z3 found the first satisfying k after settling all smaller k",
+        return ChromaticSearchResult(
+            GraphChromaticNumberOutput(
+                status="EXACT",
+                vertices=vertices,
+                order=n,
+                chromatic_number=colors,
+                lower_bound=colors,
+                upper_bound=colors,
+                coloring=coloring,
+                solver_status="SATISFIABLE",
+                tested=(
+                    *rejected,
+                    ChromaticSearchStep(colors=colors, status="SATISFIABLE"),
+                ),
+                detail="Z3 found the first satisfying k after settling all smaller k",
+            ),
+            seed,
         )
 
-    return _unknown_chromatic_result(
-        vertices=vertices,
-        lower_bound=lower_bound,
-        upper_bound=upper_bound,
-        coloring=greedy,
-        tested=tested,
-        detail="the solver did not produce a coloring through the valid upper bound",
-    )
+    # Exhausting the range would reject the known feasible greedy coloring.
+    raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
 
 
 def _unknown_chromatic_result(
     *,
     vertices: tuple[str, ...],
-    lower_bound: int,
+    lower_clique: tuple[str, ...],
     upper_bound: int,
-    coloring: dict[Any, int],
+    coloring: dict[str, int],
     tested: list[ChromaticSearchStep],
     detail: str,
-) -> GraphChromaticNumberOutput:
-    return GraphChromaticNumberOutput(
-        status="UNKNOWN",
-        vertices=vertices,
-        order=len(vertices),
-        lower_bound=lower_bound,
-        upper_bound=upper_bound,
-        coloring={str(node): int(color) for node, color in coloring.items()},
-        solver_status="UNKNOWN",
-        tested=tuple(tested),
-        detail=detail,
+) -> ChromaticSearchResult:
+    rejected = len(tested) - bool(tested and tested[-1].status == "UNKNOWN")
+    return ChromaticSearchResult(
+        GraphChromaticNumberOutput(
+            status="UNKNOWN",
+            vertices=vertices,
+            order=len(vertices),
+            lower_bound=len(lower_clique) + rejected,
+            upper_bound=upper_bound,
+            coloring=coloring,
+            solver_status="UNKNOWN",
+            tested=tuple(tested),
+            detail=detail,
+        ),
+        lower_clique,
     )

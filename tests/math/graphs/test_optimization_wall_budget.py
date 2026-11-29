@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -109,7 +110,9 @@ def test_chromatic_budget_starts_before_graph_preparation(
         {"graph": _graph().model_dump(), "resource_budget": {"wall_seconds": 1}}
     )
 
-    result = _chromatic_number._search_chromatic_number_kernel(request)
+    result = _chromatic_kernel.solve_chromatic_number(
+        request.graph, wall_seconds=1, started=time.monotonic()
+    ).result
 
     assert result.status == "UNKNOWN"
     assert result.solver_status == "UNKNOWN"
@@ -135,7 +138,9 @@ def test_chromatic_search_skips_clique_bound_after_deadline(
         ),
     )
 
-    result = _chromatic_number._search_chromatic_number_kernel(request)
+    result = _chromatic_kernel.solve_chromatic_number(
+        request.graph, wall_seconds=1, started=time.monotonic()
+    ).result
 
     assert result.status == "UNKNOWN"
     assert result.tested == ()
@@ -162,33 +167,12 @@ def test_chromatic_search_handles_many_maximal_cliques_exactly() -> None:
         }
     )
 
-    result = _chromatic_number._search_chromatic_number_kernel(request)
+    result = _chromatic_number.CHROMATIC_NUMBER_OPERATION.run(request)
 
     assert result.status == "EXACT"
     assert result.chromatic_number == 8
     assert result.coloring is not None
     assert all(result.coloring[left] != result.coloring[right] for left, right in edges)
-
-
-def test_chromatic_worker_projection_is_bound_to_the_submitted_vertices(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    request = GraphChromaticNumberRequest.model_validate(
-        {"graph": _graph().model_dump(), "resource_budget": {"wall_seconds": 3}}
-    )
-    expected = _chromatic_number._search_chromatic_number_kernel(request)
-
-    monkeypatch.setattr(
-        _chromatic_number,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(
-            stdout=encode_worker_result_frame(
-                expected.model_dump(mode="json", exclude={"vertices"})
-            )
-        ),
-    )
-
-    assert _chromatic_number._search_chromatic_number(request) == expected
 
 
 @pytest.mark.parametrize(

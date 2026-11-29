@@ -780,7 +780,14 @@ class _WorkerProcessTree:
                 except PermissionError:
                     # Darwin reports EPERM for a group containing only its
                     # zombie leader. Reap it and probe for any remaining group.
-                    if sys.platform != "darwin" or self._process.poll() is None:
+                    if sys.platform != "darwin":
+                        raise
+                    try:
+                        os.getpgid(self._process.pid)
+                    except ProcessLookupError:
+                        # NOTE_EXIT can precede a successful nonblocking wait.
+                        self._process.wait()
+                    else:
                         raise
                     with suppress(ProcessLookupError):
                         os.killpg(self._group_id, 0)

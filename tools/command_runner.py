@@ -315,7 +315,14 @@ def _kill_tool_process_tree(process: subprocess.Popen[bytes]) -> None:
             pass
         except PermissionError:
             # Darwin reports EPERM for a group containing only a zombie.
-            if sys.platform != "darwin" or process.poll() is None:
+            if sys.platform != "darwin":
+                raise
+            try:
+                os.getpgid(process.pid)
+            except ProcessLookupError:
+                # NOTE_EXIT can precede a successful nonblocking wait.
+                process.wait()
+            else:
                 raise
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, 0)

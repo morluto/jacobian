@@ -236,13 +236,6 @@ def simplicial_set_skeleton(
     )
     skeleton_sets, faces, degeneracies = _restrict_tables(source, source_indices)
     skeleton_sizes = tuple(map(len, skeleton_sets))
-    skeleton_identities = (
-        sum((degree + 1) * degree // 2 for degree in range(2, source.max_degree + 1))
-        + sum(
-            (degree + 1) * (degree + 2) // 2 for degree in range(source.max_degree - 1)
-        )
-        + sum((degree + 1) * (degree + 2) for degree in range(source.max_degree))
-    )
     # Degeneracy closure preserves restricted identities, and restriction
     # indices intertwine every source map by construction. These trusted kernel
     # constructors avoid repeating those admitted scans during production.
@@ -252,7 +245,7 @@ def simplicial_set_skeleton(
         face_maps=faces,
         degeneracy_maps=degeneracies,
         total_simplices=sum(skeleton_sizes),
-        checked_identities=skeleton_identities,
+        checked_identities=source.checked_identities,
     )
     inclusion = TruncatedSimplicialMap.model_construct(
         source=skeleton, target=source, maps=source_indices

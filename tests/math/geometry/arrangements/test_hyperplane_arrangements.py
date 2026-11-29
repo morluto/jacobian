@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -86,6 +87,51 @@ def test_arrangement_noncentral() -> None:
 
 
 # --- Issue 1: characteristic polynomial must be monic and correct ---
+
+
+@pytest.mark.parametrize("dimension", [1, 2, 8])
+def test_native_arrangement_admits_only_canonical_hyperplane_families(
+    dimension: int,
+) -> None:
+    plane = RationalHyperplane(
+        coefficients=(_r(1),) + (_r(0),) * (dimension - 1), constant=_r(0)
+    )
+    for count in (1, 16):
+        result = arrangement(dimension, (plane,) * count)
+        assert result.is_central and result.hyperplane_count == count
+
+    cases: tuple[tuple[object, object, str, tuple[str | int, ...]], ...] = (
+        (True, (plane,), "ambient_dimension_out_of_range", ("ambient_dimension",)),
+        (
+            float(dimension),
+            (plane,),
+            "ambient_dimension_out_of_range",
+            ("ambient_dimension",),
+        ),
+        (dimension, [plane], "hyperplane_count_out_of_range", ("hyperplanes",)),
+        (dimension, (), "hyperplane_count_out_of_range", ("hyperplanes",)),
+        (dimension, (plane,) * 17, "hyperplane_count_out_of_range", ("hyperplanes",)),
+        (
+            dimension,
+            (plane.model_dump(mode="json"),),
+            "hyperplane_type_invalid",
+            ("hyperplanes", 0),
+        ),
+        (
+            2 if dimension == 1 else 1,
+            (plane,),
+            "dimension_mismatch",
+            ("hyperplanes", 0, "coefficients"),
+        ),
+    )
+    for axis, family, reason, location in cases:
+        with pytest.raises(OperationDomainValidationError) as caught:
+            arrangement(cast(int, axis), cast(tuple[RationalHyperplane, ...], family))
+        error = caught.value.errors()[0]
+        assert (error["type"], error["loc"]) == (
+            "hyperplane_arrangement." + reason,
+            location,
+        )
 
 
 def test_characteristic_polynomial_generic() -> None:

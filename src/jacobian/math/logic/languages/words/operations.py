@@ -97,7 +97,7 @@ def factors_of_length(word: FiniteWord, factor_length: int) -> FactorAnalysis:
         raise OperationDomainValidationError(
             location=("factor_length",),
             code="word.factor_length_out_of_range",
-            message="factor length must be an integer between zero and the word length",
+            message="factor length must be between zero and the word length",
         )
     positions: dict[tuple[str, ...], list[int]] = {}
     for start in range(len(word.letters) - factor_length + 1):

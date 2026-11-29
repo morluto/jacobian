@@ -6,6 +6,7 @@ import json
 import math
 import sys
 import time
+from collections.abc import Callable
 from itertools import combinations
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,13 +22,17 @@ from jacobian._execution import (
 )
 from jacobian.catalog.models import MathTool, OperationExample
 from jacobian.math.graphs.optimization._chromatic_kernel import (
-    build_simple_graph,
+    CHROMATIC_PROOF_FILE_BYTES,
+    MAX_CHROMATIC_REFUTATION_BYTES,
+    canonical_graph,
+    coloring_cnf,
 )
 from jacobian.math.graphs.optimization._coloring_models import (
     GraphChromaticNumberOutput,
     GraphChromaticNumberRequest,
 )
 from jacobian.math.graphs.values import SimpleUndirectedGraph
+from jacobian.math.logic._rup import require_rup_refutation
 from jacobian.process import (
     ProcessResourceLimits,
     check_bounded_process_result,
@@ -37,21 +42,25 @@ from jacobian.process import (
 )
 
 _CHROMATIC_NUMBER_WORKER = Path(__file__).with_name("_chromatic_number_worker.py")
-_WORKER_OUTPUT_BYTES = 64 * 1024
+_WORKER_OUTPUT_BYTES = 64 * 1024 + 2 * MAX_CHROMATIC_REFUTATION_BYTES
 _WORKER_ERROR_BYTES = 16_384
 _WORKER_ADDRESS_SPACE_BYTES = 1_536 * 1024 * 1024
-_WORKER_FILE_SIZE_BYTES = 1_024 * 1_024
+_REFUTATION_WORK_LIMIT = 2_000_000
 
 
 def _decode_chromatic_result(
-    response: Any, graph: SimpleUndirectedGraph
+    response: Any, graph: SimpleUndirectedGraph, checkpoint: Callable[[], None]
 ) -> GraphChromaticNumberOutput:
     if not isinstance(response, dict) or "vertices" in response:
         raise ValueError(
             "chromatic worker must leave the source vertices to the parent"
         )
     result = GraphChromaticNumberOutput.model_validate(
-        {key: value for key, value in response.items() if key != "lower_clique"}
+        {
+            key: value
+            for key, value in response.items()
+            if key not in {"lower_clique", "refutation"}
+        }
         | {"vertices": graph.vertices}
     )
     clique = response.get("lower_clique")
@@ -71,30 +80,29 @@ def _decode_chromatic_result(
 
     if any(result.coloring[left] == result.coloring[right] for left, right in edges):
         raise ValueError("chromatic coloring must separate the source edges")
-    if seed < result.lower_bound:
-        _reject_impossible_lower_bound(graph, result.lower_bound)
-    return result
-
-
-def _reject_impossible_lower_bound(graph: SimpleUndirectedGraph, lower: int) -> None:
-    if not graph.edges:
-        raise ValueError("an edgeless source cannot require two colors")
-    if lower == 2:
-        return
-
-    import networkx as nx
-
-    candidate = build_simple_graph(graph)
-    if nx.is_bipartite(candidate):
-        raise ValueError("a bipartite source cannot require three colors")
-    if lower >= 4:
-        coloring = nx.coloring.greedy_color(
-            candidate, strategy="saturation_largest_first"
+    refutation = response.get("refutation")
+    if (
+        not isinstance(refutation, str)
+        or len(refutation) > MAX_CHROMATIC_REFUTATION_BYTES
+    ):
+        raise ValueError("invalid private chromatic refutation")
+    if seed == result.lower_bound:
+        if refutation:
+            raise ValueError("the clique already establishes the starting lower bound")
+    else:
+        # A refutation of the largest rejected threshold excludes every
+        # smaller threshold by monotonicity of k-colorability.
+        variables, clauses = coloring_cnf(
+            canonical_graph(graph), result.lower_bound - 1, clique=tuple(clique)
         )
-        if len(set(coloring.values())) < lower:
-            raise ValueError(
-                "a source coloring refutes the claimed chromatic lower bound"
-            )
+        require_rup_refutation(
+            clauses,
+            len(variables),
+            refutation,
+            work_limit=_REFUTATION_WORK_LIMIT,
+            checkpoint=checkpoint,
+        )
+    return result
 
 
 def _search_chromatic_number(
@@ -105,9 +113,7 @@ def _search_chromatic_number(
     lease = lease_operation_phases(
         request.resource_budget.wall_seconds,
         admitted_response_bytes=_WORKER_OUTPUT_BYTES,
-        # Clique and source witness checks are quadratic in the order. The
-        # incumbent search uses at most one DSATUR scan on a graph of order 32.
-        validation_work=len(request.graph.vertices) ** 3 + len(request.graph.edges),
+        validation_work=_REFUTATION_WORK_LIMIT + len(request.graph.vertices) ** 3,
     )
     deadline = lease.operation_deadline
     try:
@@ -132,7 +138,7 @@ def _search_chromatic_number(
                 resource_limits=ProcessResourceLimits(
                     cpu_seconds=max(1, math.ceil(request.resource_budget.wall_seconds)),
                     address_space_bytes=_WORKER_ADDRESS_SPACE_BYTES,
-                    file_size_bytes=_WORKER_FILE_SIZE_BYTES,
+                    file_size_bytes=CHROMATIC_PROOF_FILE_BYTES,
                 ),
                 cwd=directory,
             )
@@ -141,13 +147,17 @@ def _search_chromatic_number(
         raise OperationBackendError(BackendFailureReason.STARTUP) from exc
     check_bounded_process_result(completed)
     require_execution_deadline(deadline)
+
+    def checkpoint() -> None:
+        request_checkpoint("during chromatic-number response validation", lease=lease)
+
     try:
         result = decode_checked_worker_output(
             completed.stdout,
             decode_result=lambda response: _decode_chromatic_result(
-                response, request.graph
+                response, request.graph, checkpoint
             ),
-            checkpoint=lambda: require_execution_deadline(deadline),
+            checkpoint=checkpoint,
             max_frame_bytes=_WORKER_OUTPUT_BYTES,
         )
     except (TypeError, ValueError) as exc:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from jacobian._execution import (
@@ -32,11 +33,12 @@ def main() -> int:
             request.graph,
             wall_seconds=request.resource_budget.wall_seconds,
             started=started,
+            proof_path=Path("chromatic.drat"),
         )
         sys.stdout.buffer.write(
             encode_worker_result_frame(
                 search.result.model_dump(mode="json", exclude={"vertices"})
-                | {"lower_clique": search.lower_clique}
+                | {"lower_clique": search.lower_clique, "refutation": search.refutation}
             )
         )
         return 0

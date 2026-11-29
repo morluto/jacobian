@@ -57,10 +57,55 @@ def test_flat_partition_recovers_exactly_the_incident_lines() -> None:
                     )
                     == 0
                 )
-            payload = result.model_dump(mode="json")
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("nonincident", "arrangement_incidence"),
+        ("incomplete", "arrangement_pairs"),
+        ("duplicate_line", "arrangement_lines"),
+        ("scaled_point", "primitive_triple"),
+        ("omitted_histogram", "arrangement_summary"),
+        ("duplicate_point", "arrangement_points"),
+    ],
+)
+def test_serialized_flats_must_partition_the_line_pairs(
+    change: str, reason: str
+) -> None:
+    lines = tuple(
+        _line(
+            label, _q(int(label == "x")), _q(int(label == "y")), _q(int(label == "z"))
+        )
+        for label in "xyz"
+    )
+    result = compute_projective_line_flats(
+        ProjectiveLineArrangementRequest(lines=lines)
+    )
+    payload = result.model_dump(mode="json")
+    flats = payload["flats"]
+    match change:
+        case "nonincident":
+            flats[0]["incident_labels"] = ["x", "z"]
+        case "incomplete":
+            flats.pop()
+            payload["multiplicity_histogram"][0]["flat_count"] -= 1
+            payload["pair_count_total"] -= 1
+        case "duplicate_line":
+            payload["normalized_lines"][1]["coefficients"] = payload[
+                "normalized_lines"
+            ][0]["coefficients"]
+        case "scaled_point":
+            flats[0]["point"]["coordinates"] = [
+                str(2 * int(c)) for c in flats[0]["point"]["coordinates"]
+            ]
+        case "duplicate_point":
+            flats[1] = flats[0]
+        case "omitted_histogram":
             payload["multiplicity_histogram"] = []
-            with pytest.raises(ValidationError, match="summaries"):
-                type(result).model_validate_json(json.dumps(payload), strict=True)
+    with pytest.raises(ValidationError) as exc:
+        type(result).model_validate_json(json.dumps(payload), strict=True)
+    assert exc.value.errors()[0]["type"] == "geometry." + reason
 
 
 @pytest.mark.parametrize("exp", [16_383, 16_384])

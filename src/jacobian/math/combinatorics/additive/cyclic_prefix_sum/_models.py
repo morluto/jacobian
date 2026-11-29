@@ -336,6 +336,16 @@ class ForbiddenPrefixSequencingResult(StrictModel):
                 "sequencing_states_explored",
                 "states_explored must be between one and search_node_limit",
             )
+        if self.status == "UNKNOWN" and self.states_explored != self.search_node_limit:
+            raise _validation_error(
+                "sequencing_states_explored",
+                "an UNKNOWN search must have spent its node allowance",
+            )
+        if self.status == "FOUND" and self.states_explored <= len(self.source.elements):
+            raise _validation_error(
+                "sequencing_states_explored",
+                "a FOUND search must visit the root and every prefix of its ordering",
+            )
         rank = len(self.source.group.moduli)
         if (
             rank * (len(self.source.elements) + len(self.forbidden_values) + 1)

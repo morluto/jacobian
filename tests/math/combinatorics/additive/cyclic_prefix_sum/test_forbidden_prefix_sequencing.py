@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from itertools import permutations
+from itertools import accumulate, combinations, permutations
 from typing import cast
 
 import pytest
@@ -20,9 +20,6 @@ from jacobian.math.combinatorics.additive.cyclic_prefix_sum._models import (
     FiniteAbelianSequencingSource,
     ForbiddenPrefixSequencingRequest,
     ForbiddenPrefixSequencingResult,
-)
-from jacobian.math.combinatorics.additive.cyclic_prefix_sum._sequencing_kernel import (
-    search_forbidden_prefix_sequencing,
 )
 from jacobian.math.combinatorics.additive.cyclic_prefix_sum._tools import TOOLS
 from jacobian.math.groups.finite_abelian import FiniteAbelianProductGroup
@@ -185,60 +182,80 @@ def test_empty_source_has_the_vacuous_found_ordering() -> None:
     assert result.states_explored == 1
 
 
-def test_node_budget_returns_unknown_not_nonexistence() -> None:
-    # Every fixed-start ordering is excluded, so a small budget can stop the
-    # complete fixed-start tree before either a witness or exhaustion.
-    request = _request(
-        ((1,), (2,), (5,), (6,)),
-        (7,),
-        first_element=(2,),
-        forbidden_values=((1,),),
-    )
+@pytest.mark.parametrize("prescribe_first", (False, True))
+def test_sequencing_budgets_against_permutation_oracle(prescribe_first: bool) -> None:
+    modulus = 5
+    for size in range(4):
+        for values in combinations(range(modulus), size):
+            first = values[-1] if values and prescribe_first else None
+            for forbidden in ((), (1, 2)):
+                expected = None
+                for order in permutations(values):
+                    if first is not None and order[0] != first:
+                        continue
+                    prefixes = tuple(
+                        total % modulus for total in accumulate(order[:-1])
+                    )
+                    if len(set(prefixes)) == len(prefixes) and not set(
+                        prefixes
+                    ).intersection((0, *forbidden)):
+                        expected = order
+                        break
+                request = _request(
+                    tuple((value,) for value in values),
+                    (modulus,),
+                    first_element=(first,) if first is not None else None,
+                    forbidden_values=tuple((value,) for value in forbidden),
+                )
+                complete = _run(request)
+                if expected is None:
+                    assert complete.status == "EXHAUSTED"
+                    assert complete.ordering is None
+                else:
+                    assert complete.status == "FOUND"
+                    assert complete.ordering is not None
+                    assert (
+                        tuple(row.element[0] for row in complete.ordering) == expected
+                    )
+                for limit in range(1, complete.states_explored + 1):
+                    bounded = _run(request, node_limit=limit)
+                    assert bounded.states_explored == limit
+                    if limit == complete.states_explored:
+                        assert (bounded.status, bounded.ordering) == (
+                            complete.status,
+                            complete.ordering,
+                        )
+                    else:
+                        assert bounded.status == "UNKNOWN"
+                        assert bounded.ordering is None
 
-    limited = _run(request, node_limit=2)
 
-    assert limited.status == "UNKNOWN"
-    assert limited.ordering is None
-    replayed = ForbiddenPrefixSequencingResult.model_validate_json(
-        encode_strict_json(limited.model_dump(mode="json"))
-    )
-    assert replayed == limited
-
-
-def test_kernel_matches_exhaustive_permutation_oracle() -> None:
-    elements = ((1,), (2,), (4,), (5,))
-    moduli = (7,)
-    forbidden = ((1,), (3,))
-
-    def oracle() -> tuple[int, ...] | None:
-        for indices in permutations(range(len(elements))):
-            seen: set[int] = set()
-            running = 0
-            ok = True
-            for position, index in enumerate(indices):
-                running = (running + elements[index][0]) % moduli[0]
-                if position < len(indices) - 1 and (
-                    running == 0
-                    or running in {value[0] for value in forbidden}
-                    or running in seen
-                ):
-                    ok = False
-                    break
-                seen.add(running)
-            if ok:
-                return indices
-        return None
-
-    expected = oracle()
-    actual = search_forbidden_prefix_sequencing(
-        elements, moduli, forbidden, None, MAX_SEQUENCING_PERMUTATION_NODES
-    )
-
-    if expected is None:
-        assert actual.status == "EXHAUSTED"
-    else:
-        assert actual.status == "FOUND"
-        assert actual.ordering_indices == expected
+@pytest.mark.parametrize("size", (1, 2, 3))
+def test_decoding_rejects_unspent_cutoffs_and_impossible_witness_costs(
+    size: int,
+) -> None:
+    request = _request(tuple((n,) for n in range(1, size + 1)), (17,))
+    for limit in (size, size + 1):
+        result = _run(request, node_limit=limit)
+        payload = result.model_dump(mode="json")
+        assert (
+            ForbiddenPrefixSequencingResult.model_validate_json(
+                encode_strict_json(payload)
+            )
+            == result
+        )
+        if result.status == "FOUND":
+            payload["states_explored"] = size
+        else:
+            payload["search_node_limit"] = limit + 1
+        with pytest.raises(ValidationError) as error:
+            ForbiddenPrefixSequencingResult.model_validate_json(
+                encode_strict_json(payload)
+            )
+        assert (
+            error.value.errors()[0]["type"]
+            == "additive_combinatorics.sequencing_states_explored"
+        )
 
 
 def test_product_group_witness_replays_across_axes() -> None:

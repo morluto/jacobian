@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import product
 from typing import Any, cast
 
 import pytest
@@ -18,11 +19,15 @@ from jacobian.math.universal_algebra import (
     MagmaEquation,
     OperationSymbol,
     VariableTerm,
+    congruence_check,
+    equation_profile,
     implication_countermodel_check,
+    quotient,
 )
 from jacobian.math.universal_algebra._models import (
     CongruenceRequest,
     EquationProfileRequest,
+    EquationProfileResult,
     EvaluateRequest,
     HomomorphismProfileRequest,
     ImplicationCountermodelCheckRequest,
@@ -221,20 +226,101 @@ class TestEquationProfile:
         assert result.algebra == _boolean_algebra()
         assert verify_equation_profile(result)
 
-    def test_fails(self) -> None:
-        # AND(x, y) = x: this does NOT hold in general (AND(0, 1) = 0, but
-        # AND(1, 0) = 0 != 1).
-        left = _and_term()
-        right = _variable_term(0)
-        result = compute_equation_profile(
-            EquationProfileRequest(
-                algebra=_boolean_algebra(), left=left, right=right, variable_count=2
-            )
+    def test_sparse_projections_preserve_exact_counts_and_the_first_assignment(
+        self,
+    ) -> None:
+        algebra = _empty_signature_algebra(3, "x")
+        for axis in range(1, 5):
+            assignments = list(product(range(3), repeat=axis))
+            for i, j in product(range(axis), repeat=2):
+                out = equation_profile(
+                    algebra, _variable_term(i), _variable_term(j), axis
+                )
+                failed = next((a for a in assignments if a[i] != a[j]), None)
+                assert out.satisfying_count == sum(a[i] == a[j] for a in assignments)
+                assert out.status == ("HOLDS" if failed is None else "FAILS")
+                witness = out.first_counterassignment
+                if failed is None:
+                    assert witness is None
+                else:
+                    assert witness is not None
+                    assert (
+                        witness.assignment,
+                        witness.left_value,
+                        witness.right_value,
+                    ) == (failed, failed[i], failed[j])
+                assert verify_equation_profile(out)
+                assert (
+                    EquationProfileResult.model_validate_json(out.model_dump_json())
+                    == out
+                )
+
+    def test_eight_slot_identity_only_needs_one_active_variable(self) -> None:
+        algebra = FiniteAlgebra(
+            carrier=tuple(str(i) for i in range(32)),
+            operations=(OperationSymbol(operation_id="id", arity=1),),
+            tables=(tuple(range(32)),),
         )
-        assert result.status == "FAILS"
-        assert result.satisfying_count < 4
+        x = _variable_term(7)
+        identity = FlatTerm(
+            nodes=(
+                *x.nodes,
+                ApplicationTerm(kind="application", operation=0, children=(0,)),
+            ),
+            root=1,
+        )
+        assert equation_profile(algebra, x, identity, 8).satisfying_count == 32**8
+        for invalid in (True, 0, 9):
+            with pytest.raises(
+                OperationDomainValidationError, match="between one and eight"
+            ):
+                equation_profile(algebra, x, identity, invalid)
+
+    def test_decoded_profile_rejects_impossible_count_and_witness(self) -> None:
+        algebra = _empty_signature_algebra(2, "x")
+        x, y = _variable_term(0), _variable_term(1)
+        positive = equation_profile(algebra, x, x, 1).model_dump(mode="json")
+        with pytest.raises(ValidationError, match="complete assignment"):
+            EquationProfileResult.model_validate(positive | {"satisfying_count": 1})
+        result = equation_profile(algebra, x, y, 2)
         assert result.first_counterassignment is not None
-        assert verify_equation_profile(result)
+        witness = result.first_counterassignment
+        for updates in (
+            {"left_value": witness.right_value},
+            {"left_value": witness.right_value, "right_value": witness.left_value},
+            {"assignment": (1, 1)},
+            {"left_value": 2},
+            {"assignment": (False, True)},
+        ):
+            with pytest.raises(ValidationError):
+                EquationProfileResult.model_validate(
+                    result.model_copy(
+                        update={
+                            "first_counterassignment": witness.model_copy(
+                                update=updates
+                            )
+                        }
+                    )
+                )
+
+    def test_sparse_witness_uses_least_completion_and_counts_every_completion(
+        self,
+    ) -> None:
+        result = equation_profile(
+            _empty_signature_algebra(2, "x"), _variable_term(0), _variable_term(2), 3
+        )
+        assert result.first_counterassignment is not None
+        with pytest.raises(ValidationError, match="multiplicity"):
+            EquationProfileResult.model_validate(
+                result.model_copy(update={"satisfying_count": 3})
+            )
+        witness = result.first_counterassignment.model_copy(
+            update={"assignment": (0, 1, 1)}
+        )
+        with pytest.raises(ValidationError, match="unused positions"):
+            EquationProfileResult.model_validate(
+                result.model_copy(update={"first_counterassignment": witness})
+            )
 
 
 class TestMagmaImplicationCountermodel:
@@ -569,6 +655,24 @@ class TestHomomorphismProfile:
         assert result.surjective is True
         assert result.isomorphism is True
 
+    def test_decoded_map_binds_fibers_image_and_flags(self) -> None:
+        algebra = _empty_signature_algebra(2, "x")
+        profile = compute_homomorphism_profile(
+            HomomorphismProfileRequest(
+                carrier_map=FiniteAlgebraCarrierMap(
+                    source=algebra, target=algebra, mapping=(0, 1)
+                )
+            )
+        )
+        mutations: tuple[dict[str, object], ...] = (
+            {"image": []},
+            {"kernel_partition": [[0, 1]]},
+            {"injective": False, "isomorphism": False},
+        )
+        for edits in mutations:
+            with pytest.raises(ValidationError):
+                type(profile).model_validate(profile.model_dump(mode="json") | edits)
+
     def test_quotient_map_has_canonical_kernel_and_image(self) -> None:
         result = compute_homomorphism_profile(
             HomomorphismProfileRequest(
@@ -629,6 +733,34 @@ class TestHomomorphismProfile:
         assert result.obstruction.source_output == 1
         assert result.obstruction.mapped_source_output == 1
         assert result.obstruction.target_output == 0
+
+    def test_failed_map_witness_must_name_a_violated_table_cell(self) -> None:
+        source = FiniteAlgebra(
+            carrier=("a", "b"),
+            operations=(OperationSymbol(operation_id="f", arity=1),),
+            tables=((1, 0),),
+        )
+        target = FiniteAlgebra(
+            carrier=source.carrier, operations=source.operations, tables=((0, 1),)
+        )
+        profile = compute_homomorphism_profile(
+            HomomorphismProfileRequest(
+                carrier_map=FiniteAlgebraCarrierMap(
+                    source=source, target=target, mapping=(0, 1)
+                )
+            )
+        )
+        payload = profile.model_dump(mode="json")
+        for key, value in (
+            ("operation", 1),
+            ("source_arguments", [2]),
+            ("operation_id", "other"),
+            ("target_output", 1),
+        ):
+            with pytest.raises(ValidationError, match="obstruction"):
+                type(profile).model_validate(
+                    payload | {"obstruction": payload["obstruction"] | {key: value}}
+                )
 
     def test_higher_arity_obstruction_uses_lexicographic_tuple_order(self) -> None:
         result = compute_homomorphism_profile(
@@ -790,6 +922,19 @@ class TestCongruence:
 # ---------------------------------------------------------------------------
 # Quotient
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "partition",
+    [((0,),), ((0,), ()), ((False,), (True,)), ((0,), (0, 1)), ((0,), (2,))],
+)
+def test_native_partition_operations_reject_invalid_carrier_partitions(
+    partition: tuple[tuple[int, ...], ...],
+) -> None:
+    algebra = _empty_signature_algebra(2, "x")
+    for operation in (congruence_check, quotient):
+        with pytest.raises(OperationDomainValidationError):
+            operation(algebra, partition)
 
 
 class TestQuotient:
@@ -968,17 +1113,12 @@ class TestValidation:
             CongruenceRequest(algebra=_boolean_algebra(), partition=partition)
 
     def test_equation_profile_rejects_work_before_enumeration(self) -> None:
-        algebra = FiniteAlgebra(
-            carrier=tuple(str(index) for index in range(10)),
-            operations=(),
-            tables=(),
-        )
-        term = _variable_term(0)
+        term = _large_dense_axis_term()
         request = EquationProfileRequest(
-            algebra=algebra,
+            algebra=_cyclic_addition_algebra(4),
             left=term,
             right=term,
-            variable_count=7,
+            variable_count=term.variable_count,
         )
         with pytest.raises(OperationDomainValidationError) as exc_info:
             compute_equation_profile(request)

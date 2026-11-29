@@ -5,8 +5,11 @@ from __future__ import annotations
 from itertools import product as iproduct
 from typing import Literal, TypedDict
 
+from pydantic_core import PydanticCustomError
+
 from jacobian.catalog.models import OperationDomainValidationError
 
+from ._evaluation import _evaluate_term_unchecked
 from ._models import (
     MAX_COUNTERMODEL_ORDER,
     MAX_COUNTERMODEL_SEARCH_WORK,
@@ -26,18 +29,18 @@ from ._models import (
     _congruence_work,
     _countermodel_table_total,
     _deduplicate_premises,
+    _partition_index,
 )
 from .values import (
-    ApplicationTerm,
     FiniteAlgebra,
     FiniteAlgebraCarrierMap,
     FiniteAlgebraHomomorphism,
     FlatTerm,
     OperationSymbol,
     UniversalAlgebraAdmissionError,
-    VariableTerm,
     _first_homomorphism_failure,
     _homomorphism_kernel_and_image,
+    _variable_support,
     require_term_for_algebra,
 )
 
@@ -85,12 +88,23 @@ def _admit_evaluate(
         )
 
 
+def _profile_work(size: int, left: FlatTerm, right: FlatTerm) -> int:
+    projections: int = size ** len(_variable_support(left, right))
+    return projections * (len(left.nodes) + len(right.nodes))
+
+
 def _admit_equation_profile(
     algebra: FiniteAlgebra,
     left: FlatTerm,
     right: FlatTerm,
     variable_count: int,
 ) -> None:
+    if type(variable_count) is not int or not 1 <= variable_count <= 8:
+        _reject(
+            location=("variable_count",),
+            code="variable_count_bound",
+            message="variable_count must be an integer between one and eight",
+        )
     for term in (left, right):
         try:
             require_term_for_algebra(term, algebra)
@@ -102,9 +116,7 @@ def _admit_equation_profile(
             code="variable_coverage",
             message="variable_count must cover every referenced variable",
         )
-    evaluation_work = len(algebra.carrier) ** variable_count * (
-        len(left.nodes) + len(right.nodes)
-    )
+    evaluation_work = _profile_work(len(algebra.carrier), left, right)
     if evaluation_work > MAX_ENUMERATION_WORK:
         _reject(
             location=("variable_count",),
@@ -206,9 +218,7 @@ def _admit_implication_countermodel(
                 code="variable_count_bound",
                 message="an equation may use at most eight variables",
             )
-        total_work += len(algebra.carrier) ** variable_count * (
-            len(equation.left.nodes) + len(equation.right.nodes)
-        )
+        total_work += _profile_work(len(algebra.carrier), equation.left, equation.right)
         variable_counts.append(variable_count)
     if total_work > MAX_ENUMERATION_WORK:
         _reject(
@@ -254,7 +264,13 @@ def _admit_partition(
     partition: tuple[tuple[int, ...], ...],
     *,
     quotient_request: bool,
-) -> None:
+) -> dict[int, int]:
+    try:
+        block_of = _partition_index(algebra, partition)
+    except PydanticCustomError as exc:
+        raise OperationDomainValidationError(
+            location=("partition",), code=exc.type, message=exc.message()
+        ) from exc
     congruence_work = _congruence_work(algebra)
     if congruence_work > MAX_ENUMERATION_WORK:
         _reject(
@@ -263,7 +279,7 @@ def _admit_partition(
             message="congruence check exceeds the operation work budget",
         )
     if not quotient_request:
-        return
+        return block_of
     quotient_size = len(partition)
     quotient_table_cells = sum(
         quotient_size**operation.arity for operation in algebra.operations
@@ -279,51 +295,7 @@ def _admit_partition(
             code="quotient_work_bound",
             message="quotient construction exceeds the operation work budget",
         )
-
-
-def _evaluate_node(
-    algebra: FiniteAlgebra,
-    term: FlatTerm,
-    assignment: dict[int, int],
-    n: int,
-    index: int,
-    memo: dict[int, int],
-) -> int:
-    if index in memo:
-        return memo[index]
-    node = term.nodes[index]
-    if isinstance(node, VariableTerm):
-        if node.variable_id not in assignment:
-            raise ValueError("incomplete assignment")
-        value = assignment[node.variable_id]
-        memo[index] = value
-        return value
-    if isinstance(node, ApplicationTerm):
-        args = [
-            _evaluate_node(algebra, term, assignment, n, c, memo) for c in node.children
-        ]
-        cell_index = 0
-        for arg in args:
-            cell_index = cell_index * n + arg
-        value = algebra.tables[node.operation][cell_index]
-        memo[index] = value
-        return value
-    raise RuntimeError("closed term union admitted an unknown node")
-
-
-def _evaluate_term_unchecked(
-    algebra: FiniteAlgebra, term: FlatTerm, assignment: dict[int, int]
-) -> int:
-    """Evaluate a term after the caller has completed source-bound admission."""
-
-    return _evaluate_node(
-        algebra,
-        term,
-        assignment,
-        len(algebra.carrier),
-        term.root,
-        {},
-    )
+    return block_of
 
 
 def evaluate_term(
@@ -434,36 +406,26 @@ def _equation_profile_unchecked(
     n = len(algebra.carrier)
     satisfying = 0
     first_counterassignment: EquationCounterexample | None = None
-    for values in iproduct(range(n), repeat=variable_count):
-        assignment = dict(enumerate(values))
+    support = _variable_support(left, right)
+    multiplicity = n ** (variable_count - len(support))
+    for values in iproduct(range(n), repeat=len(support)):
+        assignment = dict(zip(support, values, strict=True))
         lv = _evaluate_term_unchecked(algebra, left, assignment)
         rv = _evaluate_term_unchecked(algebra, right, assignment)
         if lv == rv:
-            satisfying += 1
-        else:
-            if first_counterassignment is None:
-                first_counterassignment = EquationCounterexample(
-                    assignment=tuple(values),
-                    left_value=lv,
-                    right_value=rv,
-                )
-    if satisfying == n**variable_count:
-        return EquationProfileResult(
-            algebra=algebra,
-            left=left,
-            right=right,
-            variable_count=variable_count,
-            status="HOLDS",
-            satisfying_count=satisfying,
-        )
-    if first_counterassignment is None:
-        raise RuntimeError("failed equation has no counterassignment")
+            satisfying += multiplicity
+        elif first_counterassignment is None:
+            first_counterassignment = EquationCounterexample(
+                assignment=tuple(assignment.get(i, 0) for i in range(variable_count)),
+                left_value=lv,
+                right_value=rv,
+            )
     return EquationProfileResult(
         algebra=algebra,
         left=left,
         right=right,
         variable_count=variable_count,
-        status="FAILS",
+        status="FAILS" if first_counterassignment is not None else "HOLDS",
         satisfying_count=satisfying,
         first_counterassignment=first_counterassignment,
     )
@@ -628,8 +590,11 @@ def _countermodel_search_work(
 
     def work_at_order(order: int) -> int:
         return sum(
-            order ** max(equation.left.variable_count, equation.right.variable_count)
-            * (len(equation.left.nodes) + len(equation.right.nodes))
+            _profile_work(
+                order,
+                equation.left,
+                equation.right,
+            )
             for equation in equations
         )
 
@@ -876,8 +841,8 @@ def congruence_check(
     A congruence theta satisfies: if x_j theta y_j for every argument j, then
     f(x_1,...,x_r) theta f(y_1,...,y_r) for every basic operation.
     """
-    _admit_partition(algebra, partition, quotient_request=False)
-    return _congruence_check_unchecked(algebra, partition)
+    block_of = _admit_partition(algebra, partition, quotient_request=False)
+    return _congruence_check_unchecked(algebra, partition, block_of)
 
 
 def verify_congruence(claim: CongruenceResult) -> bool:
@@ -896,15 +861,11 @@ def verify_congruence(claim: CongruenceResult) -> bool:
 
 
 def _congruence_check_unchecked(
-    algebra: FiniteAlgebra, partition: tuple[tuple[int, ...], ...]
+    algebra: FiniteAlgebra,
+    partition: tuple[tuple[int, ...], ...],
+    block_of: dict[int, int],
 ) -> CongruenceResult:
     n = len(algebra.carrier)
-    block_of: dict[int, int] = {}
-    for block_idx, block in enumerate(partition):
-        for elem in block:
-            block_of[elem] = block_idx
-    if len(block_of) != n:
-        raise RuntimeError("admitted partition must cover the carrier")
     result = _check_compatibility(algebra, partition, block_of, n)
     return (
         result
@@ -917,8 +878,8 @@ def quotient(
     algebra: FiniteAlgebra, partition: tuple[tuple[int, ...], ...]
 ) -> FiniteAlgebraHomomorphism:
     """Return the canonical quotient homomorphism ``A -> A/theta``."""
-    _admit_partition(algebra, partition, quotient_request=True)
-    check = _congruence_check_unchecked(algebra, partition)
+    block_of = _admit_partition(algebra, partition, quotient_request=True)
+    check = _congruence_check_unchecked(algebra, partition, block_of)
     if not check.is_congruence:
         _reject(
             location=("partition",),
@@ -926,10 +887,6 @@ def quotient(
             message="partition is not a congruence",
         )
     n = len(algebra.carrier)
-    block_of: dict[int, int] = {}
-    for block_idx, block in enumerate(partition):
-        for elem in block:
-            block_of[elem] = block_idx
     quotient_carrier = tuple(f"B{i}" for i in range(len(partition)))
     quotient_tables: list[tuple[int, ...]] = []
     for op_idx, symbol in enumerate(algebra.operations):

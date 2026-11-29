@@ -6,6 +6,7 @@ from typing import Any, NoReturn
 import pytest
 
 from jacobian._execution import OperationExecutionTimeoutError
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.finite_fields import (
     analyze_collisions,
     analyze_permutation,
@@ -49,6 +50,52 @@ def test_finite_map_verifiers_propagate_noncompletion(
     monkeypatch.setattr(operations, boundary, fail)
     with pytest.raises(error, match="injected operational failure"):
         verifier(claim)
+
+
+@pytest.mark.parametrize(
+    ("consume", "verify"),
+    [
+        (fiber_partition, operations.verify_fiber_partition),
+        (analyze_collisions, operations.verify_collisions),
+        (analyze_permutation, operations.verify_permutation),
+    ],
+)
+def test_native_map_decisions_require_a_complete_canonical_domain(
+    consume: Callable[..., Any],
+    verify: Callable[..., bool],
+) -> None:
+    field = finite_field(2, (1, 1, 1))
+    zero = element(field, (0, 0))
+    table = finite_map_table(finite_polynomial_map(finite_polynomial(field, (zero,))))
+    claim = consume(table)
+    reversed_table = table.model_copy(update={"entries": table.entries[::-1]})
+    repeated = table.model_copy(
+        update={"entries": (table.entries[0],) * len(table.entries)}
+    )
+    foreign = element(finite_field(3, (1, 0, 1)), (0, 0))
+    polynomial = table.map.polynomial.model_copy(update={"coefficients": (foreign,)})
+    wrong_map = table.map.model_copy(update={"polynomial": polynomial})
+    malformed_source = zero.model_copy(update={"coordinates": (0, 0, 0)})
+    candidates = [
+        reversed_table,
+        repeated,
+        table.model_copy(update={"map": wrong_map}),
+        table.model_copy(
+            update={"entries": ((malformed_source, zero), *table.entries[1:])}
+        ),
+    ]
+    for index in range(len(table.entries)):
+        candidates.append(
+            table.model_copy(
+                update={
+                    "entries": (*table.entries[:index], *table.entries[index + 1 :])
+                }
+            )
+        )
+    for candidate in candidates:
+        with pytest.raises(OperationDomainValidationError):
+            consume(candidate)
+        assert not verify(claim.model_copy(update={"table": candidate}))
 
 
 def test_paley_verifier_propagates_backend_failure(

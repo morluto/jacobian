@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from itertools import pairwise
+from itertools import pairwise, product
 
 import pytest
 from pydantic import ValidationError
@@ -25,13 +25,6 @@ def _graph(
     )
 
 
-def test_p3_path_number_1() -> None:
-    """P3 has path number 1."""
-    g = _graph(["a", "b", "c"], [("a", "b"), ("b", "c")])
-    result = compute_minimum_path_decomposition(g)
-    assert result.path_count == 1
-
-
 def test_k3_path_number_2() -> None:
     """K3 has path number 2: one length-2 path plus one remaining edge."""
     g = _graph(["a", "b", "c"], [("a", "b"), ("a", "c"), ("b", "c")])
@@ -39,38 +32,31 @@ def test_k3_path_number_2() -> None:
     assert result.path_count == 2
 
 
-def test_single_edge() -> None:
-    """A single edge has path number 1."""
-    g = _graph(["a", "b"], [("a", "b")])
-    result = compute_minimum_path_decomposition(g)
-    assert result.path_count == 1
+def test_increasing_trees_attain_the_odd_degree_lower_bound() -> None:
+    for size in range(1, 8):
+        vertices = tuple(str(i) for i in range(size))
+        for parents in product(*(range(i) for i in range(1, size))):
+            edges = tuple(
+                (vertices[parent], vertices[i]) for i, parent in enumerate(parents, 1)
+            )
+            graph = _graph(vertices, edges)
+            result = compute_minimum_path_decomposition(graph)
+            odd_vertices = sum(sum(v in edge for edge in edges) % 2 for v in vertices)
+            assert result.graph == graph
+            assert verify_path_decomposition(result)
+            assert result.path_count * 2 == odd_vertices
 
 
-def test_edgeless_graph() -> None:
-    """An edgeless graph has path number 0."""
-    g = _graph(["a", "b"], [])
-    result = compute_minimum_path_decomposition(g)
-    assert result.path_count == 0
-
-
-def test_path_replay() -> None:
-    """Every source edge appears in exactly one returned path."""
-    g = _graph(["a", "b", "c", "d"], [("a", "b"), ("b", "c"), ("c", "d")])
-    result = compute_minimum_path_decomposition(g)
-    all_edges = set()
-    for path in result.paths:
-        for i in range(len(path) - 1):
-            a, b = path[i], path[i + 1]
-            edge = (min(a, b), max(a, b))
-            assert edge not in all_edges
-            all_edges.add(edge)
-    assert all_edges == set(g.edges)
-
-
-def test_result_preserves_source() -> None:
-    g = _graph(["a", "b"], [("a", "b")])
-    result = compute_minimum_path_decomposition(g)
-    assert result.graph == g
+def test_forest_paths_compose_with_isolates_and_cyclic_components() -> None:
+    leaves = [f"v{i:03}" for i in range(255)]
+    star = _graph(["hub", *leaves], [("hub", v) for v in leaves])
+    result = compute_minimum_path_decomposition(star)
+    assert result.path_count == 128 and verify_path_decomposition(result)
+    vertices = ["a", "b", "c", "hub", "isolated", *leaves[:7]]
+    edges = [("a", "b"), ("b", "c"), ("a", "c"), *star.edges[:7]]
+    for graph in (_graph(vertices, edges), _graph(vertices[::-1], edges[::-1])):
+        result = compute_minimum_path_decomposition(graph)
+        assert result.path_count == 6 and verify_path_decomposition(result)
 
 
 def test_k5_search_uses_memoized_residual_states() -> None:

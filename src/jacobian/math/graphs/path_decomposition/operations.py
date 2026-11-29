@@ -1,4 +1,4 @@
-"""Minimum path decomposition kernel using exhaustive search."""
+"""Minimum edge partitions into simple paths."""
 
 from __future__ import annotations
 
@@ -21,12 +21,38 @@ MAX_CANDIDATE_EDGE_INCIDENCES = 1_000_000
 
 @dataclass(frozen=True, slots=True)
 class _PathSearchPlan:
-    adjacency: dict[str, set[str]]
-    candidate_checks_bound: int
+    cyclic_adjacency: dict[str, set[str]]
+    tree_paths: tuple[tuple[str, ...], ...]
 
 
-def _array_size(item_sizes: list[int]) -> int:
-    return 2 + max(len(item_sizes) - 1, 0) + sum(item_sizes)
+def _tree_paths(
+    component: set[str], adjacency: dict[str, set[str]]
+) -> list[tuple[str, ...]]:
+    """Pair incident edges, leaving one path endpoint at each odd vertex."""
+    successor: dict[tuple[str, str], str] = {}
+    endpoints: set[tuple[str, str]] = set()
+    for vertex in component:
+        neighbors = sorted(adjacency[vertex])
+        if len(neighbors) % 2:
+            endpoints.add((vertex, neighbors.pop()))
+        for index in range(0, len(neighbors), 2):
+            left, right = neighbors[index : index + 2]
+            successor[vertex, left] = right
+            successor[vertex, right] = left
+
+    paths = []
+    for start, neighbor in sorted(endpoints):
+        if (start, neighbor) not in endpoints:
+            continue
+        path = [start, neighbor]
+        # A trail following these pairings cannot close or revisit a vertex
+        # in a tree. Its other end is a different unmatched incidence.
+        while (following := successor.get((path[-1], path[-2]))) is not None:
+            path.append(following)
+        endpoints.remove((start, neighbor))
+        endpoints.remove((path[-1], path[-2]))
+        paths.append(tuple(path))
+    return paths
 
 
 def _reject(code: str, message: str) -> NoReturn:
@@ -42,13 +68,24 @@ def _admit_graph(graph: SimpleUndirectedGraph) -> _PathSearchPlan:
     vertex_count = len(graph.vertices)
     if vertex_count > MAX_VERTICES:
         _reject("too_many_vertices", f"at most {MAX_VERTICES} vertices are supported")
+    if len(graph.edges) > vertex_count * (vertex_count - 1) // 2:
+        _reject("invalid_graph", "a simple graph cannot have this many edges")
+    try:
+        SimpleUndirectedGraph.model_validate(dict(graph), strict=True)
+    except ValueError as exc:
+        raise OperationDomainValidationError(
+            location=("graph",),
+            code="path_decomposition.invalid_graph",
+            message="the source must be a canonical simple graph",
+        ) from exc
     adjacency: dict[str, set[str]] = {v: set() for v in graph.vertices}
     for left, right in graph.edges:
         adjacency[left].add(right)
         adjacency[right].add(left)
-    # Every simple path stays in one connected component and is an ordered
-    # sequence of at least two distinct vertices. Sum permutations per
-    # component to bound the DFS before it materializes a candidate.
+    # Components contribute independently to the minimum. Only cyclic
+    # components need candidate enumeration and residual search.
+    cyclic_adjacency: dict[str, set[str]] = {}
+    tree_paths: list[tuple[str, ...]] = []
     unseen = set(graph.vertices)
     path_bound = 0
     while unseen:
@@ -60,6 +97,10 @@ def _admit_graph(graph: SimpleUndirectedGraph) -> _PathSearchPlan:
                 unseen.remove(neighbor)
                 component.add(neighbor)
                 frontier.append(neighbor)
+        if sum(len(adjacency[v]) for v in component) == 2 * (len(component) - 1):
+            tree_paths.extend(_tree_paths(component, adjacency))
+            continue
+        cyclic_adjacency.update((v, adjacency[v]) for v in component)
         maximum_degree = max(len(adjacency[vertex]) for vertex in component)
         walks_at_length = len(component) * maximum_degree
         for _length in range(2, len(component) + 1):
@@ -75,8 +116,8 @@ def _admit_graph(graph: SimpleUndirectedGraph) -> _PathSearchPlan:
             "the exact path search exceeds its bounded work envelope",
         )
     return _PathSearchPlan(
-        adjacency=adjacency,
-        candidate_checks_bound=MAX_SEARCH_STATES,
+        cyclic_adjacency=cyclic_adjacency,
+        tree_paths=tuple(sorted(tree_paths)),
     )
 
 
@@ -86,15 +127,17 @@ def compute_minimum_path_decomposition(
     """Return the exact minimum path number and a realizing partition.
 
     The path number p(G) is the minimum number of edge-disjoint simple
-    paths whose union is E(G). Uses exhaustive search over edge partitions.
+    paths whose union is E(G). Tree components attain the odd-degree bound;
+    cyclic components use bounded exact search.
     """
     plan = _admit_graph(graph)
-    edges = list(graph.edges)
-    if not edges:
-        return PathDecompositionResult._from_kernel(graph=graph, path_count=0, paths=())
+    if not plan.cyclic_adjacency:
+        return PathDecompositionResult._from_kernel(
+            graph=graph, path_count=len(plan.tree_paths), paths=plan.tree_paths
+        )
 
     candidate_sets, candidate_incidences = _find_all_simple_paths(
-        plan.adjacency, candidate_limit=MAX_SEARCH_STATES
+        plan.cyclic_adjacency, candidate_limit=MAX_SEARCH_STATES
     )
     candidates = tuple(
         sorted(
@@ -102,26 +145,27 @@ def compute_minimum_path_decomposition(
             key=lambda path: (-len(path), tuple(sorted(path))),
         )
     )
-    edge_set = frozenset(edges)
+    edge_set = frozenset(
+        edge for edge in graph.edges if edge[0] in plan.cyclic_adjacency
+    )
     best = _minimum_cover(
         edge_set,
         candidates,
         candidate_incidences=candidate_incidences,
-        candidate_checks_bound=plan.candidate_checks_bound,
+        candidate_checks_bound=MAX_SEARCH_STATES,
     )
 
     if best is None:
         raise RuntimeError("single-edge paths did not realize an admitted graph")
 
-    path_vertices = []
-    for path_edges in best:
-        vertices = _path_to_vertices(path_edges)
-        if vertices:
-            path_vertices.append(tuple(vertices))
+    path_vertices = (
+        *plan.tree_paths,
+        *(tuple(_path_to_vertices(path_edges)) for path_edges in best),
+    )
     return PathDecompositionResult._from_kernel(
         graph=graph,
-        path_count=len(best),
-        paths=tuple(path_vertices),
+        path_count=len(path_vertices),
+        paths=path_vertices,
     )
 
 

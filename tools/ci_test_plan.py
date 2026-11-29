@@ -248,6 +248,8 @@ def _classify_math_path(path: str, repository: Path) -> PathDecision:
         selected = _math_owner_tests(path, repository)
         if selected is None:
             return _complete_decision(f"math owner has no explicit test root: {path}")
+        if PurePosixPath(path).name == "__init__.py":
+            selected = (*selected, "tests/math/public_api/test_namespace.py")
         public_contract = _is_public_math_path(path)
         python_lanes: tuple[str, ...] = ("dispatch",) if public_contract else ()
         if PurePosixPath(path).parent.as_posix() in _INTEGRATION_MATH_OWNERS:

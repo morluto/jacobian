@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from jacobian._execution import (
-    OperationResourceExhaustedError,
     OperationWorkLedger,
     request_checkpoint,
 )
@@ -24,12 +23,15 @@ from jacobian.math.graphs.morphisms._models import (
     GraphVertexMap,
     HomomorphismCheckResult,
     SubgraphPatternFindResult,
-    _cycle_source_edges,
     _first_homomorphism_obstruction,
     _validate_cycle_witness,
     _validate_embedding_witness,
 )
-from jacobian.math.graphs.values import SimpleUndirectedGraph
+from jacobian.math.graphs.values import (
+    MAX_ENCODED_SIMPLE_GRAPH_EDGES,
+    MAX_ENCODED_SIMPLE_GRAPH_VERTICES,
+    SimpleUndirectedGraph,
+)
 
 __all__ = [
     "fixed_length_cycle",
@@ -76,14 +78,16 @@ def _admit_cycle_request(graph: SimpleUndirectedGraph, length: int) -> None:
     _admit_cycle_retained(graph, length)
 
 
-def _admit_complete_cycle_search(adjacency: list[set[int]], length: int) -> None:
+def _admit_complete_cycle_search(adjacency: tuple[set[int], ...], length: int) -> None:
     """Admit every charged DFS prefix needed for a negative decision."""
 
-    maximum_degree = max(map(len, adjacency), default=0)
+    # DFS starts at the smallest vertex, so each undirected edge supplies
+    # only one first extension. Later steps cannot revisit the previous
+    # vertex or any of the other vertices already in this path.
+    forward_neighbors = max(0, max(map(len, adjacency), default=0) - 1)
+    paths_at_depth = sum(map(len, adjacency)) // 2
     work = 0
-    paths_at_depth = len(adjacency)
-    for _ in range(1, length):
-        paths_at_depth *= maximum_degree
+    for depth in range(1, length):
         work += paths_at_depth
         if work > MAX_CYCLE_SEARCH_PATHS:
             raise OperationResourceAdmissionError(
@@ -94,6 +98,7 @@ def _admit_complete_cycle_search(adjacency: list[set[int]], length: int) -> None
                     f"{MAX_CYCLE_SEARCH_PATHS}-path work budget"
                 ),
             )
+        paths_at_depth *= min(forward_neighbors, len(adjacency) - depth - 1)
 
 
 def _admit_cycle_retained(graph: SimpleUndirectedGraph, length: int) -> None:
@@ -192,9 +197,9 @@ def verify_homomorphism_check(claim: HomomorphismCheckResult) -> bool:
         return False
 
 
-def _canonical_label_adjacency(
+def _label_adjacency(
     vertices: tuple[str, ...], edges: tuple[tuple[str, str], ...]
-) -> tuple[dict[str, int], list[set[int]]]:
+) -> tuple[set[int], ...]:
     """Map labels to indices and build integer adjacency for search."""
     index = {label: i for i, label in enumerate(vertices)}
     n = len(vertices)
@@ -204,23 +209,17 @@ def _canonical_label_adjacency(
         v = index[v_label]
         adj[u].add(v)
         adj[v].add(u)
-    return index, adj
+    return tuple(adj)
 
 
-def _find_cycle_of_length(
-    vertices: tuple[str, ...],
-    adjacency: list[set[int]],
-    length: int,
-    *,
-    max_search_paths: int = MAX_CYCLE_SEARCH_PATHS,
+def _decide_cycle_indices(
+    graph: SimpleUndirectedGraph, length: int
 ) -> tuple[int, ...] | None:
-    """Return one simple cycle of exactly ``length`` vertices, or ``None``.
-
-    Exhaustive search over vertex indices with a runtime path-count budget.
-    """
-    adj = adjacency
-    n = len(vertices)
-    ledger = OperationWorkLedger(max_search_paths)
+    """Continue the witness search in place once its exhaustive bound is admitted."""
+    adj = _label_adjacency(graph.vertices, graph.edges)
+    n = len(adj)
+    ledger = OperationWorkLedger(MAX_CYCLE_SEARCH_PATHS)
+    presolve_limit = min(_WITNESS_PRESOLVE_WORK, ledger.limit)
     request_checkpoint("before fixed-length cycle search")
 
     # To avoid reporting rotations, fix the smallest vertex of the cycle as the
@@ -235,6 +234,8 @@ def _find_cycle_of_length(
         for nxt in range(start + 1, n):
             if nxt not in adj[last] or nxt in path:
                 continue
+            if ledger.consumed == presolve_limit:
+                _admit_complete_cycle_search(adj, length)
             ledger.charge()
             if ledger.consumed % 1024 == 0:
                 request_checkpoint("during fixed-length cycle search")
@@ -249,29 +250,6 @@ def _find_cycle_of_length(
         if dfs(start, start):
             return tuple(path)
     return None
-
-
-def _decide_cycle_indices(
-    graph: SimpleUndirectedGraph, length: int
-) -> tuple[int, ...] | None:
-    """Run a bounded witness presolve, then an admitted complete search."""
-
-    _, adjacency = _canonical_label_adjacency(graph.vertices, graph.edges)
-    try:
-        return _find_cycle_of_length(
-            graph.vertices,
-            adjacency,
-            length,
-            max_search_paths=min(_WITNESS_PRESOLVE_WORK, MAX_CYCLE_SEARCH_PATHS),
-        )
-    except OperationResourceExhaustedError:
-        _admit_complete_cycle_search(adjacency, length)
-        return _find_cycle_of_length(
-            graph.vertices,
-            adjacency,
-            length,
-            max_search_paths=MAX_CYCLE_SEARCH_PATHS,
-        )
 
 
 def fixed_length_cycle(
@@ -304,15 +282,71 @@ def fixed_length_cycle(
     )
 
 
+def _claim_graph_characters(graph: SimpleUndirectedGraph) -> int | None:
+    """Count retained labels for a valid bounded native graph."""
+    if (
+        type(graph) is not SimpleUndirectedGraph
+        or type(getattr(graph, "vertices", None)) is not tuple
+        or len(graph.vertices) > MAX_ENCODED_SIMPLE_GRAPH_VERTICES
+        or type(getattr(graph, "edges", None)) is not tuple
+        or len(graph.edges) > MAX_ENCODED_SIMPLE_GRAPH_EDGES
+    ):
+        return None
+    if any(type(v) is not str for v in graph.vertices) or any(
+        type(edge) is not tuple
+        or len(edge) != 2
+        or type(edge[0]) is not str
+        or type(edge[1]) is not str
+        for edge in graph.edges
+    ):
+        return None
+    # The graph alone already appears in the retained value. Check its
+    # character cost before validating Unicode or hashing its labels.
+    characters = _graph_label_characters(graph)
+    if characters > MAX_MORPHISM_RETAINED_LABEL_CHARACTERS:
+        return None
+    SimpleUndirectedGraph.model_validate(vars(graph), strict=True)
+    return characters
+
+
+def _claim_witness_fits(
+    witness: tuple[str, ...], size: int, graph_characters: int
+) -> bool:
+    """Admit the supplied labels before checking membership or uniqueness."""
+    return (
+        len(witness) == size
+        and all(type(label) is str for label in witness)
+        and graph_characters + sum(map(len, witness))
+        <= MAX_MORPHISM_RETAINED_LABEL_CHARACTERS
+    )
+
+
 def verify_fixed_length_cycle(claim: FixedLengthCycleResult) -> bool:
     """Verify a serialized cycle decision and its optional witness."""
     try:
-        vertex_set, edge_set = _cycle_source_edges(claim.graph)
+        if (
+            type(claim) is not FixedLengthCycleResult
+            or not {"graph", "decision", "length", "cycle"} <= vars(claim).keys()
+            or type(claim.decision) is not str
+            or type(claim.length) is not int
+            or claim.length < 3
+            or type(claim.cycle) is not tuple
+        ):
+            return False
+        graph_characters = _claim_graph_characters(claim.graph)
+        if graph_characters is None or claim.length > len(claim.graph.vertices):
+            return False
         if claim.decision == "EXISTS":
-            _admit_cycle_retained(claim.graph, claim.length)
-            _validate_cycle_witness(claim.cycle, claim.length, vertex_set, edge_set)
+            if not _claim_witness_fits(claim.cycle, claim.length, graph_characters):
+                return False
+            _validate_cycle_witness(
+                claim.cycle,
+                claim.length,
+                set(claim.graph.vertices),
+                set(claim.graph.edges),
+            )
             return True
-        if claim.cycle:
+        if claim.decision != "DOES_NOT_EXIST" or claim.cycle:
             return False
         _admit_cycle_request(claim.graph, claim.length)
         return _decide_cycle_indices(claim.graph, claim.length) is None
@@ -336,47 +370,6 @@ def _candidate_preserves_pattern_edges(
     return True
 
 
-def _backtrack_subgraph_embedding(
-    position: int,
-    pattern_order: tuple[int, ...],
-    pattern_adj: tuple[tuple[int, ...], ...],
-    candidate_domains: tuple[tuple[int, ...], ...],
-    host_adj: tuple[set[int], ...],
-    vertex_map_idx: list[int],
-    used_host_idx: set[int],
-    ledger: OperationWorkLedger,
-) -> bool:
-    if position == len(pattern_order):
-        return True
-    pattern_idx = pattern_order[position]
-    for host_idx in candidate_domains[pattern_idx]:
-        ledger.charge()
-        if ledger.consumed % 1024 == 0:
-            request_checkpoint("during subgraph-pattern search")
-        if host_idx in used_host_idx:
-            continue
-        if not _candidate_preserves_pattern_edges(
-            host_idx, pattern_idx, pattern_adj, vertex_map_idx, host_adj
-        ):
-            continue
-        vertex_map_idx[pattern_idx] = host_idx
-        used_host_idx.add(host_idx)
-        if _backtrack_subgraph_embedding(
-            position + 1,
-            pattern_order,
-            pattern_adj,
-            candidate_domains,
-            host_adj,
-            vertex_map_idx,
-            used_host_idx,
-            ledger,
-        ):
-            return True
-        used_host_idx.discard(host_idx)
-        vertex_map_idx[pattern_idx] = -1
-    return False
-
-
 @dataclass(frozen=True)
 class _SubgraphSearchPlan:
     pattern_order: tuple[int, ...]
@@ -398,46 +391,30 @@ def _build_subgraph_search_plan(
     # cost must be index work rather than label-length-dependent string
     # comparisons, which long shared-prefix labels would multiply into an
     # unbounded admitted run.
-    _, host_adj = _canonical_label_adjacency(host_vertices, host_edges)
-    p_n = len(pattern_vertices)
-    pattern_index = {label: i for i, label in enumerate(pattern_vertices)}
-    # Map pattern vertex label -> degree for ordering.
-    pattern_degree: dict[str, int] = dict.fromkeys(pattern_vertices, 0)
-    for u, v in pattern_edges:
-        pattern_degree[u] += 1
-        pattern_degree[v] += 1
+    host_adj = _label_adjacency(host_vertices, host_edges)
+    pattern_adj = _label_adjacency(pattern_vertices, pattern_edges)
     pattern_order = tuple(
-        sorted(range(p_n), key=lambda i: -pattern_degree[pattern_vertices[i]])
+        sorted(range(len(pattern_adj)), key=lambda i: -len(pattern_adj[i]))
     )
-    # Pattern edges as pairs of indices in pattern vertex order.
-    pattern_edge_idx = tuple(
-        (pattern_index[u], pattern_index[v]) for u, v in pattern_edges
-    )
-    # Pattern adjacency for quick neighbor checks.
-    pattern_adj: list[list[int]] = [[] for _ in range(p_n)]
-    for u_idx, v_idx in pattern_edge_idx:
-        pattern_adj[u_idx].append(v_idx)
-        pattern_adj[v_idx].append(u_idx)
     candidate_domains = tuple(
         tuple(
             host_idx
             for host_idx, neighbors in enumerate(host_adj)
             if len(neighbors) >= len(pattern_adj[pattern_idx])
         )
-        for pattern_idx in range(p_n)
+        for pattern_idx in range(len(pattern_adj))
     )
     return _SubgraphSearchPlan(
         pattern_order=pattern_order,
-        pattern_adjacency=tuple(tuple(row) for row in pattern_adj),
+        pattern_adjacency=tuple(tuple(sorted(row)) for row in pattern_adj),
         candidate_domains=candidate_domains,
-        host_adjacency=tuple(host_adj),
+        host_adjacency=host_adj,
     )
 
 
 def _admit_complete_subgraph_search(plan: _SubgraphSearchPlan) -> None:
     """Admit every candidate scan in the degree-filtered search plan."""
 
-    host_size = len(plan.host_adjacency)
     partial_assignments = 1
     work = 0
     for depth, pattern_index in enumerate(plan.pattern_order):
@@ -452,32 +429,9 @@ def _admit_complete_subgraph_search(plan: _SubgraphSearchPlan) -> None:
                     f"{MAX_SUBGRAPH_CANDIDATE_CHECKS}-candidate work budget"
                 ),
             )
-        partial_assignments *= min(domain_size, host_size - depth)
-
-
-def _find_subgraph_embedding(
-    plan: _SubgraphSearchPlan,
-    max_candidate_checks: int = MAX_SUBGRAPH_CANDIDATE_CHECKS,
-) -> tuple[int, ...] | None:
-    """Return host indices ordered by pattern vertex order, or ``None``."""
-
-    ledger = OperationWorkLedger(max_candidate_checks)
-    request_checkpoint("before subgraph-pattern search")
-    vertex_map_idx: list[int] = [-1] * len(plan.pattern_order)
-    used_host_idx: set[int] = set()
-
-    if _backtrack_subgraph_embedding(
-        0,
-        plan.pattern_order,
-        plan.pattern_adjacency,
-        plan.candidate_domains,
-        plan.host_adjacency,
-        vertex_map_idx,
-        used_host_idx,
-        ledger,
-    ):
-        return tuple(vertex_map_idx)
-    return None
+        # Domains are nested in search order (decreasing degree threshold).
+        # Every previous image consumes one of this row's candidates.
+        partial_assignments *= domain_size - depth
 
 
 def _decide_subgraph_embedding(
@@ -488,24 +442,45 @@ def _decide_subgraph_embedding(
     plan = _build_subgraph_search_plan(
         pattern.vertices, pattern.edges, host.vertices, host.edges
     )
-    candidate_union = {
-        host_index for domain in plan.candidate_domains for host_index in domain
-    }
-    if len(candidate_union) < len(plan.pattern_order):
+    # For nested domains Hall's condition is exactly the prefix size test.
+    if any(
+        len(plan.candidate_domains[index]) <= depth
+        for depth, index in enumerate(plan.pattern_order)
+    ):
         return None
-    try:
-        return _find_subgraph_embedding(
-            plan,
-            max_candidate_checks=min(
-                _WITNESS_PRESOLVE_WORK, MAX_SUBGRAPH_CANDIDATE_CHECKS
-            ),
-        )
-    except OperationResourceExhaustedError:
-        _admit_complete_subgraph_search(plan)
-        return _find_subgraph_embedding(
-            plan,
-            max_candidate_checks=MAX_SUBGRAPH_CANDIDATE_CHECKS,
-        )
+    ledger = OperationWorkLedger(MAX_SUBGRAPH_CANDIDATE_CHECKS)
+    presolve_limit = min(_WITNESS_PRESOLVE_WORK, ledger.limit)
+    request_checkpoint("before subgraph-pattern search")
+    images = [-1] * len(plan.pattern_order)
+    used: set[int] = set()
+
+    def extend(position: int) -> bool:
+        if position == len(plan.pattern_order):
+            return True
+        pattern_index = plan.pattern_order[position]
+        for host_index in plan.candidate_domains[pattern_index]:
+            if ledger.consumed == presolve_limit:
+                _admit_complete_subgraph_search(plan)
+            ledger.charge()
+            if ledger.consumed % 1024 == 0:
+                request_checkpoint("during subgraph-pattern search")
+            if host_index in used or not _candidate_preserves_pattern_edges(
+                host_index,
+                pattern_index,
+                plan.pattern_adjacency,
+                images,
+                plan.host_adjacency,
+            ):
+                continue
+            images[pattern_index] = host_index
+            used.add(host_index)
+            if extend(position + 1):
+                return True
+            used.remove(host_index)
+            images[pattern_index] = -1
+        return False
+
+    return tuple(images) if extend(0) else None
 
 
 def subgraph_pattern_find(
@@ -539,11 +514,27 @@ def subgraph_pattern_find(
 def verify_subgraph_pattern_find(claim: SubgraphPatternFindResult) -> bool:
     """Verify a serialized embedding decision and its optional witness."""
     try:
+        if (
+            type(claim) is not SubgraphPatternFindResult
+            or not {"pattern", "host", "decision", "vertex_map"} <= vars(claim).keys()
+            or type(claim.decision) is not str
+            or type(claim.vertex_map) is not tuple
+        ):
+            return False
+        pattern_characters = _claim_graph_characters(claim.pattern)
+        host_characters = _claim_graph_characters(claim.host)
+        if pattern_characters is None or host_characters is None:
+            return False
         if claim.decision == "EXISTS":
-            _admit_subgraph_retained(claim.pattern, claim.host)
+            if not _claim_witness_fits(
+                claim.vertex_map,
+                len(claim.pattern.vertices),
+                pattern_characters + host_characters,
+            ):
+                return False
             _validate_embedding_witness(claim.pattern, claim.host, claim.vertex_map)
             return True
-        if claim.vertex_map:
+        if claim.decision != "DOES_NOT_EXIST" or claim.vertex_map:
             return False
         _admit_subgraph_request(claim.pattern, claim.host)
         return _decide_subgraph_embedding(claim.pattern, claim.host) is None

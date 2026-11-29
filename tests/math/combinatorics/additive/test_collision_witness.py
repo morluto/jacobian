@@ -1,7 +1,8 @@
 """A collision is a source-checkable equality of two ordered differences."""
 
 import json
-from collections import Counter, defaultdict
+from collections import defaultdict
+from itertools import permutations
 
 import pytest
 from pydantic import ValidationError
@@ -42,32 +43,18 @@ def _source_oracle(
     return dict(groups)
 
 
-def test_square_witness_contains_both_source_pairs_and_difference() -> None:
-    result = _profile(*_SQUARE)
-    witness = result.first_collision
-    assert witness is not None
-    assert witness.difference.as_int_tuple() == (-1, 0)
-    assert tuple((p.left_index, p.right_index) for p in witness.pairs) == (
-        (0, 1),
-        (2, 3),
-    )
-    for pair in witness.pairs:
-        left = result.vectors.vectors[pair.left_index].as_int_tuple()
-        right = result.vectors.vectors[pair.right_index].as_int_tuple()
-        assert tuple(a - b for a, b in zip(left, right, strict=True)) == (-1, 0)
-
-
 @pytest.mark.parametrize(
     "source",
     [
-        _SQUARE,
-        ((0,), (1,), (2,)),
+        *(
+            source
+            for points in (_SQUARE, ((0,), (1,), (2,), (3,)))
+            for size in range(1, len(points) + 1)
+            for source in permutations(points, size)
+        ),
         ((0,), (1,), (2,), (3,), (4,)),
         ((4,), (1,), (3,), (0,), (2,)),
         ((0,), (1,), (3,), (10,), (11,), (13,)),
-        ((0, 0), (1, 0), (0, 1)),
-        ((0,), (1,), (3,)),
-        ((9, -2),),
         ((-999999,), (0,), (999999,)),
     ],
 )
@@ -76,17 +63,18 @@ def test_profile_and_first_collision_match_independent_source_oracle(
 ) -> None:
     result = _profile(*source)
     groups = _source_oracle(source)
-    expected_counts = Counter(
-        {difference: len(pairs) for difference, pairs in groups.items()}
+    assert [entry.difference.as_int_tuple() for entry in result.entries] == sorted(
+        groups
     )
-    actual_counts = Counter(
-        {
-            entry.difference.as_int_tuple(): entry.multiplicity
-            for entry in result.entries
-        }
-    )
-    assert actual_counts == expected_counts
-    assert sum(expected_counts.values()) == len(source) * (len(source) - 1)
+    for entry in result.entries:
+        expected = groups[entry.difference.as_int_tuple()]
+        assert entry.multiplicity == len(expected)
+        assert [(pair.left_index, pair.right_index) for pair in entry.pairs] == expected
+    assert result.dimension == len(source[0])
+    assert result.set_size == len(source)
+    assert result.total_ordered_pairs == len(source) * (len(source) - 1)
+    assert result.support_size == len(groups)
+    assert result.max_multiplicity == max(map(len, groups.values()), default=0)
     assert result.vectors.vectors == tuple(IntegerVector(coordinates=v) for v in source)
     repeated = sorted(
         difference for difference, pairs in groups.items() if len(pairs) > 1
@@ -102,16 +90,6 @@ def test_profile_and_first_collision_match_independent_source_oracle(
             sorted(groups[repeated[0]])[:2]
         )
     assert verify_ordered_difference_profile(result)
-
-
-def test_three_term_progression_witness_may_share_an_endpoint() -> None:
-    witness = _profile((0,), (1,), (2,)).first_collision
-    assert witness is not None
-    assert witness.difference.as_int_tuple() == (-1,)
-    assert tuple((p.left_index, p.right_index) for p in witness.pairs) == (
-        (0, 1),
-        (1, 2),
-    )
 
 
 def test_complete_collision_survives_json_round_trip() -> None:

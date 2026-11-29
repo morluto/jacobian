@@ -41,17 +41,6 @@ def _run_ordered(
 
 
 class TestOrderedDifferenceProfile:
-    def test_three_points_2d(self) -> None:
-        """Three points in Z^2 with known differences."""
-        req = _request((0, 0), (1, 0), (0, 1))
-        result = _run_ordered(req)
-        assert result.dimension == 2
-        assert result.set_size == 3
-        assert result.total_ordered_pairs == 6  # 3*2
-        assert result.support_size > 0
-        for entry in result.entries:
-            assert entry.multiplicity == len(entry.pairs)
-
     def test_small_set_is_admitted_in_nine_dimensions(self) -> None:
         zero = (0,) * 9
         first = (1,) + (0,) * 8
@@ -81,57 +70,13 @@ class TestOrderedDifferenceProfile:
             == "additive_combinatorics.ordered_difference_work_exceeded"
         )
 
-    def test_no_repeated(self) -> None:
-        """A Sidon set has no repeated differences."""
-        req = _request((0, 0, 0), (1, 0, 0), (0, 1, 0))
-        result = _run_ordered(req)
-        for entry in result.entries:
-            for pair in entry.pairs:
-                assert pair.left_index != pair.right_index
-
-    def test_repeated_difference(self) -> None:
-        """Four points forming a parallelogram have repeated differences."""
-        req = _request((0, 0), (1, 0), (0, 1), (1, 1))
-        result = _run_ordered(req)
-        assert result.has_repeated_difference
-        assert result.first_collision is not None
-        assert result.max_multiplicity >= 2
-
-    def test_total_pairs_formula(self) -> None:
-        """Total ordered pairs must equal |A|(|A|-1)."""
-        req = _request((0, 0), (1, 0), (2, 0), (3, 0))
-        result = _run_ordered(req)
-        assert result.total_ordered_pairs == 4 * 3
-
-    def test_single_point(self) -> None:
-        """A single point has no differences."""
-        req = _request((1, 2))
-        result = _run_ordered(req)
-        assert result.total_ordered_pairs == 0
-        assert result.support_size == 0
-        assert result.entries == ()
-        assert not result.has_repeated_difference
-
-    def test_one_dimensional(self) -> None:
-        """One-dimensional vectors work correctly."""
-        req = _request((0,), (1,), (2,))
-        result = _run_ordered(req)
-        assert result.dimension == 1
-        assert result.total_ordered_pairs == 6  # 3*2
-
     def test_mismatched_dimensions_rejected(self) -> None:
-        """Vectors with different dimensions should raise."""
-        with pytest.raises(ValidationError):
-            OrderedDifferenceProfileRequest.model_validate(
-                {
-                    "vectors": {
-                        "vectors": [
-                            {"coordinates": ["0", "0"]},
-                            {"coordinates": ["1"]},
-                        ]
-                    }
-                }
-            )
+        with pytest.raises(ValidationError) as exc_info:
+            _request((0, 0), (1,))
+        assert (
+            error_code(exc_info.value)
+            == "additive_combinatorics.require_uniform_distinct_bounded"
+        )
 
     def test_translation_invariance(self) -> None:
         base = _run_ordered(_request((0, 0), (1, 0), (0, 1)))
@@ -226,40 +171,6 @@ class TestOrderedDifferenceProfile:
         )
         with pytest.raises(ValidationError):
             OrderedDifferenceProfileResult.model_validate_json(json.dumps(payload))
-
-    def test_verifier_rejects_boolean_first_collision_index_from_model_copy(
-        self,
-    ) -> None:
-        result = _run_ordered(_request((0, 0), (1, 0), (0, 1), (1, 1)))
-        assert result.first_collision is not None
-        forged_pair = result.first_collision.pairs[0].model_copy(
-            update={"right_index": True}
-        )
-        collision = result.first_collision.model_copy(
-            update={"pairs": (forged_pair, result.first_collision.pairs[1])}
-        )
-        forged = result.model_copy(update={"first_collision": collision})
-
-        assert not verify_ordered_difference_profile(forged)
-
-    def test_first_collision_is_canonical_minimum_two_pairs(self) -> None:
-        """The witness includes the first difference and its first two pairs."""
-        req = _request((0, 0), (1, 0), (0, 1), (1, 1), (3, 2))
-        result = _run_ordered(req)
-        assert result.has_repeated_difference
-        first_repeated = next(e for e in result.entries if e.multiplicity > 1)
-        expected = tuple(
-            (p.left_index, p.right_index) for p in first_repeated.pairs[:2]
-        )
-        assert result.first_collision is not None
-        assert result.first_collision.difference == first_repeated.difference
-        assert (
-            tuple(
-                (pair.left_index, pair.right_index)
-                for pair in result.first_collision.pairs
-            )
-            == expected
-        )
 
     def test_request_coordinate_bound_enforced_before_integer_conversion(self) -> None:
         """A seven-digit coordinate must fail the domain digit bound on the

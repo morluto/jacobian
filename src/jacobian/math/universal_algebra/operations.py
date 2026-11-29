@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from itertools import product as iproduct
+from typing import Literal, TypedDict
 
 from jacobian.catalog.models import OperationDomainValidationError
 
@@ -23,6 +24,8 @@ from ._models import (
     MagmaEquation,
     SubalgebraResult,
     _congruence_work,
+    _countermodel_table_total,
+    _deduplicate_premises,
 )
 from .values import (
     ApplicationTerm,
@@ -162,18 +165,6 @@ def _require_implication_input_types(
                 code="equation_terms_type",
                 message="equation terms must be FlatTerm values",
             )
-
-
-def _deduplicate_premises(
-    premises: tuple[MagmaEquation, ...],
-) -> tuple[MagmaEquation, ...]:
-    """Retain the first occurrence of each premise equation."""
-
-    unique: list[MagmaEquation] = []
-    for premise in premises:
-        if premise not in unique:
-            unique.append(premise)
-    return tuple(unique)
 
 
 def _admit_implication_countermodel(
@@ -670,13 +661,25 @@ def _magma_table_algebra(order: int, cells: tuple[int, ...]) -> FiniteAlgebra:
     )
 
 
-def _countermodel_table_total(min_order: int, max_order: int) -> int:
-    """Return the exact admitted table count across the declared orders.
+class _SearchPrefix(TypedDict):
+    tables_examined: int
+    orders_complete: tuple[int, ...]
 
-    Every order contributes ``n^(n^2)`` tables.
-    """
 
-    return sum(order ** (order * order) for order in range(min_order, max_order + 1))
+class _FoundCountermodel(_SearchPrefix):
+    status: Literal["FOUND"]
+    order: int
+    certificate: ImplicationCountermodelCheckResult
+
+
+class _SpentBudget(_SearchPrefix):
+    status: Literal["UNKNOWN"]
+    current_order: int
+    stop_reason: Literal["TABLE_BUDGET_EXHAUSTED"]
+
+
+class _ExhaustedOrders(_SearchPrefix):
+    status: Literal["EXHAUSTED_UP_TO_BOUND"]
 
 
 def countermodel_find(
@@ -702,22 +705,34 @@ def countermodel_find(
     """
 
     _admit_countermodel_find(premises, target, min_order, max_order, table_budget)
-    total = _countermodel_table_total(min_order, max_order)
+    outcome = _search_magma_tables(premises, target, min_order, max_order, table_budget)
+    return CountermodelFindResult.model_construct(
+        premises=premises,
+        target=target,
+        min_order=min_order,
+        max_order=max_order,
+        table_budget=table_budget,
+        total_tables=_countermodel_table_total(min_order, max_order),
+        **outcome,
+    )
+
+
+def _search_magma_tables(
+    premises: tuple[MagmaEquation, ...],
+    target: MagmaEquation,
+    min_order: int,
+    max_order: int,
+    table_budget: int,
+) -> _FoundCountermodel | _SpentBudget | _ExhaustedOrders:
     examined = 0
-    orders_complete: list[int] = []
     for order in range(min_order, max_order + 1):
+        completed = tuple(range(min_order, order))
         for cells in iproduct(range(order), repeat=order * order):
-            if examined >= table_budget:
-                return CountermodelFindResult._from_kernel(
-                    premises=premises,
-                    target=target,
-                    min_order=min_order,
-                    max_order=max_order,
-                    table_budget=table_budget,
+            if examined == table_budget:
+                return _SpentBudget(
                     status="UNKNOWN",
-                    orders_complete=tuple(orders_complete),
+                    orders_complete=completed,
                     tables_examined=examined,
-                    total_tables=total,
                     current_order=order,
                     stop_reason="TABLE_BUDGET_EXHAUSTED",
                 )
@@ -726,30 +741,17 @@ def countermodel_find(
             )
             examined += 1
             if certificate.is_countermodel:
-                return CountermodelFindResult._from_kernel(
-                    premises=premises,
-                    target=target,
-                    min_order=min_order,
-                    max_order=max_order,
-                    table_budget=table_budget,
+                return _FoundCountermodel(
                     status="FOUND",
-                    orders_complete=tuple(orders_complete),
+                    orders_complete=completed,
+                    tables_examined=examined,
                     order=order,
                     certificate=certificate,
-                    tables_examined=examined,
-                    total_tables=total,
                 )
-        orders_complete.append(order)
-    return CountermodelFindResult._from_kernel(
-        premises=premises,
-        target=target,
-        min_order=min_order,
-        max_order=max_order,
-        table_budget=table_budget,
+    return _ExhaustedOrders(
         status="EXHAUSTED_UP_TO_BOUND",
-        orders_complete=tuple(orders_complete),
+        orders_complete=tuple(range(min_order, max_order + 1)),
         tables_examined=examined,
-        total_tables=total,
     )
 
 

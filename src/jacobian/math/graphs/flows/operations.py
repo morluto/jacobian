@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from fractions import Fraction
 from itertools import pairwise
+from math import gcd
 from typing import Any
 
 import networkx as nx
@@ -14,6 +16,7 @@ from jacobian.catalog.models import (
     OperationResourceAdmissionError,
 )
 from jacobian.math.graphs.flows._models import (
+    MAX_MIN_COST_FLOW_DERIVED_SCALE_DIGITS,
     BipartiteDegreeRequirements,
     BipartiteFactorObstruction,
     BipartiteFactorResult,
@@ -26,7 +29,6 @@ from jacobian.math.graphs.flows._models import (
     MaxFlowResult,
     MinCostFlowResult,
     MinCutResult,
-    _bounded_denominator_scale,
     _bounded_flow_derived_height,
 )
 from jacobian.math.graphs.values import IndexedSimpleUndirectedGraph
@@ -254,9 +256,9 @@ def _admit_terminals(
         )
 
 
-def _admit_min_cost_flow(
+def _admit_min_cost_flow_source(
     graph: CostedFlowGraph, demands: tuple[int, ...]
-) -> tuple[int, int]:
+) -> None:
     if graph.vertex_count * (graph.vertex_count + len(graph.edges)) > 64 * (64 + 512):
         raise OperationDomainValidationError(
             location=("graph",),
@@ -281,21 +283,22 @@ def _admit_min_cost_flow(
             code="graph.demands_must_sum_to_zero",
             message="demands must sum to zero",
         )
-    try:
-        flow_scale = _bounded_denominator_scale(
-            tuple(edge.capacity.as_integer_ratio()[1] for edge in graph.edges),
-            "capacity",
-        )
-        cost_scale = _bounded_denominator_scale(
-            tuple(edge.cost.as_integer_ratio()[1] for edge in graph.edges), "cost"
-        )
-        return flow_scale, cost_scale
-    except ValueError as exc:
-        raise OperationResourceAdmissionError(
-            location=("graph", "edges"),
-            code="graph.flow.derived_scale_bound",
-            message=str(exc),
-        ) from exc
+
+
+def _bounded_scale(denominators: Iterable[int], kind: str, digits: int) -> int:
+    """Limit the common denominator before multiplying in a new factor."""
+    scale = 1
+    limit = 10**digits - 1
+    for denominator in denominators:
+        factor = denominator // gcd(scale, denominator)
+        if scale > limit // factor:
+            raise OperationResourceAdmissionError(
+                location=("graph", "edges"),
+                code="graph.flow.derived_scale_bound",
+                message=f"the least common multiple of {kind} denominators exceeds the {digits}-digit derived-scale limit",
+            )
+        scale *= factor
+    return scale
 
 
 def _build_digraph(graph: FlowGraph) -> nx.DiGraph[int]:
@@ -395,8 +398,16 @@ def min_cost_flow(
 ) -> tuple[CanonicalRational, bool, tuple[FlowEdgeResult, ...]]:
     """Return the exact minimum-cost flow outcome."""
 
-    flow_scale, cost_scale = _admit_min_cost_flow(graph, demands)
+    _admit_min_cost_flow_source(graph, demands)
     edges = graph.edges
+    flow_scale = _bounded_scale(
+        (e.capacity.den for e in edges),
+        "capacity",
+        MAX_MIN_COST_FLOW_DERIVED_SCALE_DIGITS,
+    )
+    cost_scale = _bounded_scale(
+        (e.cost.den for e in edges), "cost", MAX_MIN_COST_FLOW_DERIVED_SCALE_DIGITS
+    )
     if all(edge.source == edge.target for edge in edges):
         if any(demands):
             return _rational(0), False, ()
@@ -566,33 +577,47 @@ def verify_min_cost_flow(claim: MinCostFlowResult) -> bool:
     does not verify and likewise remains a producer outcome.
     """
     try:
-        _admit_min_cost_flow(claim.graph, claim.demands)
+        _admit_min_cost_flow_source(claim.graph, claim.demands)
     except OperationDomainValidationError:
         return False
     if not claim.feasible:
         return False
-    capacities: dict[tuple[int, int], Fraction] = {}
-    costs: dict[tuple[int, int], Fraction] = {}
-    for edge in claim.graph.edges:
-        capacities[(edge.source, edge.target)] = edge.capacity.as_fraction()
-        costs[(edge.source, edge.target)] = edge.cost.as_fraction()
+    if not claim.flow_edges:
+        return not any(claim.demands) and claim.total_cost.as_fraction() == 0
+    edges = {(edge.source, edge.target): edge for edge in claim.graph.edges}
+    if len(claim.flow_edges) > len(edges):
+        return False
     seen: set[tuple[int, int]] = set()
-    net = [Fraction() for _ in range(claim.graph.vertex_count)]
-    total = Fraction()
+    terms: list[tuple[int, int, Fraction, Fraction]] = []
     for record in claim.flow_edges:
-        key = (record.source, record.target)
-        if key not in capacities or key in seen:
+        key = record.source, record.target
+        edge = edges.get(key)
+        if edge is None or key in seen:
             return False
         seen.add(key)
         amount = record.flow.as_fraction()
-        if not 0 <= amount <= capacities[key]:
+        if not 0 <= amount <= edge.capacity.as_fraction():
             return False
-        net[record.source] -= amount
-        net[record.target] += amount
-        total += amount * costs[key]
-    if any(
-        inflow != Fraction(demand)
-        for inflow, demand in zip(net, claim.demands, strict=True)
-    ):
-        return False
-    return total == claim.total_cost.as_fraction()
+        if amount:
+            terms.append(
+                (record.source, record.target, amount, edge.cost.as_fraction())
+            )
+    # Only the submitted flow and the prices on its support enter these
+    # rational sums. Unused arc denominators have no bearing on the witness.
+    _bounded_scale(
+        (amount.denominator for _, _, amount, _ in terms),
+        "flow",
+        MAX_CANONICAL_RATIONAL_DIGITS,
+    )
+    _bounded_scale(
+        (cost.denominator for _, _, _, cost in terms),
+        "cost",
+        MAX_CANONICAL_RATIONAL_DIGITS,
+    )
+    net = [Fraction() for _ in range(claim.graph.vertex_count)]
+    total = Fraction()
+    for source, target, amount, cost in terms:
+        net[source] -= amount
+        net[target] += amount
+        total += amount * cost
+    return tuple(net) == claim.demands and total == claim.total_cost.as_fraction()

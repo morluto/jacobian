@@ -19,6 +19,7 @@ from jacobian.math.graphs.flows._models import (
     CapacitatedEdge,
     CostedFlowEdge,
     CostedFlowGraph,
+    FlowEdgeResult,
     FlowGraph,
     MaxFlowRequest,
     MinCostFlowRequest,
@@ -269,6 +270,27 @@ def test_min_cost_flow_derived_scale_admission_fails_closed() -> None:
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         compute_min_cost_flow(request)
     assert exc_info.value.errors()[0]["type"] == "graph.flow.derived_scale_bound"
+    zero = CanonicalRational.from_integer_ratio(0, 1)
+    claim = MinCostFlowResult(
+        graph=graph, demands=request.demands, total_cost=zero, feasible=True
+    )
+    assert flow_operations.verify_min_cost_flow(claim)
+    unit = CanonicalRational.from_integer_ratio(1, 1)
+    loop = CostedFlowEdge(source=0, target=0, capacity=unit, cost=unit)
+    supported = MinCostFlowResult(
+        graph=CostedFlowGraph(vertex_count=graph.vertex_count, edges=(*edges, loop)),
+        demands=request.demands,
+        total_cost=unit,
+        feasible=True,
+        flow_edges=(FlowEdgeResult(source=0, target=0, flow=unit),),
+    )
+    assert flow_operations.verify_min_cost_flow(supported)
+
+    assert not flow_operations.verify_min_cost_flow(
+        claim.model_copy(
+            update={"total_cost": CanonicalRational.from_integer_ratio(1, 1)}
+        )
+    )
 
 
 @pytest.mark.parametrize("compute", [compute_max_flow, compute_min_cut])

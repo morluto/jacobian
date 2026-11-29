@@ -270,6 +270,14 @@ delivery. Cleanup may use a separately named finite reaping grace, but it must
 be included in the documented maximum return envelope rather than resetting
 the operation deadline.
 
+A phase lease takes the earliest of the outer deadline, the previously bound
+operation deadline, and the new wall measured from the request start. Earlier
+items in that order win ties. The lease records the winner before the first
+binding, so a nested operation can identify an inherited wall even when it
+has the same timestamp as its own. Reserving time for delivery and teardown
+moves the backend cutoff earlier and preserves the winner. Worker completion,
+decoding, and witness validation all remain subject to the operation cutoff.
+
 ## External reference oracles
 
 A mathematical implementation used only to compare results during development

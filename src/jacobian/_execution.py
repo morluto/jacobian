@@ -32,6 +32,11 @@ class TimeoutOwner(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class _SourceWall:
+    seconds: float
+
+
+@dataclass(frozen=True, slots=True)
 class OperationPhaseLease:
     """One admitted backend window with delivery and teardown time reserved."""
 
@@ -39,6 +44,24 @@ class OperationPhaseLease:
     backend_deadline: float
     delivery_reserve_seconds: float
     teardown_reserve_seconds: float
+    _origin: _SourceWall | TimeoutOwner
+
+    @property
+    def timeout_owner(self) -> TimeoutOwner:
+        if isinstance(self._origin, _SourceWall):
+            return TimeoutOwner.OPERATION_WALL
+        return self._origin
+
+    @property
+    def configured_seconds(self) -> float | None:
+        return self._origin.seconds if isinstance(self._origin, _SourceWall) else None
+
+    def attribute_timeout(self, error: OperationExecutionTimeoutError) -> None:
+        """Attribute expiration of this lease, preserving independently authored details."""
+        error.timeout_owner = self.timeout_owner
+        if self.configured_seconds is None:
+            error.configured_seconds = None
+            error.adjustable_field_path = None
 
 
 def lease_operation_phases(
@@ -56,27 +79,33 @@ def lease_operation_phases(
     execution = current_request_execution()
     started = execution.started_at if execution is not None else time.monotonic()
     operation_deadline = started + wall_seconds
-    if execution is not None and execution.deadline is not None:
-        operation_deadline = min(operation_deadline, execution.deadline)
+    origin: TimeoutOwner | _SourceWall = _SourceWall(wall_seconds)
+    if execution is not None:
+        enclosing = execution.deadline
+        if enclosing is not None and enclosing <= operation_deadline:
+            operation_deadline = enclosing
+            origin = execution.owner_of(enclosing)
     delivery_reserve = 0.02 + admitted_response_bytes / 20_000_000
     teardown_reserve = 0.02 + validation_work / 10_000_000
     backend_deadline = operation_deadline - delivery_reserve - teardown_reserve
+    lease = OperationPhaseLease(
+        operation_deadline=operation_deadline,
+        backend_deadline=backend_deadline,
+        delivery_reserve_seconds=delivery_reserve,
+        teardown_reserve_seconds=teardown_reserve,
+        _origin=origin,
+    )
     bind_request_deadline(operation_deadline)
     if backend_deadline <= time.monotonic():
         if request_cancelled():
             request_checkpoint("before backend phase lease")
         raise OperationExecutionTimeoutError(
             "operation has no remaining admitted backend lease",
-            timeout_owner=TimeoutOwner.OPERATION_WALL,
-            configured_seconds=wall_seconds,
+            timeout_owner=lease.timeout_owner,
+            configured_seconds=lease.configured_seconds,
             elapsed_seconds=max(0.0, time.monotonic() - started),
         )
-    return OperationPhaseLease(
-        operation_deadline=operation_deadline,
-        backend_deadline=backend_deadline,
-        delivery_reserve_seconds=delivery_reserve,
-        teardown_reserve_seconds=teardown_reserve,
-    )
+    return lease
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +128,12 @@ class RequestExecutionEnvelope:
         if operation_deadline is None:
             return self.outer_deadline
         return min(self.outer_deadline, operation_deadline)
+
+    def owner_of(self, effective_deadline: float) -> TimeoutOwner:
+        """The outer bound wins ties with the request's write-once operation wall."""
+        if effective_deadline == self.outer_deadline:
+            return self.timeout_owner
+        return TimeoutOwner.OPERATION_WALL
 
 
 _REQUEST_EXECUTION: ContextVar[RequestExecutionEnvelope | None] = ContextVar(
@@ -218,7 +253,10 @@ def current_request_stage() -> OperationExecutionStage | None:
 
 
 def request_checkpoint(
-    stage: str, *, public_stage: OperationExecutionStage | None = None
+    stage: str,
+    *,
+    public_stage: OperationExecutionStage | None = None,
+    lease: OperationPhaseLease | None = None,
 ) -> None:
     """Reject a cancelled or expired request at one documented execution stage."""
 
@@ -229,23 +267,24 @@ def request_checkpoint(
         )
     execution = current_request_execution()
     deadline = execution.deadline if execution is not None else None
-    if execution is not None and deadline is not None:
-        now = time.monotonic()
-        if now < deadline:
-            return
-        # A late checkpoint can observe both deadlines expired. The earliest
-        # bound still owns the timeout; the outer bound wins ties.
-        raise OperationExecutionTimeoutError(
-            f"request deadline expired {stage}",
-            stage=resolved_stage,
-            timeout_owner=(
-                execution.timeout_owner
-                if execution.outer_deadline is not None
-                and execution.outer_deadline == deadline
-                else TimeoutOwner.OPERATION_WALL
-            ),
-            elapsed_seconds=max(0.0, now - execution.started_at),
-        )
+    if lease is not None and (deadline is None or lease.operation_deadline <= deadline):
+        deadline = lease.operation_deadline
+        owner = lease.timeout_owner
+    elif execution is not None and deadline is not None:
+        owner = execution.owner_of(deadline)
+    else:
+        return
+    now = time.monotonic()
+    if now < deadline:
+        return
+    raise OperationExecutionTimeoutError(
+        f"request deadline expired {stage}",
+        stage=resolved_stage,
+        timeout_owner=owner,
+        elapsed_seconds=(
+            max(0.0, now - execution.started_at) if execution is not None else None
+        ),
+    )
 
 
 def _public_stage(stage: str) -> OperationExecutionStage:

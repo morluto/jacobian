@@ -7,6 +7,8 @@ from contextlib import nullcontext
 from threading import Event
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from jacobian._execution import (
     OperationExecutionCancelledError,
@@ -75,7 +77,10 @@ def test_repeated_leases_keep_the_enclosing_allowance_and_original_clock(
         later = lease_operation_phases(
             30.0, admitted_response_bytes=0, validation_work=0
         )
-        assert later == first
+        assert later.operation_deadline == first.operation_deadline
+        assert later.backend_deadline == first.backend_deadline
+        assert first.configured_seconds == 10.0
+        assert later.configured_seconds is None
         assert execution.deadline == 110.0
 
 
@@ -100,7 +105,7 @@ def test_exhausted_enclosing_reserves_raise_an_operational_timeout(
             )
         assert execution.deadline == 101.08
     assert error.value.timeout_owner is TimeoutOwner.OPERATION_WALL
-    assert error.value.configured_seconds == 10.0
+    assert error.value.configured_seconds is None
     assert error.value.elapsed_seconds == 1.0
 
 
@@ -122,3 +127,42 @@ def test_cancellation_precedes_exhausted_reserves_in_the_current_stage(
         with pytest.raises(OperationExecutionCancelledError) as error:
             lease_operation_phases(10.0, admitted_response_bytes=0, validation_work=0)
     assert error.value.stage is OperationExecutionStage.RESULT_PROJECTION
+
+
+@pytest.mark.property
+@given(
+    wall=st.integers(1, 8),
+    outer=st.one_of(st.none(), st.integers(1, 8)),
+    bound=st.one_of(st.none(), st.integers(1, 8)),
+    outer_owner=st.sampled_from(list(TimeoutOwner)),
+)
+@example(wall=3, outer=2, bound=2, outer_owner=TimeoutOwner.BACKEND_TIMEOUT)
+@example(wall=2, outer=None, bound=2, outer_owner=TimeoutOwner.CALLER_DEADLINE)
+def test_exhausted_lease_identifies_the_first_limiting_budget(
+    wall: int,
+    outer: int | None,
+    bound: int | None,
+    outer_owner: TimeoutOwner,
+) -> None:
+    # Stable minimum in precedence order: outer, previously bound, new wall.
+    budgets: list[tuple[int, TimeoutOwner, int | None]] = []
+    if outer is not None:
+        budgets.append((outer, outer_owner, None))
+    if bound is not None:
+        budgets.append((bound, TimeoutOwner.OPERATION_WALL, None))
+    budgets.append((wall, TimeoutOwner.OPERATION_WALL, wall))
+    cutoff, expected_owner, configured = min(budgets, key=lambda budget: budget[0])
+    # Delivery reserves already exhaust the lease, while the raw cutoff is still live.
+    with (
+        pytest.MonkeyPatch.context() as patch,
+        request_execution(0, outer_deadline=outer, timeout_owner=outer_owner),
+    ):
+        patch.setattr(time, "monotonic", lambda: cutoff - 0.01)
+        if bound is not None:
+            bind_request_deadline(bound)
+        with pytest.raises(OperationExecutionTimeoutError) as caught:
+            lease_operation_phases(wall, admitted_response_bytes=0, validation_work=0)
+    assert (caught.value.timeout_owner, caught.value.configured_seconds) == (
+        expected_owner,
+        configured,
+    )

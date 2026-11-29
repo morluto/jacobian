@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tests.support.vf2_timeout import VF2_PAYLOAD, TimeoutPath, patch_vf2_timeout
 
-from jacobian import process
+from jacobian import _execution, process
 from jacobian._execution import (
     BackendFailureReason,
     OperationBackendError,
@@ -22,6 +23,7 @@ from jacobian._execution import (
 )
 from jacobian.catalog.catalog import Catalog
 from jacobian.dispatch import invoke_operation
+from jacobian.math.graphs.isomorphism import _vf2_process
 from jacobian.math.graphs.isomorphism._models import GraphIsomorphismRequest
 from jacobian.math.graphs.isomorphism._tools import TOOLS
 from jacobian.math.graphs.isomorphism._vf2_process import (
@@ -221,3 +223,29 @@ def test_real_vf2_native_and_dispatch_results_match(example: int) -> None:
     assert projected.output == native.model_dump(mode="json")
     assert native.status == ("ISOMORPHIC" if example == 0 else "NOT_ISOMORPHIC")
     assert verify_graph_isomorphism(native) is (example == 0)
+
+
+@pytest.mark.parametrize("observed_at", [161.0, 171.0])
+def test_vf2_finishing_mapping_validation_observes_the_local_wall(
+    monkeypatch: pytest.MonkeyPatch,
+    observed_at: float,
+) -> None:
+    clock = [100.0]
+    local_clock = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(_execution, "time", local_clock)
+    monkeypatch.setattr(_vf2_process, "time", local_clock)
+    validate_mapping = _vf2_process._is_isomorphism_mapping
+
+    def finish_validation(*args: Any) -> bool:
+        valid = validate_mapping(*args)
+        clock[0] = observed_at
+        return valid
+
+    monkeypatch.setattr(_vf2_process, "_is_isomorphism_mapping", finish_validation)
+    with request_execution(100.0, outer_deadline=170.0):
+        bind_request_deadline(190.0)
+        with pytest.raises(OperationExecutionTimeoutError) as caught:
+            decide_graph_isomorphism(
+                GraphIsomorphismRequest.model_validate(VF2_PAYLOAD)
+            )
+    assert caught.value.timeout_owner is TimeoutOwner.OPERATION_WALL

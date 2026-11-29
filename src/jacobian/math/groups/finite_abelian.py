@@ -315,8 +315,8 @@ class FiniteAbelianSpectralPairRequest(StrictModel):
     Equal-size sources with at least two frequencies are admitted through the
     derived reduction envelope: 60-degree cyclotomics, 258,048 point-character
     terms, 4,032 exact reductions, and bounded construction intermediates;
-    those counts include the result model's
-    independent replay. Cardinality mismatches, singleton pairs, and the
+    one reduction is charged per distinct frequency pair.
+    Cardinality mismatches, singleton pairs, and the
     equal-empty pair need no cyclotomic reduction and are admitted by source
     cardinality alone.
     """
@@ -387,15 +387,17 @@ class FiniteAbelianSpectralPairResult(StrictModel):
 
     @model_validator(mode="after")
     def require_branch_consistency(self) -> Self:
-        if self.is_spectral:
-            valid = self.reason == "SPECTRAL" and self.first_nonorthogonal_pair is None
-        elif self.reason == "CARDINALITY_MISMATCH":
-            valid = self.first_nonorthogonal_pair is None
+        equal_size = len(self.source.points) == len(self.source.frequencies)
+        if self.first_nonorthogonal_pair is None:
+            expected = "SPECTRAL" if equal_size else "CARDINALITY_MISMATCH"
+            valid = self.reason == expected
         else:
             valid = (
-                self.reason == "NONORTHOGONAL_FREQUENCIES"
-                and self.first_nonorthogonal_pair is not None
+                equal_size
+                and len(self.source.points) >= 2
+                and self.reason == "NONORTHOGONAL_FREQUENCIES"
             )
+        valid = valid and self.is_spectral == (self.reason == "SPECTRAL")
         if not valid:
             raise _validation_error(
                 "spectral_branch",
@@ -403,74 +405,9 @@ class FiniteAbelianSpectralPairResult(StrictModel):
             )
         return self
 
-    @classmethod
-    def _from_kernel(
-        cls,
-        source: FiniteAbelianSpectralPairSource,
-        decision: _SpectralPairDecisionData,
-    ) -> Self:
-        """Build a result after the admitted cyclotomic kernel established it."""
 
-        return cls.model_construct(
-            source=source,
-            is_spectral=decision.is_spectral,
-            reason=decision.reason,
-            first_nonorthogonal_pair=decision.first_nonorthogonal_pair,
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class _SpectralPairWork:
-    group_exponent: int
-    squarefree_exponent: int
-    inflation: int
-    cyclotomic_degree: int | None
-    character_terms: int
-    cyclotomic_reductions: int
-    cyclotomic_dense_ops: int
-    cyclotomic_coefficient_bits: int
-    cyclotomic_intermediate_bits: int
-    remainder_coefficient_bits: int
-
-
-@dataclass(frozen=True, slots=True)
-class _SpectralPairDecisionData:
-    is_spectral: bool
-    reason: SpectralPairDecisionReason
-    first_nonorthogonal_pair: FiniteAbelianNonorthogonalityWitness | None
-
-
-def _euler_totient(value: int) -> int:
-    """Return phi(value) by bounded integer trial division for preflight."""
-
-    result = value
-    remaining = value
-    prime = 2
-    while prime * prime <= remaining:
-        if remaining % prime == 0:
-            while remaining % prime == 0:
-                remaining //= prime
-            result -= result // prime
-        prime += 1
-    if remaining > 1:
-        result -= result // remaining
-    return result
-
-
-def _spectral_pair_work(source: FiniteAbelianSpectralPairSource) -> _SpectralPairWork:
-    """Preflight exact work, intermediate growth, and output obligations.
-
-    A cardinality mismatch, an equal singleton pair, and the equal empty pair
-    are decided without a cyclotomic backend call. Otherwise, the operation checks
-    both supplied difference families: at most ``C(|Lambda|, 2)`` frequency
-    pairs against ``|A|`` point characters and ``C(|A|, 2)`` point pairs
-    against ``|Lambda|`` frequency characters. No check depends on the ambient
-    group order or modulus size, only on the supplied rows, the rank, and the
-    group exponent.
-
-    Row and coordinate cardinality are checked before exponent arithmetic, and
-    every intermediate least common multiple stays below the product of the
-    admitted moduli.
+def _admit_spectral_conductor(exponent: int, size: int) -> tuple[int, int, int]:
+    """Admit the character sums over the distinct unordered frequency pairs.
 
     Write r=rad(N), t=N/r. The identity Phi_N(x)=Phi_r(x^t) lets the
     kernel construct only Phi_r and reduce each residue class modulo t
@@ -480,23 +417,6 @@ def _spectral_pair_work(source: FiniteAbelianSpectralPairSource) -> _SpectralPai
     monic reduction has at most r-phi(r) eliminations per residue class.
     """
 
-    needs_reduction = (
-        len(source.points) == len(source.frequencies) and len(source.frequencies) > 1
-    )
-    if not needs_reduction:
-        return _SpectralPairWork(
-            group_exponent=1,
-            squarefree_exponent=1,
-            inflation=1,
-            cyclotomic_degree=None,
-            character_terms=0,
-            cyclotomic_reductions=0,
-            cyclotomic_dense_ops=0,
-            cyclotomic_coefficient_bits=0,
-            cyclotomic_intermediate_bits=0,
-            remainder_coefficient_bits=0,
-        )
-    exponent = source.group.exponent
     radical, degree, inflation = _character_sum_conductor(exponent)
     base_degree = degree // inflation
     cyclotomic_dense_ops = 10 * radical.bit_length() * (radical + 1) ** 2
@@ -506,11 +426,10 @@ def _spectral_pair_work(source: FiniteAbelianSpectralPairSource) -> _SpectralPai
     if cyclotomic_intermediate_bits > MAX_SPECTRAL_CYCLOTOMIC_INTERMEDIATE_BITS:
         raise ValueError("cyclotomic construction intermediate exceeds its bit bound")
 
-    pair_count = comb(len(source.frequencies), 2)
-    character_terms = 2 * pair_count * len(source.points)
-    reductions = 2 * pair_count
+    reductions = comb(size, 2)
+    character_terms = reductions * size
     cyclotomic_coefficient_bits = base_degree + 1
-    remainder_coefficient_bits = len(source.points).bit_length() + (base_degree + 1) * (
+    remainder_coefficient_bits = size.bit_length() + (base_degree + 1) * (
         radical - base_degree
     )
     if degree > MAX_SPECTRAL_CYCLOTOMIC_DEGREE:
@@ -526,18 +445,7 @@ def _spectral_pair_work(source: FiniteAbelianSpectralPairSource) -> _SpectralPai
         raise ValueError("cyclotomic coefficient exceeds its bit bound")
     if remainder_coefficient_bits > MAX_SPECTRAL_REMAINDER_COEFFICIENT_BITS:
         raise ValueError("cyclotomic remainder intermediate exceeds its bit bound")
-    return _SpectralPairWork(
-        group_exponent=exponent,
-        squarefree_exponent=radical,
-        inflation=inflation,
-        cyclotomic_degree=degree,
-        character_terms=character_terms,
-        cyclotomic_reductions=reductions,
-        cyclotomic_dense_ops=cyclotomic_dense_ops,
-        cyclotomic_coefficient_bits=cyclotomic_coefficient_bits,
-        cyclotomic_intermediate_bits=cyclotomic_intermediate_bits,
-        remainder_coefficient_bits=remainder_coefficient_bits,
-    )
+    return radical, degree, inflation
 
 
 def _character_sum_remainder(
@@ -545,6 +453,7 @@ def _character_sum_remainder(
     left_frequency: tuple[int, ...],
     right_frequency: tuple[int, ...],
     *,
+    exponent: int,
     generator: Symbol,
     cyclotomic: Poly,
     cyclotomic_degree: int,
@@ -552,7 +461,6 @@ def _character_sum_remainder(
 ) -> tuple[tuple[int, ...], tuple[int, ...]]:
     """Reduce one exact character sum modulo the exponent cyclotomic."""
 
-    exponent = source.group.exponent
     difference = tuple(
         (left - right) % modulus
         for left, right, modulus in zip(
@@ -587,38 +495,23 @@ def _character_sum_remainder(
     return difference, coefficients
 
 
-def _finite_abelian_spectral_pair_decision_data(
+def _first_nonorthogonal_pair(
     source: FiniteAbelianSpectralPairSource,
-) -> _SpectralPairDecisionData:
-    """Compute replayable decision data without constructing the result model."""
-
-    work = _spectral_pair_work(source)
-    if len(source.points) != len(source.frequencies):
-        return _SpectralPairDecisionData(
-            is_spectral=False,
-            reason="CARDINALITY_MISMATCH",
-            first_nonorthogonal_pair=None,
-        )
-    if len(source.frequencies) <= 1:
-        return _SpectralPairDecisionData(
-            is_spectral=True,
-            reason="SPECTRAL",
-            first_nonorthogonal_pair=None,
-        )
-
+) -> FiniteAbelianNonorthogonalityWitness | None:
     from sympy import Symbol, cyclotomic_poly
     from sympy.polys.domains import ZZ
 
-    degree = cast(int, work.cyclotomic_degree)
+    exponent = source.group.exponent
+    radical, degree, inflation = _admit_spectral_conductor(exponent, len(source.points))
     generator = Symbol("_finite_abelian_character")
     cyclotomic = cast(
         "Poly",
-        cyclotomic_poly(work.squarefree_exponent, generator, polys=True),
+        cyclotomic_poly(radical, generator, polys=True),
     )
     if (
         cyclotomic.domain != ZZ
         or cyclotomic.LC() != 1
-        or cyclotomic.degree() != degree // work.inflation
+        or cyclotomic.degree() != degree // inflation
     ):
         raise RuntimeError("SymPy returned an incompatible cyclotomic polynomial")
 
@@ -628,27 +521,20 @@ def _finite_abelian_spectral_pair_decision_data(
                 source,
                 left_frequency,
                 right_frequency,
+                exponent=exponent,
                 generator=generator,
                 cyclotomic=cyclotomic,
                 cyclotomic_degree=degree,
-                inflation=work.inflation,
+                inflation=inflation,
             )
             if any(coefficient != 0 for coefficient in coefficients):
-                return _SpectralPairDecisionData(
-                    is_spectral=False,
-                    reason="NONORTHOGONAL_FREQUENCIES",
-                    first_nonorthogonal_pair=FiniteAbelianNonorthogonalityWitness(
-                        left_frequency=left_frequency,
-                        right_frequency=right_frequency,
-                        difference=difference,
-                        remainder_coefficients=coefficients,
-                    ),
+                return FiniteAbelianNonorthogonalityWitness(
+                    left_frequency=left_frequency,
+                    right_frequency=right_frequency,
+                    difference=difference,
+                    remainder_coefficients=coefficients,
                 )
-    return _SpectralPairDecisionData(
-        is_spectral=True,
-        reason="SPECTRAL",
-        first_nonorthogonal_pair=None,
-    )
+    return None
 
 
 def decide_finite_abelian_spectral_pair(
@@ -656,8 +542,20 @@ def decide_finite_abelian_spectral_pair(
 ) -> FiniteAbelianSpectralPairResult:
     """Decide exact finite-Abelian spectrality under the positive pairing."""
 
-    decision = _finite_abelian_spectral_pair_decision_data(source)
-    return FiniteAbelianSpectralPairResult._from_kernel(source, decision)
+    witness = None
+    reason: SpectralPairDecisionReason
+    if len(source.points) != len(source.frequencies):
+        reason = "CARDINALITY_MISMATCH"
+    else:
+        if len(source.points) >= 2:
+            witness = _first_nonorthogonal_pair(source)
+        reason = "SPECTRAL" if witness is None else "NONORTHOGONAL_FREQUENCIES"
+    return FiniteAbelianSpectralPairResult.model_construct(
+        source=source,
+        reason=reason,
+        is_spectral=reason == "SPECTRAL",
+        first_nonorthogonal_pair=witness,
+    )
 
 
 BoundedCharacterSumInterval = tuple[StrictInt, StrictInt]

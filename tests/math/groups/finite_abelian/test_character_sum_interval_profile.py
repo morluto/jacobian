@@ -71,10 +71,9 @@ def _oracle_remainder(
     from math import lcm
 
     exponent = lcm(*group_moduli)
-    degree = domain._euler_totient(exponent)
     generator = Symbol("_oracle")
     cyclotomic = cyclotomic_poly(exponent, generator, polys=True)
-    # scale
+    degree = cyclotomic.degree()
     scale = tuple(exponent // m for m in group_moduli)
     a, b = interval
     counts: Counter[int] = Counter()
@@ -273,13 +272,6 @@ def test_product_group_profile() -> None:
 def test_small_exhaustive_oracle_vs_direct_accumulator() -> None:
     # Exhaustive enumeration for small groups and sequences
     for moduli in [(2,), (3,), (2, 2), (2, 3)]:
-        exponent = 1
-        from math import lcm
-
-        exponent = lcm(*moduli)
-        degree = domain._euler_totient(exponent)
-        if degree > domain.MAX_CHARACTER_SUM_CYCLOTOMIC_DEGREE:
-            continue
         # small sequence length up to 3, enumerate all element possibilities
         # Generate all group elements
         all_elems = list(product(*(range(m) for m in moduli)))

@@ -183,11 +183,6 @@ def test_source_rejects_noncanonical_set_degeneracies(
 
 def test_degenerate_empty_sets_route_through_trivial_decisions() -> None:
     equal_empty = _source((12,), (), ())
-    work = domain._spectral_pair_work(equal_empty)
-
-    assert work.cyclotomic_degree is None
-    assert work.character_terms == 0
-
     result = decide_finite_abelian_spectral_pair(equal_empty)
 
     assert result.is_spectral is True
@@ -281,48 +276,17 @@ def test_frontier_fixture_at_sixty_points_is_spectral() -> None:
 
     assert result.is_spectral is True
     assert result.source.group.exponent == 60
-    assert domain._spectral_pair_work(source).cyclotomic_degree == 16
 
 
-def test_maximum_equal_size_work_boundary_is_admitted() -> None:
-    complete_group = tuple((value,) for value in range(64))
-    source = _source((64,), complete_group, complete_group)
-
-    request = FiniteAbelianSpectralPairRequest(source=source)
-    work = domain._spectral_pair_work(source)
-    result = decide_finite_abelian_spectral_pair(request.source)
-
-    assert work.character_terms == domain.MAX_SPECTRAL_CHARACTER_TERMS
-    assert work.cyclotomic_reductions == domain.MAX_SPECTRAL_CYCLOTOMIC_REDUCTIONS
-    assert work.cyclotomic_degree == 32
-    assert work.cyclotomic_degree <= domain.MAX_SPECTRAL_CYCLOTOMIC_DEGREE
-    assert work.cyclotomic_dense_ops == 180
-    assert work.cyclotomic_dense_ops <= domain.MAX_SPECTRAL_CYCLOTOMIC_DENSE_OPS
-    assert (
-        work.cyclotomic_coefficient_bits
-        <= domain.MAX_SPECTRAL_CYCLOTOMIC_COEFFICIENT_BITS
-    )
-    assert (
-        work.cyclotomic_intermediate_bits
-        <= domain.MAX_SPECTRAL_CYCLOTOMIC_INTERMEDIATE_BITS
-    )
-    assert (
-        work.remainder_coefficient_bits
-        <= domain.MAX_SPECTRAL_REMAINDER_COEFFICIENT_BITS
-    )
-    assert result.is_spectral is True
+@pytest.mark.parametrize("order", [64, 72, 75, 80])
+def test_all_characters_form_a_basis_for_the_full_cyclic_group(order: int) -> None:
+    group = tuple((value,) for value in range(order))
+    result = decide_finite_abelian_spectral_pair(_source((order,), group, group))
+    assert result.is_spectral and result.first_nonorthogonal_pair is None
 
 
 def test_derived_budgets_admit_exponent_above_the_former_fixed_cap() -> None:
     source = _source((65,), ((0,), (1,)), ((0,), (1,)))
-    work = domain._spectral_pair_work(source)
-
-    assert work.cyclotomic_degree == 48
-    assert work.character_terms == 4
-    assert work.cyclotomic_reductions == 2
-    assert work.cyclotomic_dense_ops == 304_920
-    assert work.cyclotomic_intermediate_bits == 138
-    assert work.remainder_coefficient_bits == 835
 
     result = decide_finite_abelian_spectral_pair(source)
 
@@ -348,10 +312,6 @@ def test_cyclotomic_degree_boundary_at_prime_exponent_is_admitted() -> None:
     source = _source((61,), ((0,), (1,)), ((0,), (1,)))
     result = decide_finite_abelian_spectral_pair(source)
 
-    assert (
-        domain._spectral_pair_work(source).cyclotomic_degree
-        == domain.MAX_SPECTRAL_CYCLOTOMIC_DEGREE
-    )
     assert result.first_nonorthogonal_pair is not None
     assert len(result.first_nonorthogonal_pair.remainder_coefficients) == 60
 
@@ -443,9 +403,6 @@ def test_equal_size_pair_beyond_the_former_rank_cap_fits_budgets() -> None:
     zero = (0, 0, 0, 0, 0, 0, 0)
     unit = (1, 0, 0, 0, 0, 0, 0)
     source = _source((2,) * 7, (zero, unit), (zero, unit))
-    work = domain._spectral_pair_work(source)
-
-    assert work.character_terms == 4
 
     result = decide_finite_abelian_spectral_pair(source)
 
@@ -458,10 +415,6 @@ def test_singleton_pair_in_z2_power_65_is_decided_without_reduction() -> None:
     zero = (0,) * 65
     unit = (1,) + (0,) * 64
     source = _source((2,) * 65, (zero,), (unit,))
-    work = domain._spectral_pair_work(source)
-
-    assert work.cyclotomic_degree is None
-    assert work.character_terms == 0
 
     request = FiniteAbelianSpectralPairRequest(source=source)
     result = FINITE_ABELIAN_SPECTRAL_PAIR_OPERATION.run(request)
@@ -533,9 +486,6 @@ def test_modulus_bound_tracks_canonical_json_safe_integers() -> None:
 
 def test_singleton_at_modulus_bound_serializes_within_budget() -> None:
     source = _source((domain.MAX_FINITE_GROUP_MODULUS,), ((7,),), ((11,),))
-    work = domain._spectral_pair_work(source)
-
-    assert work.cyclotomic_degree is None
 
     result = decide_finite_abelian_spectral_pair(source)
 
@@ -544,11 +494,8 @@ def test_singleton_at_modulus_bound_serializes_within_budget() -> None:
 
 def test_equal_size_pair_in_group_above_order_cap_fits_derived_budgets() -> None:
     source = _source((64, 64, 2), ((0, 0, 0), (1, 0, 0)), ((0, 0, 0), (0, 0, 1)))
-    work = domain._spectral_pair_work(source)
 
     assert source.group.order == 8_192
-    assert work.cyclotomic_degree == 32
-    assert work.cyclotomic_dense_ops == 180
 
     result = decide_finite_abelian_spectral_pair(source)
 
@@ -594,8 +541,8 @@ def test_cardinality_mismatch_admits_point_sets_above_the_row_fallback() -> None
 
 
 def test_equal_size_sets_over_character_term_budget_are_still_rejected() -> None:
-    rows = tuple((value,) for value in range(65))
-    source = _source((80,), rows, rows)
+    rows = tuple((value,) for value in range(81))
+    source = _source((81,), rows, rows)
 
     request = FiniteAbelianSpectralPairRequest(source=source)
     with pytest.raises(ValueError, match="character"):
@@ -625,6 +572,35 @@ def test_result_parsing_rejects_inconsistent_branches(field: str) -> None:
 
     with finite_abelian_validation_error():
         FiniteAbelianSpectralPairResult.model_validate_json(encode_strict_json(payload))
+
+
+@pytest.mark.parametrize(
+    "points,frequencies",
+    [
+        ((), ((0,),)),
+        (((0,),), ()),
+        ((), ()),
+        (((0,),), ((0,),)),
+        (((0,), (1,)), ((0,), (1,))),
+    ],
+)
+def test_result_reason_is_bound_to_source_cardinalities(
+    points: tuple[tuple[int, ...], ...], frequencies: tuple[tuple[int, ...], ...]
+) -> None:
+    source = _source((4,), points, frequencies)
+    actual = decide_finite_abelian_spectral_pair(source)
+    assert (
+        FiniteAbelianSpectralPairResult.model_validate_json(actual.model_dump_json())
+        == actual
+    )
+    forged = "SPECTRAL" if len(points) != len(frequencies) else "CARDINALITY_MISMATCH"
+    raw = actual.model_dump(mode="json") | {
+        "reason": forged,
+        "is_spectral": forged == "SPECTRAL",
+        "first_nonorthogonal_pair": None,
+    }
+    with finite_abelian_validation_error():
+        FiniteAbelianSpectralPairResult.model_validate_json(encode_strict_json(raw))
 
 
 def test_result_parsing_does_not_replay_witness_or_source() -> None:

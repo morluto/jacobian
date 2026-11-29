@@ -1,5 +1,6 @@
 """Known-answer and adversarial tests for finite hypergraph operations."""
 
+from itertools import combinations, product
 from typing import TypedDict
 
 import pytest
@@ -70,12 +71,6 @@ NO_EDGES: HypergraphWire = {
 SINGLETON: HypergraphWire = {
     "vertices": ["v"],
     "edges": [["e", ["v"]]],
-}
-
-# Declared vertex order disagrees with lexical order (issue #2300).
-REVERSED_ORDER: HypergraphWire = {
-    "vertices": ["z", "a"],
-    "edges": [["e", ["z", "a"]]],
 }
 
 
@@ -348,61 +343,32 @@ class TestIncidenceGraph:
 
 
 class TestCliqueExpansion:
-    def test_endpoint_order_follows_graph_convention(self) -> None:
-        """The ('z', 'a') reproduction: endpoints are lexical, not declared."""
-
-        r = clique_expansion(_hypergraph(REVERSED_ORDER))
-        assert r.graph.vertices == ("z", "a")
-        assert r.graph.edges == (("a", "z"),)
-
-    def test_defining_property_against_source(self) -> None:
-        for hypergraph in (HYPERGRAPH, UNIFORM):
-            hg = _hypergraph(hypergraph)
-            r = clique_expansion(hg)
-            members = [set(members) for _, members in hg.edges]
-            adjacent = set(r.graph.edges)
-            vertices = hg.vertices
-            if hypergraph == HYPERGRAPH:
-                assert isinstance(r.graph, SimpleUndirectedGraph)
-                assert r.graph.vertices == ("a", "b", "c", "d")
-                assert adjacent == {
-                    ("a", "b"),
-                    ("a", "c"),
-                    ("a", "d"),
-                    ("b", "c"),
-                    ("b", "d"),
-                    ("c", "d"),
-                }
-            for i, u in enumerate(vertices):
-                for v in vertices[i + 1 :]:
-                    shared = any(u in m and v in m for m in members)
-                    pair = (min(u, v), max(u, v))
-                    assert (pair in adjacent) == shared
-
-    def test_degenerate_edges_admitted(self) -> None:
-        hg: HypergraphWire = {
-            "vertices": ["a", "b", "c"],
-            "edges": [
-                ["empty", []],
-                ["one", ["a"]],
-                ["dup1", ["a", "b"]],
-                ["dup2", ["b", "a"]],
-                ["pair", ["b", "c"]],
-            ],
-        }
-        r = clique_expansion(_hypergraph(hg))
-        assert r.graph.vertices == ("a", "b", "c")
-        assert r.graph.edges == (("a", "b"), ("b", "c"))
-
-    def test_no_edges(self) -> None:
-        r = clique_expansion(_hypergraph(NO_EDGES))
-        assert r.graph.vertices == ("a", "b")
-        assert r.graph.edges == ()
-
-    def test_singleton(self) -> None:
-        r = clique_expansion(_hypergraph(SINGLETON))
-        assert r.graph.vertices == ("v",)
-        assert r.graph.edges == ()
+    def test_edges_are_exactly_the_pairs_that_share_a_hyperedge(self) -> None:
+        for size in range(4):
+            vertices = tuple("zba"[:size])
+            subsets = [
+                subset
+                for length in range(size + 1)
+                for subset in combinations(vertices, length)
+            ]
+            for left, right in product(subsets, repeat=2):
+                source = FiniteHypergraph(
+                    vertices=vertices, edges=(("left", left), ("right", right))
+                )
+                graph = clique_expansion(source).graph
+                assert isinstance(graph, SimpleUndirectedGraph)
+                assert graph.vertices == vertices
+                assert graph.edges == tuple(
+                    (a, b)
+                    for a, b in combinations(sorted(vertices), 2)
+                    if (a in left and b in left) or (a in right and b in right)
+                )
+            assert (
+                clique_expansion(
+                    FiniteHypergraph(vertices=vertices, edges=())
+                ).graph.edges
+                == ()
+            )
 
     def test_non_nfc_vertex_label_rejected(self) -> None:
         decomposed = "e\u0301"

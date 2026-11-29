@@ -227,9 +227,8 @@ TOOLS: tuple[MathTool[Any, Any], ...] = (
         description="Compute the canonical simple undirected graph whose vertices are "
         "the hypergraph's edge IDs and in which two vertices are adjacent "
         "if and only if the corresponding hyperedges have nonempty "
-        "intersection.  The edge-ID carrier admits at most 256 nonempty "
-        "Unicode-NFC labels, each using at most 64 UTF-8 bytes, so the result "
-        "composes directly with downstream graph operations.",
+        "intersection. The result admits at most 36,000 intersecting pairs and 12,000 nonempty "
+        "Unicode-NFC labels, each using at most 64 UTF-8 bytes.",
         request_type=EdgeIntersectionGraphRequest,
         result_type=EdgeIntersectionGraphResult,
         run=_compute_edge_intersection_graph,

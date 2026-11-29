@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import Literal, Self
 
 from pydantic import Field, model_validator
@@ -9,6 +10,7 @@ from pydantic_core import PydanticCustomError
 
 from jacobian._exact import ExactInteger
 from jacobian._models import StrictModel
+from jacobian.math.dynamics.symbolic._bounds import MAX_PERIODIC_PROFILE_DIGITS
 from jacobian.math.dynamics.symbolic.values import (
     MAX_FORBIDDEN_BLOCK_LENGTH,
     MAX_PERIOD,
@@ -78,6 +80,38 @@ class PeriodicPointProfileResult(PeriodicPointProfileRequest):
                 "periodic_point_profile_shape",
                 "periodic-point profile must cover the requested period range",
             )
+        fixed = self.fixed_point_counts
+        least = self.least_period_point_counts
+        orbits = self.primitive_orbit_counts
+        max_bits = max(
+            count.bit_length() for counts in (fixed, least, orbits) for count in counts
+        )
+        if self.max_period * max_bits > 4 * MAX_PERIODIC_PROFILE_DIGITS:
+            raise _validation_error(
+                "periodic_point_profile_size",
+                "periodic counts exceed the admitted size",
+            )
+        trace = sum(row[i] for i, row in enumerate(self.shift.matrix))
+        if fixed[0] != trace or any(
+            count < 0 or count != period * orbit
+            for period, (count, orbit) in enumerate(zip(least, orbits, strict=True), 1)
+        ):
+            raise _validation_error(
+                "periodic_orbits",
+                "least-period points must partition into primitive orbits and period one must match the trace",
+            )
+        recovered = list(least)
+        for period, count in enumerate(least, 1):
+            if count:
+                for multiple in range(2 * period, self.max_period + 1, period):
+                    recovered[multiple - 1] += count
+        if any(
+            total != claimed for total, claimed in zip(recovered, fixed, strict=True)
+        ):
+            raise _validation_error(
+                "periodic_divisors",
+                "fixed points must be the sum of least-period points at divisor periods",
+            )
         return self
 
 
@@ -101,25 +135,57 @@ class ArtinMazurZetaResult(ArtinMazurZetaRequest):
     zeta_function: RationalFunction
     convention: Literal["EDGE_SHIFT_ARTIN_MAZUR_ZETA"] = "EDGE_SHIFT_ARTIN_MAZUR_ZETA"
 
-
-def _from_kernel_artin_mazur_zeta(
-    request: ArtinMazurZetaRequest,
-    determinant_polynomial: RationalPolynomial,
-    zeta_function: RationalFunction,
-) -> ArtinMazurZetaResult:
-    """Construct a zeta result from the trusted one-pass owner kernel."""
-
-    if determinant_polynomial.variables != ("t",) or zeta_function.variables != ("t",):
-        raise _validation_error(
-            "artin_mazur_zeta_computed_shape",
-            "computed zeta values must retain the canonical t axis",
-        )
-    return ArtinMazurZetaResult(
-        shift=request.shift,
-        determinant_polynomial=determinant_polynomial,
-        zeta_function=zeta_function,
-        convention="EDGE_SHIFT_ARTIN_MAZUR_ZETA",
-    )
+    @model_validator(mode="after")
+    def require_determinant_reciprocal(self) -> Self:
+        det = self.determinant_polynomial
+        zeta = self.zeta_function
+        if det.variables != ("t",) or zeta.variables != ("t",):
+            raise _validation_error(
+                "zeta_axis", "the determinant and zeta function must use the t axis"
+            )
+        terms = det.polynomial.terms
+        size = len(self.shift.matrix)
+        if not terms or terms[0].exponents[0] > size:
+            raise _validation_error(
+                "determinant_degree",
+                "the nonzero determinant has degree at most the number of states",
+            )
+        trace = sum(row[i] for i, row in enumerate(self.shift.matrix))
+        scale = size * max((max(row) for row in self.shift.matrix), default=0)
+        coefficients = {term.exponents[0]: term.coefficient.num for term in terms}
+        if (
+            coefficients.get(0) != 1
+            or coefficients.get(1, 0) != -trace
+            or any(
+                term.coefficient.den != 1
+                or abs(term.coefficient.num) > scale ** term.exponents[0]
+                for term in terms
+            )
+        ):
+            raise _validation_error(
+                "determinant_coefficients",
+                "determinant coefficients must satisfy the constant, trace and principal-minor bounds",
+            )
+        leading = terms[0].coefficient.num
+        numerator = zeta.numerator.terms
+        denominator = zeta.denominator.terms
+        if (
+            len(numerator) != 1
+            or numerator[0].exponents != (0,)
+            or numerator[0].coefficient.as_fraction() != Fraction(1, leading)
+            or len(terms) != len(denominator)
+            or any(
+                left.exponents != right.exponents
+                or right.coefficient.as_fraction()
+                != Fraction(left.coefficient.num, leading)
+                for left, right in zip(terms, denominator, strict=True)
+            )
+        ):
+            raise _validation_error(
+                "zeta_reciprocal",
+                "the zeta function must be the normalized reciprocal of the determinant",
+            )
+        return self
 
 
 def _from_kernel_finite_type_shift(
@@ -154,12 +220,13 @@ def _from_kernel_periodic_point_profile(
 ) -> PeriodicPointProfileResult:
     """Construct a periodic profile from the trusted trace-and-inversion pass."""
 
-    return PeriodicPointProfileResult(
-        **request.model_dump(),
+    return PeriodicPointProfileResult.model_construct(
+        shift=request.shift,
+        max_period=request.max_period,
         periods=tuple(range(1, request.max_period + 1)),
-        fixed_point_counts=tuple(fixed),
-        least_period_point_counts=tuple(value for value in exact),
-        primitive_orbit_counts=tuple(value for value in orbits),
+        fixed_point_counts=fixed,
+        least_period_point_counts=exact,
+        primitive_orbit_counts=orbits,
         complete_through_period=request.max_period,
     )
 

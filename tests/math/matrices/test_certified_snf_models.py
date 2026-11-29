@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 from typing import TypedDict
 
 import pytest
+from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from jacobian.catalog.models import OperationDomainValidationError
@@ -63,14 +65,57 @@ def test_certified_smith_request_rejects_large_input_scalars() -> None:
         smith_normal_form_certificate(request.matrix)
 
 
-def test_certified_smith_request_schema_publishes_the_enforced_dimension_cap() -> None:
-    schema = CertifiedSmithNormalFormRequest.model_json_schema()
-    matrix_schema = schema["properties"]["matrix"]
+@pytest.mark.parametrize("explicit_shape", (False, True))
+def test_certified_smith_wire_bounds_apply_to_entries_and_axes(
+    explicit_shape: bool,
+) -> None:
+    validator = Draft202012Validator(
+        CertifiedSmithNormalFormRequest.model_json_schema()
+    )
+    assert not validator.is_valid({"matrix": {}})
+    for rows, cols in (
+        (0, 0),
+        (1, 0),
+        (1, 1),
+        (1, 16),
+        (16, 1),
+        (16, 16),
+        (17, 1),
+        (1, 17),
+    ):
+        for scalar in ("0", "-" + "9" * 32, "9" * 33):
+            matrix: dict[str, object] = {
+                "entries": [[scalar] * cols for _ in range(rows)]
+            }
+            if explicit_shape:
+                matrix.update(row_count=rows, column_count=cols)
+            assert validator.is_valid({"matrix": matrix}) == (
+                1 <= rows <= 16 and 1 <= cols <= 16 and len(scalar.lstrip("-")) <= 32
+            )
 
-    for axis in ("row_count", "column_count"):
-        assert matrix_schema["properties"][axis]["maximum"] == 16
-        assert matrix_schema["properties"][axis]["minimum"] == 1
-        assert matrix_schema["properties"][axis]["type"] == "integer"
+
+def test_decoded_smith_result_requires_the_certified_diagonal() -> None:
+    def result(value: int) -> CertifiedSmithNormalFormResult:
+        return CertifiedSmithNormalFormResult._from_kernel(
+            certificate=smith_normal_form_certificate(
+                IntegerMatrix(entries=((value,),))
+            )
+        )
+
+    for value in (0, 1, 2, 7):
+        original = result(value)
+        assert (
+            CertifiedSmithNormalFormResult.model_validate_json(
+                original.model_dump_json(), strict=True
+            )
+            == original
+        )
+        data = original.model_dump(mode="json")
+        data["smith_form"] = result(value + 1).smith_form.model_dump(mode="json")
+        with pytest.raises(ValidationError, match="agree with its certificate"):
+            CertifiedSmithNormalFormResult.model_validate_json(
+                json.dumps(data), strict=True
+            )
 
 
 def test_certified_smith_result_source_composes_into_a_new_request() -> None:

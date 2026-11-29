@@ -206,7 +206,7 @@ def test_native_enclosure_observes_controls_after_admission_and_conversion(
     cancellation = Event()
     completed: list[object] = []
     name = {
-        "point-endpoints": "dyadic_endpoints",
+        "point-endpoints": "finite_ball_bounds",
         "second-jet-preflight": "_preflight_second_jet_expression",
         "second-jet-endpoints": "_dyadic_closed_interval",
     }[phase]

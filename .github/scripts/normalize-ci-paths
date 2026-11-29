@@ -7,10 +7,10 @@ import argparse
 import sys
 from pathlib import Path
 
-_SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
-from _ci_paths import normalize_paths, path_values  # noqa: E402
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tools.benchmark_plan.paths import normalize_paths, path_values  # noqa: E402
 
 
 def main() -> int:

@@ -4,6 +4,7 @@ import importlib.util
 import sys
 from collections.abc import Iterator
 from importlib.machinery import SourceFileLoader
+from itertools import product
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -61,6 +62,27 @@ def _patch_plan(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda suites: "sha256:" + "a" * 64,
     )
     monkeypatch.setattr(planner, "_digest", lambda path: "sha256:" + "b" * 64)
+
+
+def test_equivalent_registry_paths_select_the_same_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_plan(monkeypatch)
+    path = "benchmarks/registry.toml"
+    expected = planner.plan([path], base="a" * 40, head="b" * 40)
+    assert expected.run_check
+    for prefix, separator in product(("", "./", "././"), ("/", "//", "/./", "\\")):
+        spelling = prefix + "benchmarks" + separator + "registry.toml"
+        actual = planner.plan([spelling, path], base="a" * 40, head="b" * 40)
+        assert actual == expected, spelling
+
+
+@pytest.mark.parametrize(
+    "path", ["", ".", "./", "././", "/absolute", "../outside", "C:/absolute"]
+)
+def test_benchmark_planner_requires_a_repository_file_path(path: str) -> None:
+    with pytest.raises(ValueError, match="repository-relative"):
+        planner.plan([path])
 
 
 def test_task_documentation_does_not_select_oracle(
@@ -126,7 +148,7 @@ def test_unclassified_evidence_path_still_fails_closed(
 
 @pytest.mark.parametrize(
     "path",
-    [".github/scripts/_ci_paths.py", "tools/check_benchmark_static.py"],
+    [".github/scripts/normalize-ci-paths", "tools/check_benchmark_static.py"],
 )
 def test_benchmark_control_tools_run_contract_gate_without_oracle(
     path: str,

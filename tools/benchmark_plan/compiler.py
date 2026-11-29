@@ -43,7 +43,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 PLANNER_DIGEST_SOURCES = (
     ROOT / ".github" / "scripts" / "plan-benchmarks",
-    ROOT / ".github" / "scripts" / "_ci_paths.py",
+    ROOT / ".github" / "scripts" / "normalize-ci-paths",
     ROOT / "benchmarks" / "tooling" / "validation_plan.py",
     ROOT / "tools" / "benchmark_plan" / "__init__.py",
     ROOT / "tools" / "benchmark_plan" / "control_paths.py",
@@ -535,6 +535,7 @@ def plan(
     if event not in EVENTS:
         raise ValueError(f"unsupported benchmark event: {event}")
 
+    paths = normalize_paths(paths)
     planner_digest = _planner_digest()
     changed_paths_digest = _paths_digest(paths)
 
@@ -698,7 +699,7 @@ def _cli_paths(args: argparse.Namespace) -> list[str]:
         paths = path_values(args.paths_file.read_text(encoding="utf-8"))
     elif not paths and "PATHS" in os.environ:
         paths = path_values(os.environ["PATHS"])
-    return normalize_paths(paths)
+    return paths
 
 
 def main() -> int:
@@ -715,23 +716,18 @@ def main() -> int:
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args()
     try:
-        paths = _cli_paths(args)
+        result = plan(
+            _cli_paths(args),
+            event=args.event,
+            force_full=args.force_full,
+            timings=_load_timings(args.timings_file)
+            if args.timings_file is not None
+            else None,
+            base=args.base,
+            head=args.head,
+        )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    timings: dict[str, float] | None = None
-    if args.timings_file is not None:
-        try:
-            timings = _load_timings(args.timings_file)
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-    result = plan(
-        paths,
-        event=args.event,
-        force_full=args.force_full,
-        timings=timings,
-        base=args.base,
-        head=args.head,
-    )
     rendered = json.dumps(result.to_json_dict(), indent=2, sort_keys=True) + "\n"
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)

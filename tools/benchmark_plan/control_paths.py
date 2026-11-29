@@ -8,7 +8,7 @@ from __future__ import annotations
 
 BENCHMARK_CONTROL_PATHS = frozenset(
     {
-        ".github/scripts/_ci_paths.py",
+        ".github/scripts/normalize-ci-paths",
         ".github/scripts/plan-benchmarks",
         ".github/scripts/manage-test-timings",
         ".github/workflows/benchmarks.yml",

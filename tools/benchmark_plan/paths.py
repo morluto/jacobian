@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import shlex
-from pathlib import Path
+from pathlib import PurePosixPath, PureWindowsPath
 
 __all__ = ["normalize_paths", "path_values"]
 
@@ -34,15 +34,21 @@ def path_values(raw: str) -> list[str]:
 
 
 def normalize_paths(paths: list[str]) -> list[str]:
-    """Reject non-repository-relative paths and strip leading ``./``."""
+    """Canonicalize repository-relative paths and retain their first occurrence."""
 
     normalized: list[str] = []
     seen: set[str] = set()
     for path in paths:
         path = path.replace("\\", "/")
-        if not path or path.startswith("/") or ".." in Path(path).parts:
+        candidate = PurePosixPath(path)
+        if (
+            not candidate.parts
+            or candidate.is_absolute()
+            or PureWindowsPath(path).is_absolute()
+            or ".." in candidate.parts
+        ):
             raise ValueError(f"changed path must be repository-relative: {path!r}")
-        path = path.removeprefix("./")
+        path = candidate.as_posix()
         if path not in seen:
             normalized.append(path)
             seen.add(path)

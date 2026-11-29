@@ -119,6 +119,7 @@ def commands_for_plan(
     """Return the ordered local commands for one immutable planner result."""
 
     commands: list[tuple[str, ...]] = []
+    paths = tuple(paths)
     static_paths = _static_paths(paths, repository=repository)
     if static_paths:
         rendered_paths = " ".join(static_paths)
@@ -130,6 +131,13 @@ def commands_for_plan(
         for path in static_paths
         if not path.startswith("benchmarks/") or path.startswith("benchmarks/tooling/")
     )
+    if any(path.startswith("typings/") and path.endswith(".pyi") for path in paths):
+        commands.append(("make", "typecheck"))
+        # Bare mypy checks the jacobian package. Tests and benchmark tooling
+        # still need their own explicit file targets when a stub also changed.
+        typecheck_paths = tuple(
+            path for path in typecheck_paths if not path.startswith("src/jacobian/")
+        )
     if typecheck_paths:
         commands.append(
             ("make", "typecheck-scoped", f"PATHS={' '.join(typecheck_paths)}")

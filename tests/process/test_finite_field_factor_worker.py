@@ -84,7 +84,7 @@ def test_caller_deadline_stops_and_reaps_the_factor_worker(
         # The caller's deadline precedes the factor owner's 60-second cap.
         bind_request_deadline(started + 5)
         with pytest.raises(OperationExecutionTimeoutError):
-            galois_factor(5, (1, 0, 1))
+            _factor_process.factor_mod_prime(5, (1, 0, 1))
     _assert_reaped(marker)
 
 

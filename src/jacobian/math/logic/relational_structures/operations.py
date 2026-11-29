@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from itertools import product
-from math import lcm
 from typing import Literal, NoReturn
 
 from jacobian._execution import request_checkpoint
@@ -1219,46 +1218,17 @@ def _induced_substructure(
 def _idempotent_retraction(
     composed: tuple[int, ...],
     inclusion: tuple[int, ...],
-    source_size: int,
 ) -> tuple[int, ...]:
-    """Return the core-label retraction induced by an endomorphism onto the core.
+    """Invert the induced permutation on the core to fix its image pointwise.
 
-    ``composed`` is an endomorphism of the source whose image is exactly the
-    strictly increasing ``inclusion`` image. On that image it is a bijection,
-    so a power of it acts as the identity there while keeping the same image;
-    that power is an idempotent endomorphism, and reading its values as core
-    labels gives the retraction with ``retraction[inclusion[c]] == c``.
+    The restriction of the endomorphism to the core permutes its labels.
+    Following the endomorphism by this inverse gives the retraction.
     """
-
-    if not inclusion:
-        return ()
-    position = {label: index for index, label in enumerate(inclusion)}
-    permutation = tuple(position[composed[label]] for label in inclusion)
-    seen = [False] * len(inclusion)
-    order = 1
-    for start in range(len(inclusion)):
-        if seen[start]:
-            continue
-        length = 0
-        node = start
-        while not seen[node]:
-            seen[node] = True
-            node = permutation[node]
-            length += 1
-        order = lcm(order, length)
-
-    def compose(first: tuple[int, ...], second: tuple[int, ...]) -> tuple[int, ...]:
-        return tuple(first[second[label]] for label in range(source_size))
-
-    power = tuple(range(source_size))
-    base = composed
-    exponent = order
-    while exponent:
-        if exponent & 1:
-            power = compose(power, base)
-        base = compose(base, base)
-        exponent >>= 1
-    return tuple(position[power[label]] for label in range(source_size))
+    inverse = {
+        composed[source_label]: core_label
+        for core_label, source_label in enumerate(inclusion)
+    }
+    return tuple(inverse[image] for image in composed)
 
 
 def compute_core(
@@ -1310,7 +1280,7 @@ def compute_core(
         raise RuntimeError("composed core retraction is not an endomorphism")
     if tuple(sorted(set(composed))) != inclusion:
         raise RuntimeError("composed core retraction has the wrong image")
-    retraction = _idempotent_retraction(composed, inclusion, source.carrier_size)
+    retraction = _idempotent_retraction(composed, inclusion)
     if not all(
         retraction[inclusion[core_label]] == core_label
         for core_label in range(len(inclusion))

@@ -753,6 +753,55 @@ class HomomorphismSearchStatus(StrEnum):
     EXHAUSTED = "EXHAUSTED"
 
 
+def _validate_search_receipt(
+    result: HomomorphismSearchResult | EmbeddingSearchResult,
+) -> None:
+    if result.source.signature != result.target.signature:
+        raise _validation_error(
+            "signature_mismatch",
+            "source and target structures must share one signature",
+        )
+    target_size = result.target.carrier_size
+    if result.total_candidates != target_size**result.source.carrier_size:
+        raise _validation_error(
+            "search_receipt",
+            "total_candidates must be the complete carrier-map count",
+        )
+    if not 0 <= result.candidates_examined <= result.total_candidates:
+        raise _validation_error(
+            "search_receipt",
+            "candidates_examined must lie within the complete space",
+        )
+
+    check = result.check
+    if result.status is HomomorphismSearchStatus.EXHAUSTED:
+        if check is not None or result.candidates_examined != result.total_candidates:
+            raise _validation_error(
+                "exhaustion_receipt",
+                "an EXHAUSTED search retains no map and must have examined every map",
+            )
+        return
+    if (
+        check is None
+        or check.status is not HomomorphismStatus.HOMOMORPHISM
+        or check.source != result.source
+        or check.target != result.target
+    ):
+        raise _validation_error(
+            "found_witness_binding",
+            "a FOUND search must retain its successful check over the searched structures",
+        )
+    # Each suffix exhausts its choices before the preceding coordinate advances.
+    rank = 0
+    for image in check.carrier_map:
+        rank = rank * target_size + image
+    if result.candidates_examined != rank + 1:
+        raise _validation_error(
+            "search_receipt",
+            "candidates_examined must equal the retained map's one-based lexicographic rank",
+        )
+
+
 class HomomorphismSearchResult(StrictModel):
     """A source-bound exhaustive homomorphism search outcome.
 
@@ -780,44 +829,7 @@ class HomomorphismSearchResult(StrictModel):
 
     @model_validator(mode="after")
     def require_search_consistency(self) -> Self:
-        source_size = self.source.carrier_size
-        target_size = self.target.carrier_size
-        expected_total = (
-            1
-            if source_size == 0
-            else (0 if target_size == 0 else target_size**source_size)
-        )
-        if self.total_candidates != expected_total:
-            raise _validation_error(
-                "search_receipt",
-                "total_candidates must be the complete carrier-map count",
-            )
-        if not 0 <= self.candidates_examined <= self.total_candidates:
-            raise _validation_error(
-                "search_receipt",
-                "candidates_examined must lie within the complete space",
-            )
-        if self.status is HomomorphismSearchStatus.FOUND:
-            if (
-                self.check is None
-                or self.check.status is not HomomorphismStatus.HOMOMORPHISM
-                or self.check.source != self.source
-                or self.check.target != self.target
-                or self.candidates_examined < 1
-            ):
-                raise _validation_error(
-                    "found_witness_binding",
-                    "a FOUND search must retain its homomorphism check over "
-                    "the searched structures after examining at least one map",
-                )
-        elif (
-            self.check is not None or self.candidates_examined != self.total_candidates
-        ):
-            raise _validation_error(
-                "exhaustion_receipt",
-                "an EXHAUSTED search retains no map and must have examined "
-                "every carrier map",
-            )
+        _validate_search_receipt(self)
         return self
 
     @classmethod
@@ -1442,51 +1454,7 @@ class EmbeddingSearchResult(StrictModel):
 
     @model_validator(mode="after")
     def require_embedding_consistency(self) -> Self:
-        source_size = self.source.carrier_size
-        target_size = self.target.carrier_size
-        expected_total = (
-            1
-            if source_size == 0
-            else (0 if target_size == 0 else target_size**source_size)
-        )
-        if self.total_candidates != expected_total:
-            raise _validation_error(
-                "search_receipt",
-                "total_candidates must be the complete carrier-map count",
-            )
-        if not 0 <= self.candidates_examined <= self.total_candidates:
-            raise _validation_error(
-                "search_receipt",
-                "candidates_examined must lie within the complete space",
-            )
-        if self.source.signature != self.target.signature:
-            raise _validation_error(
-                "signature_mismatch",
-                "source and target structures must share one signature",
-            )
-        if self.status is HomomorphismSearchStatus.FOUND:
-            if (
-                self.check is None
-                or not isinstance(self.check, InducedEmbeddingCheckResult)
-                or self.check.status is not HomomorphismStatus.HOMOMORPHISM
-                or self.check.source != self.source
-                or self.check.target != self.target
-                or len(set(self.check.carrier_map)) != source_size
-                or self.candidates_examined < 1
-            ):
-                raise _validation_error(
-                    "found_witness_binding",
-                    "a FOUND embedding search must retain an injective "
-                    "homomorphism check over the searched structures",
-                )
-        elif (
-            self.check is not None or self.candidates_examined != self.total_candidates
-        ):
-            raise _validation_error(
-                "exhaustion_receipt",
-                "an EXHAUSTED search retains no map and must have examined "
-                "every carrier map",
-            )
+        _validate_search_receipt(self)
         return self
 
     @classmethod

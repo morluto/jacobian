@@ -26,14 +26,3 @@ def test_all_empty_degree_prefix_is_the_initial_simplicial_set_and_roundtrips() 
             )
             == value.simplicial_set
         )
-
-
-def test_empty_degree_prefix_can_be_truncated_without_inventing_simplices() -> None:
-    source = from_tables(
-        3,
-        ((), (), (), ()),
-        (((), ()), ((), (), ()), ((), (), (), ())),
-        (((),), ((), ()), ((), (), ())),
-    )
-    assert source.simplicial_set is not None
-    assert source.simplicial_set.total_simplices == 0

@@ -89,12 +89,7 @@ def simplicial_set_product(
             code="simplicial_set.product_map_row_budget_exceeded",
             message=f"product requires {map_rows} map rows, above {MAX_PRODUCT_MAP_ROWS}",
         )
-    identity_instances = (
-        sum((n + 1) * n // 2 for n in range(2, left.max_degree + 1))
-        + sum((n + 1) * (n + 2) // 2 for n in range(left.max_degree - 1))
-        + sum((n + 1) * (n + 2) for n in range(left.max_degree))
-    )
-    identity_work = identity_instances * max(sizes, default=0)
+    identity_work = left.checked_identities * max(sizes, default=0)
     if identity_work > MAX_PRODUCT_IDENTITY_WORK:
         raise OperationResourceAdmissionError(
             location=("left", "right"),
@@ -146,18 +141,13 @@ def simplicial_set_product(
             )
         degeneracies.append(tuple(level))
 
-    checked_identities = (
-        sum((n + 1) * n // 2 for n in range(2, left.max_degree + 1))
-        + sum((n + 1) * (n + 2) // 2 for n in range(left.max_degree - 1))
-        + sum((n + 1) * (n + 2) for n in range(left.max_degree))
-    )
     product = FiniteTruncatedSimplicialSet._from_kernel(
         max_degree=left.max_degree,
         sets=labels,
         face_maps=tuple(faces),
         degeneracy_maps=tuple(degeneracies),
         total_simplices=total,
-        checked_identities=checked_identities,
+        checked_identities=left.checked_identities,
     )
 
     left_projection = TruncatedSimplicialMap(

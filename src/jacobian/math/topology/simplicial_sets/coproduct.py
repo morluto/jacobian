@@ -167,18 +167,13 @@ def simplicial_set_coproduct(
             level.append(tuple(left_row) + tuple(offset + image for image in right_row))
         degeneracy_maps.append(tuple(level))
 
-    checked_identities = (
-        sum((n + 1) * n // 2 for n in range(2, left.max_degree + 1))
-        + sum((n + 1) * (n + 2) // 2 for n in range(left.max_degree - 1))
-        + sum((n + 1) * (n + 2) for n in range(left.max_degree))
-    )
     coproduct = FiniteTruncatedSimplicialSet._from_kernel(
         max_degree=left.max_degree,
         sets=labels,
         face_maps=tuple(face_maps),
         degeneracy_maps=tuple(degeneracy_maps),
         total_simplices=total,
-        checked_identities=checked_identities,
+        checked_identities=left.checked_identities,
     )
     left_inclusion = TruncatedSimplicialMap(
         source=left,

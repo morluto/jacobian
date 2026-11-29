@@ -7,6 +7,7 @@ from jacobian.catalog.models import (
     OperationResourceAdmissionError,
 )
 from jacobian.math.topology.simplicial_sets._models import (
+    _IDENTITIES_BY_MAX_DEGREE,
     MAX_SIMPLEX_LABEL_LENGTH,
     MAX_SIMPLICES_PER_DEGREE,
     MAX_SIMPLICIAL_SET_DEGREE,
@@ -14,6 +15,7 @@ from jacobian.math.topology.simplicial_sets._models import (
     FiniteTruncatedSimplicialSet,
     SimplicialIdentityObstruction,
     SimplicialSetTablesResult,
+    _Identity,
 )
 
 DegreeSets = tuple[tuple[str, ...], ...]
@@ -138,194 +140,72 @@ def _from_admitted_tables(
     sizes: tuple[int, ...],
 ) -> SimplicialSetTablesResult:
     """Check identities after ``admit_tables`` validated the exact axes."""
-    checked = 0
-    face_face_obstruction = _check_face_face(max_degree, face_maps, sizes)
-    if face_face_obstruction is not None:
-        return SimplicialSetTablesResult._from_kernel(
-            status="NOT_A_SIMPLICIAL_SET",
-            simplicial_set=None,
-            checked_identities=checked + face_face_obstruction[1],
-            obstruction=face_face_obstruction[0],
+    identities = _IDENTITIES_BY_MAX_DEGREE[max_degree]
+    for checked, identity in enumerate(identities):
+        left, right, left_description, right_description = _identity_rows(
+            identity, face_maps, degeneracy_maps, sizes
         )
-    checked += _face_face_count(max_degree)
-    degeneracy_obstruction, extra = _check_degeneracy_degeneracy(
-        max_degree, degeneracy_maps, sizes, checked
-    )
-    if degeneracy_obstruction is not None:
-        return SimplicialSetTablesResult._from_kernel(
-            status="NOT_A_SIMPLICIAL_SET",
-            simplicial_set=None,
-            checked_identities=checked + extra,
-            obstruction=degeneracy_obstruction,
-        )
-    checked += _degeneracy_degeneracy_count(max_degree)
-    face_degeneracy_obstruction, extra = _check_face_degeneracy(
-        max_degree, sets, face_maps, degeneracy_maps, sizes, checked
-    )
-    if face_degeneracy_obstruction is not None:
-        return SimplicialSetTablesResult._from_kernel(
-            status="NOT_A_SIMPLICIAL_SET",
-            simplicial_set=None,
-            checked_identities=checked + extra,
-            obstruction=face_degeneracy_obstruction,
-        )
-    checked += _face_degeneracy_count(max_degree)
+        if left != right:
+            first = next(
+                i for i, (a, b) in enumerate(zip(left, right, strict=True)) if a != b
+            )
+            family, degree, _, _ = identity
+            return SimplicialSetTablesResult._from_kernel(
+                status="NOT_A_SIMPLICIAL_SET",
+                simplicial_set=None,
+                checked_identities=checked,
+                obstruction=SimplicialIdentityObstruction.model_construct(
+                    identity_family=family,
+                    degree=degree,
+                    left_description=left_description,
+                    right_description=right_description,
+                    row=first,
+                    left_row=left,
+                    right_row=right,
+                ),
+            )
     simplicial_set = FiniteTruncatedSimplicialSet._from_kernel(
         max_degree=max_degree,
         sets=sets,
         face_maps=face_maps,
         degeneracy_maps=degeneracy_maps,
         total_simplices=sum(sizes),
-        checked_identities=checked,
+        checked_identities=len(identities),
     )
     return SimplicialSetTablesResult._from_kernel(
         status="SIMPLICIAL_SET",
         simplicial_set=simplicial_set,
-        checked_identities=checked,
+        checked_identities=len(identities),
         obstruction=None,
     )
 
 
-def _face_face_count(max_degree: int) -> int:
-    return sum((degree + 1) * degree // 2 for degree in range(2, max_degree + 1))
-
-
-def _degeneracy_degeneracy_count(max_degree: int) -> int:
-    return sum((degree + 1) * (degree + 2) // 2 for degree in range(max_degree - 1))
-
-
-def _face_degeneracy_count(max_degree: int) -> int:
-    return sum((degree + 1) * (degree + 2) for degree in range(max_degree))
-
-
-def _first_difference(left: tuple[int, ...], right: tuple[int, ...]) -> int | None:
-    for position, (left_value, right_value) in enumerate(zip(left, right, strict=True)):
-        if left_value != right_value:
-            return position
-    return None
-
-
-def _check_face_face(
-    max_degree: int, face_maps: MapTable, sizes: tuple[int, ...]
-) -> tuple[SimplicialIdentityObstruction, int] | None:
-    del sizes
-    position = 0
-    for degree in range(2, max_degree + 1):
-        for outer in range(degree + 1):
-            for inner in range(outer):
-                left = _compose(
-                    face_maps[degree - 1][outer],
-                    face_maps[degree - 2][inner],
-                )
-                right = _compose(
-                    face_maps[degree - 1][inner],
-                    face_maps[degree - 2][outer - 1],
-                )
-                row = _first_difference(left, right)
-                if row is not None:
-                    return (
-                        SimplicialIdentityObstruction(
-                            identity_family="FACE_FACE",
-                            degree=degree,
-                            left_description=f"d_{inner} d_{outer}",
-                            right_description=f"d_{outer - 1} d_{inner}",
-                            row=row,
-                            left_row=left,
-                            right_row=right,
-                        ),
-                        position,
-                    )
-                position += 1
-    return None
-
-
-def _check_degeneracy_degeneracy(
-    max_degree: int,
-    degeneracy_maps: MapTable,
-    sizes: tuple[int, ...],
-    checked: int,
-) -> tuple[SimplicialIdentityObstruction | None, int]:
-    del sizes
-    position = 0
-    for degree in range(max_degree - 1):
-        for outer in range(degree + 1):
-            for inner in range(outer + 1):
-                left = _compose(
-                    degeneracy_maps[degree][outer],
-                    degeneracy_maps[degree + 1][inner],
-                )
-                right = _compose(
-                    degeneracy_maps[degree][inner],
-                    degeneracy_maps[degree + 1][outer + 1],
-                )
-                row = _first_difference(left, right)
-                if row is not None:
-                    return (
-                        SimplicialIdentityObstruction(
-                            identity_family="DEGENERACY_DEGENERACY",
-                            degree=degree,
-                            left_description=f"s_{inner} s_{outer}",
-                            right_description=f"s_{outer + 1} s_{inner}",
-                            row=row,
-                            left_row=left,
-                            right_row=right,
-                        ),
-                        position,
-                    )
-                position += 1
-    return None, position
-
-
-def _check_face_degeneracy(
-    max_degree: int,
-    sets: DegreeSets,
-    face_maps: MapTable,
-    degeneracy_maps: MapTable,
-    sizes: tuple[int, ...],
-    checked: int,
-) -> tuple[SimplicialIdentityObstruction | None, int]:
-    del sizes, checked
-    position = 0
-    for degree in range(max_degree):
-        level_size = len(sets[degree])
-        for outer in range(degree + 2):
-            for inner in range(degree + 1):
-                left = _compose(
-                    degeneracy_maps[degree][inner],
-                    face_maps[degree][outer],
-                )
-                if degree == 0 or outer in (inner, inner + 1):
-                    right = _identity_row(level_size)
-                    right_description = "id"
-                elif outer < inner:
-                    right = _compose(
-                        face_maps[degree - 1][outer],
-                        degeneracy_maps[degree - 1][inner - 1],
-                    )
-                    right_description = f"s_{inner - 1} d_{outer}"
-                else:
-                    right = _compose(
-                        face_maps[degree - 1][outer - 1],
-                        degeneracy_maps[degree - 1][inner],
-                    )
-                    right_description = f"s_{inner} d_{outer - 1}"
-                row = _first_difference(left, right)
-                if row is not None:
-                    return (
-                        SimplicialIdentityObstruction(
-                            identity_family="FACE_DEGENERACY",
-                            degree=degree,
-                            left_description=f"d_{outer} s_{inner}",
-                            right_description=right_description,
-                            row=row,
-                            left_row=left,
-                            right_row=right,
-                        ),
-                        position,
-                    )
-                position += 1
-    return None, position
-
-
-def _identity_row(size: int) -> tuple[int, ...]:
-    return tuple(range(size))
+def _identity_rows(
+    identity: _Identity, faces: MapTable, degeneracies: MapTable, sizes: tuple[int, ...]
+) -> tuple[tuple[int, ...], tuple[int, ...], str, str]:
+    family, degree, outer, inner = identity
+    if family == "FACE_FACE":
+        return (
+            _compose(faces[degree - 1][outer], faces[degree - 2][inner]),
+            _compose(faces[degree - 1][inner], faces[degree - 2][outer - 1]),
+            f"d_{inner} d_{outer}",
+            f"d_{outer - 1} d_{inner}",
+        )
+    if family == "DEGENERACY_DEGENERACY":
+        return (
+            _compose(degeneracies[degree][outer], degeneracies[degree + 1][inner]),
+            _compose(degeneracies[degree][inner], degeneracies[degree + 1][outer + 1]),
+            f"s_{inner} s_{outer}",
+            f"s_{outer + 1} s_{inner}",
+        )
+    left = _compose(degeneracies[degree][inner], faces[degree][outer])
+    if outer in (inner, inner + 1):
+        right = tuple(range(sizes[degree]))
+        right_description = "id"
+    elif outer < inner:
+        right = _compose(faces[degree - 1][outer], degeneracies[degree - 1][inner - 1])
+        right_description = f"s_{inner - 1} d_{outer}"
+    else:
+        right = _compose(faces[degree - 1][outer - 1], degeneracies[degree - 1][inner])
+        right_description = f"s_{inner} d_{outer - 1}"
+    return left, right, f"d_{outer} s_{inner}", right_description

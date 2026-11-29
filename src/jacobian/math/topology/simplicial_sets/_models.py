@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, Self
+from collections.abc import Iterator
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import Field, model_validator
 from pydantic_core import PydanticCustomError
@@ -16,6 +17,30 @@ MAX_SIMPLEX_LABEL_LENGTH = 32
 
 SimplexLabel = str
 IndexRow = tuple[int, ...]
+IdentityFamily = Literal["FACE_FACE", "FACE_DEGENERACY", "DEGENERACY_DEGENERACY"]
+_Identity = tuple[IdentityFamily, int, int, int]
+
+
+def _visible_identities(max_degree: int) -> Iterator[_Identity]:
+    """Yield (family, source degree, outer index, inner index) in check order."""
+    for degree in range(2, max_degree + 1):
+        for outer in range(degree + 1):
+            for inner in range(outer):
+                yield "FACE_FACE", degree, outer, inner
+    for degree in range(max_degree - 1):
+        for outer in range(degree + 1):
+            for inner in range(outer + 1):
+                yield "DEGENERACY_DEGENERACY", degree, outer, inner
+    for degree in range(max_degree):
+        for outer in range(degree + 2):
+            for inner in range(degree + 1):
+                yield "FACE_DEGENERACY", degree, outer, inner
+
+
+_IDENTITIES_BY_MAX_DEGREE = tuple(
+    tuple(_visible_identities(n)) for n in range(MAX_SIMPLICIAL_SET_DEGREE + 1)
+)
+_SimplexIndex = Annotated[int, Field(ge=0, lt=MAX_SIMPLICES_PER_DEGREE)]
 
 
 def _validation_error(reason: str, message: str) -> PydanticCustomError:
@@ -137,13 +162,35 @@ class SimplicialSetTablesRequest(StrictModel):
 class SimplicialIdentityObstruction(StrictModel):
     """The first unequal simplicial-identity row, with its full comparison."""
 
-    identity_family: Literal["FACE_FACE", "FACE_DEGENERACY", "DEGENERACY_DEGENERACY"]
+    identity_family: IdentityFamily
     degree: int = Field(ge=0, le=MAX_SIMPLICIAL_SET_DEGREE)
     left_description: str = Field(min_length=1, max_length=128)
     right_description: str = Field(min_length=1, max_length=128)
-    row: int = Field(ge=0)
-    left_row: tuple[int, ...] = Field(min_length=1)
-    right_row: tuple[int, ...] = Field(min_length=1)
+    row: _SimplexIndex
+    left_row: tuple[_SimplexIndex, ...] = Field(
+        min_length=1, max_length=MAX_SIMPLICES_PER_DEGREE
+    )
+    right_row: tuple[_SimplexIndex, ...] = Field(
+        min_length=1, max_length=MAX_SIMPLICES_PER_DEGREE
+    )
+
+    @model_validator(mode="after")
+    def require_first_difference(self) -> Self:
+        if len(self.left_row) != len(self.right_row) or self.row != next(
+            (
+                i
+                for i, (left, right) in enumerate(
+                    zip(self.left_row, self.right_row, strict=True)
+                )
+                if left != right
+            ),
+            None,
+        ):
+            raise _validation_error(
+                "obstruction_row_invalid",
+                "row must locate the first difference between two maps on the same axis",
+            )
+        return self
 
 
 class FiniteTruncatedSimplicialSet(StrictModel):
@@ -189,16 +236,31 @@ class SimplicialSetTablesResult(StrictModel):
                     "result_status_binding_invalid",
                     "a SIMPLICIAL_SET result carries the set and no obstruction",
                 )
-            if self.checked_identities != self.simplicial_set.checked_identities:
+            if not (
+                self.checked_identities
+                == self.simplicial_set.checked_identities
+                == len(_IDENTITIES_BY_MAX_DEGREE[self.simplicial_set.max_degree])
+            ):
                 raise _validation_error(
                     "identity_count_binding_invalid",
-                    "checked_identities must match the retained set",
+                    "checked_identities must count every identity in the retained degree prefix",
                 )
         elif self.simplicial_set is not None or self.obstruction is None:
             raise _validation_error(
                 "result_status_binding_invalid",
                 "a NOT_A_SIMPLICIAL_SET result carries the obstruction and no set",
             )
+        else:
+            family_degree = (self.obstruction.identity_family, self.obstruction.degree)
+            if not any(
+                self.checked_identities < len(identities)
+                and identities[self.checked_identities][:2] == family_degree
+                for identities in _IDENTITIES_BY_MAX_DEGREE
+            ):
+                raise _validation_error(
+                    "identity_count_binding_invalid",
+                    "the obstruction cannot occur at this position in any admitted degree prefix",
+                )
         return self
 
     @classmethod

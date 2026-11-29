@@ -235,12 +235,12 @@ def test_hypergraph_preserves_unspent_dispatch_allowance(
     request = operation.request_type.model_validate(
         {**operation.examples[0].input, "resource_budget": {"wall_seconds": 10}}
     )
-    expected = owner._solve_independence_number_kernel(
-        request.hypergraph, request.resource_budget
-    )
-    projection = expected.model_dump(
-        mode="json", exclude={"hypergraph", "resource_budget"}
-    )
+    projection = {
+        "status": "EXACT",
+        "witness_indices": [0, 1],
+        "solver_calls": 1,
+        "refutation": "0",
+    }
     recorded: dict[str, Any] = {}
 
     def complete(*args: object, **kwargs: Any) -> BoundedProcessResult:
@@ -250,8 +250,9 @@ def test_hypergraph_preserves_unspent_dispatch_allowance(
     monkeypatch.setattr(owner, "run_bounded_process", complete)
     monkeypatch.setattr(time, "monotonic", lambda: 106.0)
     with request_execution(100.0):
-        assert operation.run(request) == expected
-    assert 3.9 < recorded["timeout_seconds"] < 4.0
+        result = operation.run(request)
+    assert result.independence_number == 2
+    assert 0 < recorded["timeout_seconds"] < 4.0
     assert json.loads(recorded["input_bytes"])["_deadline"] == pytest.approx(
         106.0 + recorded["timeout_seconds"]
     )

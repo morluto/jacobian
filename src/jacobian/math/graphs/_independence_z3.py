@@ -28,8 +28,6 @@ from jacobian.math.graphs._independence_search import (
     search_outcome,
 )
 from jacobian.math.graphs._independence_threshold import (
-    MAX_REFUTATION_BYTES,
-    REFUTATION_FILE_BYTES,
     independent_set_cnf,
 )
 from jacobian.math.graphs.independence import (
@@ -38,6 +36,10 @@ from jacobian.math.graphs.independence import (
 )
 from jacobian.math.graphs.values import SimpleUndirectedGraph
 from jacobian.math.logic._rup import require_rup_refutation
+from jacobian.math.logic._rup_solver import (
+    MAX_REFUTATION_BYTES,
+    REFUTATION_FILE_BYTES,
+)
 from jacobian.process import (
     BoundedProcessResult,
     ProcessResourceLimits,

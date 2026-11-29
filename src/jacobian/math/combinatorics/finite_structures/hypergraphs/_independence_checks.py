@@ -38,14 +38,6 @@ def _independence_upper_bound(source: FiniteHypergraph) -> int:
     return len(source.vertices) - len(_singleton_exclusions(source))
 
 
-def _claim_validation_work(source: FiniteHypergraph) -> int:
-    return (
-        len(source.vertices)
-        + 3 * sum(len(members) for _, members in source.edges)
-        + _MAX_THRESHOLD_WORK
-    )
-
-
 def _check_for_larger_witness(
     source: FiniteHypergraph, bound: int
 ) -> _ThresholdEvidence:

@@ -94,9 +94,39 @@ def test_native_groebner_basis_rejects_non_rational_domains() -> None:
         polynomials.groebner_basis(generators, (x, y), "lex")
 
 
-def test_native_discriminant_preserves_the_polynomial_domain() -> None:
-    x = symbols("x")
-    assert polynomials.discriminant(Poly(x**2 + x + 1, x, modulus=2), x) == 1
+@pytest.mark.parametrize("prime", [2, 3, 5, 7])
+def test_native_resultant_of_a_linear_factor_is_evaluation_in_its_field(
+    prime: int,
+) -> None:
+    x, y = symbols("x y")
+    for root in range(prime):
+        linear = Poly(x - root, x, modulus=prime)
+        for constant in (1, 1 + y):
+            for degree in (2, 3):
+                polynomial = Poly(x**degree + x + constant, y, x, modulus=prime)
+                value = root**degree + root + constant
+                assert (
+                    polynomials.resultant(linear, polynomial, x)
+                    == Poly(value, y, modulus=prime).as_expr()
+                )
+                assert (
+                    polynomials.resultant(polynomial, linear, x)
+                    == Poly((-1) ** degree * value, y, modulus=prime).as_expr()
+                )
+
+
+@pytest.mark.parametrize("prime", [2, 3, 5, 7])
+@pytest.mark.parametrize("retain_variable", [False, True], ids=["scalar", "polynomial"])
+def test_native_quadratic_discriminant_is_computed_in_its_field(
+    prime: int, retain_variable: bool
+) -> None:
+    x, y = symbols("x y")
+    axes = (y, x) if retain_variable else (x,)
+    constant = 1 + y if retain_variable else 1
+    for linear in range(prime):
+        quadratic = Poly(x**2 + linear * x + constant, *axes, modulus=prime)
+        expected = Poly(linear**2 - 4 * constant, y, modulus=prime).as_expr()
+        assert polynomials.discriminant(quadratic, x) == expected
 
 
 def test_exact_public_api_symbols() -> None:

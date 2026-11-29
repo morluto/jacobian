@@ -1,6 +1,7 @@
 """Minimum generalized exact-cover tests."""
 
 import time
+from itertools import combinations
 from typing import Any, NoReturn
 
 import pytest
@@ -283,6 +284,31 @@ def test_large_node_by_item_scan_is_rejected_before_search() -> None:
         minimum_generalized_exact_cover(instance)
 
 
+@pytest.mark.parametrize("forced_count", [1, 3, 10])
+@pytest.mark.parametrize("limit,status", [(2, "BOUNDED"), (3, "EXACT")])
+def test_forced_rows_leave_the_residual_search_budget_intact(
+    forced_count: int, limit: int, status: str
+) -> None:
+    forced = tuple(f"f{i:02d}" for i in range(forced_count))
+    # The only ambiguity is between the two rows covering p. Both also use
+    # a secondary item, so the reconstructed witness checks that axis.
+    rows = (
+        ExactCoverRow(row_id="a", items=("p", "s")),
+        *(ExactCoverRow(row_id=item, items=(item,)) for item in forced),
+        ExactCoverRow(row_id="z", items=("p", "s")),
+    )
+    instance = GeneralizedExactCoverInstance(
+        primary_items=(*forced, "p"), secondary_items=("s",), rows=rows
+    )
+    result = minimum_generalized_exact_cover(instance, search_node_limit=limit)
+    assert result.status == status
+    assert result.selected_row_ids == ("a", *forced)
+    assert result.lower_bound == result.upper_bound == forced_count + 1
+    assert result.searched_node_count == limit
+    assert result.item_multiplicities is not None
+    assert all(entry.multiplicity == 1 for entry in result.item_multiplicities)
+
+
 def test_sparse_high_degree_instance_is_admitted_after_unit_forcing() -> None:
     rows = (
         ExactCoverRow(row_id="pair", items=("p1", "p2")),
@@ -444,11 +470,7 @@ def test_secondary_presolve_observes_request_cancellation() -> None:
 
 
 def test_secondary_presolve_is_linear_in_source_incidences() -> None:
-    """Indexing secondaries once avoids a quadratic, uncheckpointed scan.
-
-    The same request is rejected by the inclusive work bound, but the scan is
-    now linear: the pre-fix quadratic membership scan took several seconds.
-    """
+    """A two-primary search can bound the total number of candidate edges."""
     primary = ("p0", "p1")
     secondaries = tuple(f"s{index:04d}" for index in range(4_094))
     rows = tuple(
@@ -474,12 +496,10 @@ def test_secondary_presolve_is_linear_in_source_incidences() -> None:
         rows=rows,
     )
     started = time.monotonic()
-    with pytest.raises(OperationResourceAdmissionError):
-        minimum_generalized_exact_cover(instance)
-    # The operation runs the linear secondary-item indexing pass before its
-    # combined indexing/search estimate rejects this request. This bound
-    # records the linear pass versus the previous quadratic scan; it does not
-    # assert that admission precedes indexing.
+    result = minimum_generalized_exact_cover(instance)
+    assert result.status == "BOUNDED"
+    assert result.lower_bound == result.upper_bound == 2
+    assert result.selected_row_ids == ("r0000", "r0015")
     assert time.monotonic() - started < 1.0
 
 
@@ -541,65 +561,40 @@ def test_mandatory_secondary_with_covering_row_keeps_the_full_ceiling() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# Enumeration laws: minimum-cover partitions (Workstream C)
-# ---------------------------------------------------------------------------
-
-
-def _minimum_primary_blocks(
-    instance: GeneralizedExactCoverInstance, selected_row_ids: tuple[str, ...]
-) -> list[frozenset[str]]:
-    rows_by_id = {row.row_id: row for row in instance.rows}
-    primary = set(instance.primary_items)
-    return [
-        frozenset(item for item in rows_by_id[row_id].items if item in primary)
-        for row_id in selected_row_ids
-    ]
-
-
-def _assert_exact_partition(
-    blocks: list[frozenset[str]], universe: tuple[str, ...]
-) -> None:
-    for block in blocks:
-        assert block, "partition blocks must be nonempty"
-    seen: set[str] = set()
-    for block in blocks:
-        assert not seen.intersection(block), "partition blocks must be disjoint"
-        seen.update(block)
-    assert seen == set(universe), "partition blocks must cover the universe"
-
-
-def test_exact_minimum_partitions_the_primary_universe() -> None:
-    result = minimum_generalized_exact_cover(
-        _instance(
-            (
-                ("a-p", ("p",)),
-                ("b-q", ("q",)),
-                ("z-both", ("p", "q")),
-            )
+def test_exact_minima_agree_with_enumerated_row_families() -> None:
+    primary = ("p", "q", "r")
+    secondary = ("s",)
+    options = (("p",), ("q",), ("r",), ("p", "q"), ("q", "s"), ("r", "s"), ("s",))
+    for family_mask in range(1 << len(options)):
+        rows = tuple(
+            ExactCoverRow(row_id=str(i), items=items)
+            for i, items in enumerate(options)
+            if family_mask & (1 << i)
         )
-    )
-    assert result.status == "EXACT"
-    assert result.selected_row_ids == ("z-both",)
-    assert result.lower_bound == result.upper_bound == 1
-    assert result.selected_row_ids is not None
-    _assert_exact_partition(
-        _minimum_primary_blocks(result.instance, result.selected_row_ids),
-        result.instance.primary_items,
-    )
-
-
-def test_empty_universe_empty_family_minimum_is_exact_empty() -> None:
-    result = minimum_generalized_exact_cover(
-        GeneralizedExactCoverInstance(primary_items=(), secondary_items=(), rows=())
-    )
-    assert result.status == "EXACT"
-    assert result.selected_row_ids is not None and result.selected_row_ids == ()
-    assert result.lower_bound == result.upper_bound == 0
-    _assert_exact_partition(
-        _minimum_primary_blocks(result.instance, result.selected_row_ids),
-        result.instance.primary_items,
-    )
+        instance = GeneralizedExactCoverInstance(
+            primary_items=primary, secondary_items=secondary, rows=rows
+        )
+        covers = [
+            selected
+            for size in range(len(rows) + 1)
+            for selected in combinations(rows, size)
+            if all(sum(item in row.items for row in selected) == 1 for item in primary)
+            and sum("s" in row.items for row in selected) <= 1
+        ]
+        result = minimum_generalized_exact_cover(instance)
+        if not covers:
+            assert result.status == "INFEASIBLE"
+            continue
+        best = covers[0]  # Enumerated by cardinality, then by canonical row ID.
+        assert result.status == "EXACT"
+        assert result.selected_row_ids == tuple(row.row_id for row in best)
+        assert result.lower_bound == result.upper_bound == len(best)
+        assert result.item_multiplicities is not None
+        assert tuple(
+            entry.multiplicity for entry in result.item_multiplicities
+        ) == tuple(
+            sum(item in row.items for row in best) for item in (*primary, *secondary)
+        )
 
 
 def test_nonminimum_cover_is_not_the_exact_minimum() -> None:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 import unicodedata
-from dataclasses import dataclass
 from hashlib import sha256
 from typing import Annotated, Literal, Self
 
@@ -812,12 +811,6 @@ def combine_generalized_exact_cover_shard_results(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _MinimumCoverIncumbent:
-    row_indices: tuple[int, ...]
-    row_ids: tuple[str, ...]
-
-
 def minimum_generalized_exact_cover(  # noqa: C901
     instance: GeneralizedExactCoverInstance,
     *,
@@ -918,7 +911,6 @@ def minimum_generalized_exact_cover(  # noqa: C901
         )
         request_checkpoint("after minimum exact-cover result construction")
         return result
-    items = (*instance.primary_items, *instance.secondary_items)
     remaining_primary = set(instance.primary_items)
     remaining_rows = list(active_rows)
     forced_selected: list[ExactCoverRow] = []
@@ -936,7 +928,7 @@ def minimum_generalized_exact_cover(  # noqa: C901
     # charge below stays incremental and tighter; this is the sound
     # pre-execution gate that refuses before doing the mathematical work.
     forcing_scan_bound = min(len(remaining_primary), len(remaining_rows) + 1) * (
-        source_incidence_count + len(remaining_primary)
+        4 * source_incidence_count + len(remaining_primary)
     )
     if forcing_scan_bound > forcing_budget:
         raise OperationResourceAdmissionError(
@@ -959,7 +951,7 @@ def minimum_generalized_exact_cover(  # noqa: C901
             for row_item in row.items:
                 if row_item in coverage:
                     coverage[row_item].append(row)
-        forcing_work += iteration_incidences + len(remaining_primary)
+        forcing_work += 4 * iteration_incidences + len(remaining_primary)
         if forcing_work > forcing_budget:
             raise OperationResourceAdmissionError(
                 location=("search_node_limit",),
@@ -972,15 +964,20 @@ def minimum_generalized_exact_cover(  # noqa: C901
         if any(not coverage[item] for item in remaining_primary):
             remaining_rows = []
             break
-        unit_items = [item for item, rows in coverage.items() if len(rows) == 1]
-        if not unit_items:
+        # All rows that uniquely cover a residual primary must occur in
+        # every completion. Apply the whole forced batch before branching.
+        unit_ids = {rows[0].row_id for rows in coverage.values() if len(rows) == 1}
+        if not unit_ids:
             break
-        forced_row = coverage[unit_items[0]][0]
-        forced_selected.append(forced_row)
-        selected_items = set(forced_row.items)
-        remaining_primary -= remaining_primary.intersection(selected_items)
+        forced = [row for row in remaining_rows if row.row_id in unit_ids]
+        selected_items = {item for row in forced for item in row.items}
+        if len(selected_items) < sum(len(row.items) for row in forced):
+            remaining_rows = []
+            break
+        forced_selected.extend(forced)
+        remaining_primary.difference_update(selected_items)
         remaining_rows = [
-            row for row in remaining_rows if set(row.items).isdisjoint(selected_items)
+            row for row in remaining_rows if selected_items.isdisjoint(row.items)
         ]
         request_checkpoint("during minimum exact-cover unit forcing")
     remaining_degrees = [0]
@@ -1066,27 +1063,26 @@ def minimum_generalized_exact_cover(  # noqa: C901
             # Every residual row containing this secondary with a covering row
             # present has no proven linear node bound, so the full ceiling is
             # retained.
+    # Search exactly the residual rows whose degrees established admission.
+    # The original instance stays attached to the result and its coverage.
+    items = (*sorted(remaining_primary), *instance.secondary_items)
     item_index = {item: index for index, item in enumerate(items)}
-    row_count = len(active_rows)
-    mask_words = max(1, (max(row_count, primary_count) + 63) // 64)
-    incidence_count = sum(len(row.items) for row in active_rows)
+    row_count = len(remaining_rows)
+    mask_words = max(1, (max(row_count, remaining_primary_count) + 63) // 64)
+    incidence_count = sum(len(row.items) for row in remaining_rows)
     index_work = (len(items) + row_count + incidence_count) * mask_words
     estimated_nodes = search_node_limit
-    listing_degree = remaining_min_degree
-    if remaining_primary_count <= 1:
-        estimated_nodes = min(search_node_limit, 1 + 2 * max(len(remaining_rows), 0))
-        listing_degree = remaining_max_degree
-    elif remaining_primary_count == 2:
-        estimated_nodes = min(
-            search_node_limit,
-            1 + remaining_min_degree * (1 + remaining_max_degree),
-        )
-        listing_degree = remaining_min_degree
-    # A secondary that is missing from some but not all rows does not linearly
-    # bound the combinations among the remaining rows, so retain the full node
-    # ceiling rather than an unproven per-secondary tightening.
-    scan_work = estimated_nodes * primary_count * mask_words
-    candidate_work = 2 * estimated_nodes * listing_degree * mask_words
+    candidate_count = estimated_nodes * remaining_max_degree
+    if remaining_primary_count <= 2:
+        # The root lists at most min_degree rows. With two residual
+        # primaries each child can list at most max_degree more.
+        tree_edges = remaining_min_degree
+        if remaining_primary_count == 2:
+            tree_edges += remaining_min_degree * remaining_max_degree
+        estimated_nodes = min(estimated_nodes, 1 + tree_edges)
+        candidate_count = min(candidate_count, tree_edges)
+    scan_work = estimated_nodes * remaining_primary_count * mask_words
+    candidate_work = 2 * candidate_count * mask_words
     if (
         shortcut_work + forcing_work + index_work + scan_work + candidate_work
         > _MINIMUM_EXACT_COVER_WORK_LIMIT
@@ -1103,13 +1099,13 @@ def minimum_generalized_exact_cover(  # noqa: C901
     row_primary_masks: list[int] = []
     row_item_indices: list[tuple[int, ...]] = []
     maximum_primary_coverage = 0
-    for row_index, row in enumerate(active_rows):
+    for row_index, row in enumerate(remaining_rows):
         indices = tuple(item_index[item] for item in row.items)
         row_item_indices.append(indices)
         primary_mask = 0
         for index in indices:
             item_rows[index] |= 1 << row_index
-            if index < primary_count:
+            if index < remaining_primary_count:
                 primary_mask |= 1 << index
         row_primary_masks.append(primary_mask)
         maximum_primary_coverage = max(
@@ -1122,15 +1118,16 @@ def minimum_generalized_exact_cover(  # noqa: C901
             conflicts |= item_rows[index]
         row_conflicts.append(conflicts)
     request_checkpoint("after minimum exact-cover admission")
-    all_primary = (1 << primary_count) - 1
+    all_primary = (1 << remaining_primary_count) - 1
     all_rows = (1 << row_count) - 1
+    forced_ids = tuple(row.row_id for row in forced_selected)
     root_lower_bound = (
-        (primary_count + maximum_primary_coverage - 1) // maximum_primary_coverage
-        if primary_count and maximum_primary_coverage
-        else 0
+        len(forced_ids)
+        + (remaining_primary_count + maximum_primary_coverage - 1)
+        // maximum_primary_coverage
     )
     stack: list[tuple[int, int, tuple[int, ...]]] = [(all_primary, all_rows, ())]
-    incumbent: _MinimumCoverIncumbent | None = None
+    incumbent: tuple[str, ...] | None = None
     visited = 0
     while stack and visited < search_node_limit:
         uncovered, available, selected_indices = stack.pop()
@@ -1138,28 +1135,26 @@ def minimum_generalized_exact_cover(  # noqa: C901
         request_checkpoint("during minimum exact-cover search")
         if uncovered == 0:
             selected_ids = tuple(
-                sorted(active_rows[index].row_id for index in selected_indices)
+                sorted(
+                    (
+                        *forced_ids,
+                        *(remaining_rows[index].row_id for index in selected_indices),
+                    )
+                )
             )
-            if (
-                incumbent is None
-                or len(selected_indices) < len(incumbent.row_indices)
-                or (
-                    len(selected_indices) == len(incumbent.row_indices)
-                    and selected_ids < incumbent.row_ids
-                )
+            if incumbent is None or (len(selected_ids), selected_ids) < (
+                len(incumbent),
+                incumbent,
             ):
-                incumbent = _MinimumCoverIncumbent(
-                    row_indices=selected_indices,
-                    row_ids=selected_ids,
-                )
+                incumbent = selected_ids
             continue
         # A partial family with fewer than the incumbent's rows can still tie
         # the incumbent. Prune only families that already have the incumbent's
         # cardinality: they cannot reach a cover of equal or smaller size while
         # primary items remain uncovered. Keeping the equal-size frontier is
         # necessary for the canonical lexicographic tie witness.
-        if incumbent is not None and len(selected_indices) >= len(
-            incumbent.row_indices
+        if incumbent is not None and len(forced_ids) + len(selected_indices) >= len(
+            incumbent
         ):
             continue
         chosen_rows = 0
@@ -1205,7 +1200,7 @@ def minimum_generalized_exact_cover(  # noqa: C901
         )
         request_checkpoint("after minimum exact-cover result construction")
         return result
-    selected_ids = incumbent.row_ids
+    selected_ids = incumbent
     upper_bound = len(selected_ids)
     result = MinimumGeneralizedExactCoverResult._from_kernel(
         instance=instance,

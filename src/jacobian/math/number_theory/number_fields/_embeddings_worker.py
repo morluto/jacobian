@@ -6,6 +6,7 @@ import sys
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import cmp_to_key
+from itertools import pairwise
 from typing import Any
 
 from jacobian._exact import CanonicalRational
@@ -46,7 +47,7 @@ class _RationalRectangle:
 
 
 def _backend_fraction(value: Any) -> Fraction:
-    return Fraction(int(value.p), int(value.q))
+    return Fraction(int(value.numerator), int(value.denominator))
 
 
 def _dyadic_floor(value: Fraction, denominator: int) -> int:
@@ -108,15 +109,44 @@ def _normalize_complex_isolator(
     )
 
 
-def _rational_rectangle(lower: Any, upper: Any) -> _RationalRectangle:
-    lower_real, lower_imaginary = lower.as_real_imag()
-    upper_real, upper_imaginary = upper.as_real_imag()
+def _rational_rectangle(interval: Any) -> _RationalRectangle:
+    (left, bottom), (right, top) = interval.as_tuple()
     return _RationalRectangle(
-        real_lower=_backend_fraction(lower_real),
-        real_upper=_backend_fraction(upper_real),
-        imaginary_lower=_backend_fraction(lower_imaginary),
-        imaginary_upper=_backend_fraction(upper_imaginary),
+        real_lower=_backend_fraction(left),
+        real_upper=_backend_fraction(right),
+        imaginary_lower=_backend_fraction(bottom),
+        imaginary_upper=_backend_fraction(top),
     )
+
+
+def _isolate_complex_pairs(
+    polynomial: Any, *, evidence_bits: int, ordering_bits: int
+) -> tuple[_RationalRectangle, ...]:
+    from sympy import QQ
+    from sympy.polys.rootisolation import dup_isolate_complex_roots_sqf
+
+    intervals = dup_isolate_complex_roots_sqf(
+        polynomial.rep.to_list(),
+        polynomial.domain,
+        eps=QQ(1, 1 << evidence_bits),
+        blackbox=True,
+    )
+    rectangles = tuple(_rational_rectangle(interval) for interval in intervals)
+    positive = sorted(
+        (r for r in rectangles if r.imaginary_lower > 0),
+        key=lambda r: r.real_lower,
+    )
+    # Disjoint real projections already prove the lexicographic pair order.
+    # Overlap needs the separation bound to distinguish equality from proximity.
+    if ordering_bits > evidence_bits and any(
+        left.real_upper >= right.real_lower for left, right in pairwise(positive)
+    ):
+        precision = QQ(1, 1 << ordering_bits)
+        rectangles = tuple(
+            _rational_rectangle(interval.refine_size(precision))
+            for interval in intervals
+        )
+    return _ordered_negative_representatives(rectangles)
 
 
 def _ordered_negative_representatives(
@@ -188,7 +218,7 @@ def compute_embeddings_worker_response(
     pair_count = (field.degree - real_count) // 2
     # The exact Sturm signature count determines whether pair ordering needs
     # the elimination polynomial.  It does not construct complex isolators;
-    # the call below remains the sole all-root isolation pass.
+    # real and complex roots are each isolated once below.
     real_part_separation = (
         algebraic_real_part_separation_denominator_bound(field.coefficients_descending)
         if pair_count > 1
@@ -205,16 +235,11 @@ def compute_embeddings_worker_response(
         )
 
     fine_grid_denominator = 1 << refinement_bits
-    backend_real_intervals, backend_complex_rectangles = polynomial.intervals(
-        all=True,
-        eps=sympy.Rational(1, fine_grid_denominator),
+    backend_real_intervals = polynomial.intervals(
+        eps=sympy.Rational(1, fine_grid_denominator)
     )
     if any(multiplicity != 1 for _interval, multiplicity in backend_real_intervals):
         raise RuntimeError("irreducible polynomial returned repeated real roots")
-    if any(
-        multiplicity != 1 for _rectangle, multiplicity in backend_complex_rectangles
-    ):
-        raise RuntimeError("irreducible polynomial returned repeated complex roots")
 
     evidence_grid_denominator = 1 << request.evidence_grid_bits
     real_intervals = tuple(
@@ -225,11 +250,15 @@ def compute_embeddings_worker_response(
         )
         for (lower, upper), _multiplicity in backend_real_intervals
     )
-    raw_complex_rectangles = tuple(
-        _rational_rectangle(lower, upper)
-        for (lower, upper), _multiplicity in backend_complex_rectangles
+    ordered_negative = (
+        _isolate_complex_pairs(
+            polynomial,
+            evidence_bits=request.root_isolation_bits,
+            ordering_bits=refinement_bits,
+        )
+        if pair_count
+        else ()
     )
-    ordered_negative = _ordered_negative_representatives(raw_complex_rectangles)
     negative_rectangles = tuple(
         _normalize_complex_isolator(
             rectangle,

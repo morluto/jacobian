@@ -152,6 +152,36 @@ def test_signature_one_one_cubic_is_complete() -> None:
     assert result.complex_conjugate_pairs[0].positive_embedding_index == 2
 
 
+@pytest.mark.parametrize("degree", (7, 8))
+def test_binomial_fields_order_all_pairs_with_separate_real_projections(
+    degree: int,
+) -> None:
+    field = _field("1", *("0",) * (degree - 1), "-2")
+    start = time.monotonic()
+    with request_execution(start, outer_deadline=start + 25):
+        profile = embeddings(field)
+    real = [r for r in profile.records if isinstance(r, RealNumberFieldEmbeddingRecord)]
+    positive = [
+        r.isolating_rectangle
+        for r in profile.records
+        if isinstance(r, ComplexNumberFieldEmbeddingRecord)
+        and r.half_plane == "POSITIVE_IMAGINARY"
+    ]
+    assert len(real) == (1 if degree % 2 else 2)
+    assert len(positive) == (degree - len(real)) // 2
+    for record in real:
+        interval = record.isolating_interval
+        endpoints = (
+            interval.lower.as_fraction() ** degree,
+            interval.upper.as_fraction() ** degree,
+        )
+        assert min(endpoints) < 2 < max(endpoints)
+    assert all(
+        left.real_upper.as_fraction() < right.real_lower.as_fraction()
+        for left, right in pairwise(positive)
+    )
+
+
 def test_pair_order_uses_positive_representatives_not_full_root_lexicography() -> None:
     # The full lexicographic order of the four roots of this irreducible
     # polynomial is not conjugate-pair adjacent.  The public convention orders

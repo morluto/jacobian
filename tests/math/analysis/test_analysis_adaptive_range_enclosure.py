@@ -4,6 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from fractions import Fraction
+from itertools import combinations, product
 from math import sin
 from threading import Event
 from time import monotonic
@@ -992,6 +993,58 @@ def test_round_trip_rejects_forged_partition_path_structure() -> None:
 
     with pytest.raises(ValidationError):
         AdaptiveRangeEnclosureResult.model_validate_json(json.dumps(payload))
+
+
+def test_partition_paths_match_exact_binary_cell_coverage() -> None:
+    result = _run(
+        _var("x"),
+        (("x", Fraction(0), Fraction(1)),),
+        target_width=Fraction(1),
+        max_leaves=7,
+        max_depth=2,
+        max_evaluations=13,
+    )
+    payload = result.model_dump(mode="json")
+    root = payload["leaves"][0]
+    cells = tuple(product((0, 1), repeat=2))
+    paths = sorted({cell[:depth] for cell in cells for depth in range(3)})
+    leaves = {}
+    for path in paths:
+        index = sum(
+            bit << (len(path) - position - 1) for position, bit in enumerate(path)
+        )
+        denominator = 1 << len(path)
+        leaves[path] = {
+            **root,
+            "path": path,
+            "box": {
+                "variables": ["x"],
+                "intervals": [
+                    {
+                        "lower": _q(index, denominator),
+                        "upper": _q(index + 1, denominator),
+                    }
+                ],
+            },
+        }
+
+    for count in range(1, len(paths) + 1):
+        for partition in combinations(paths, count):
+            payload["leaves"] = [leaves[path] for path in partition]
+            payload["evaluations_used"] = 2 * count - 1
+            encoded = json.dumps(payload)
+            valid = all(
+                sum(cell[: len(path)] == path for path in partition) == 1
+                for cell in cells
+            )
+            if valid:
+                parsed = AdaptiveRangeEnclosureResult.model_validate_json(encoded)
+                assert tuple(leaf.path for leaf in parsed.leaves) == partition
+            else:
+                with pytest.raises(
+                    ValidationError, match="complete prefix-free binary cover"
+                ):
+                    AdaptiveRangeEnclosureResult.model_validate_json(encoded)
 
 
 def test_result_deserialization_does_not_reconstruct_partition_boxes() -> None:

@@ -73,6 +73,11 @@ class PrimitiveProjectiveTriple(StrictModel):
 
     @model_validator(mode="after")
     def require_canonical_integer_coordinates(self) -> Self:
+        if not verify_primitive_projective_triple(self):
+            raise _validation_error(
+                "primitive_triple",
+                "projective coordinates must be primitive with first nonzero entry positive",
+            )
         return self
 
 
@@ -129,10 +134,13 @@ def verify_primitive_projective_triple(triple: PrimitiveProjectiveTriple) -> boo
     """Check nonzero primitive sign-normalized integer coordinates."""
     try:
         values = triple.coordinates
-        divisor = 0
-        for value in values:
-            divisor = gcd(divisor, abs(value))
-        return divisor == 1 and next(value for value in values if value) > 0
+        return (
+            type(values) is tuple
+            and len(values) == 3
+            and all(type(v) is int for v in values)
+            and gcd(*values) == 1
+            and next(value for value in values if value) > 0
+        )
     except (TypeError, ValueError, StopIteration):
         return False
 

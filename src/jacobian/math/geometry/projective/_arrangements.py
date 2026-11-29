@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from fractions import Fraction
-from math import comb
-from typing import cast
+from math import comb, gcd
 
+from pydantic import TypeAdapter
 from pydantic_core import PydanticCustomError
 
+from jacobian._exact import MAX_CANONICAL_INTEGER_DIGITS, CanonicalRational
 from jacobian.catalog.models import (
     MathTool,
     OperationDomainValidationError,
     OperationExample,
+    OperationResourceAdmissionError,
 )
 from jacobian.math.geometry.projective._models import (
+    MAX_ARRANGEMENT_LINES,
     NormalizedProjectiveLine,
     ProjectiveArrangementFlat,
     ProjectiveLineArrangementRequest,
@@ -22,34 +24,36 @@ from jacobian.math.geometry.projective._models import (
 )
 from jacobian.math.geometry.projective.values import (
     PrimitiveProjectiveTriple,
+    ProjectiveLabel,
+    RationalProjectiveLine,
     _primitive_integer_triple,
 )
-from jacobian.math.number_theory.arithmetic import primitive_integer_vector
+
+_LABEL = TypeAdapter(ProjectiveLabel)
+_COORDINATE_LIMIT = 10**MAX_CANONICAL_INTEGER_DIGITS
 
 
-def _primitive(values: tuple[Fraction, Fraction, Fraction]) -> tuple[int, int, int]:
-    try:
-        primitive = primitive_integer_vector(values)
-    except ValueError as exc:
-        raise ValueError("projective homogeneous coordinates must be nonzero") from exc
-    return cast(tuple[int, int, int], primitive)
+def _bounded_triple(values: tuple[int, int, int]) -> tuple[int, int, int]:
+    if any(abs(value) >= _COORDINATE_LIMIT for value in values):
+        raise OperationResourceAdmissionError(
+            location=("lines",),
+            code="geometry.projective_coordinate_size",
+            message="the primitive line or intersection point exceeds the exact integer digit bound",
+        )
+    return values
 
 
 def _cross(
-    left: tuple[int, int, int],
-    right: tuple[int, int, int],
+    left: tuple[int, int, int], right: tuple[int, int, int]
 ) -> tuple[int, int, int]:
-    return _primitive(
-        (
-            Fraction(left[1] * right[2] - left[2] * right[1]),
-            Fraction(left[2] * right[0] - left[0] * right[2]),
-            Fraction(left[0] * right[1] - left[1] * right[0]),
-        )
-    )
-
-
-def _wire_triple(values: tuple[int, int, int]) -> PrimitiveProjectiveTriple:
-    return PrimitiveProjectiveTriple.model_construct(coordinates=values)
+    a, b, c = left
+    x, y, z = right
+    u, v, w = b * z - c * y, c * x - a * z, a * y - b * x
+    # Distinct normalized lines have a nonzero cross product.
+    divisor = gcd(u, v, w)
+    if (u or v or w) < 0:
+        divisor = -divisor
+    return _bounded_triple((u // divisor, v // divisor, w // divisor))
 
 
 def compute_projective_line_flats(
@@ -59,6 +63,8 @@ def compute_projective_line_flats(
 
     try:
         normalized = _admit_projective_line_arrangement(request)
+    except OperationResourceAdmissionError:
+        raise
     except (PydanticCustomError, ValueError) as exc:
         if isinstance(exc, PydanticCustomError):
             code = exc.type
@@ -71,32 +77,18 @@ def compute_projective_line_flats(
             code=code,
             message=message,
         ) from exc
-    points = {
-        _cross(normalized[left][1], normalized[right][1])
-        for left in range(len(normalized))
-        for right in range(left + 1, len(normalized))
-    }
-    flats: list[ProjectiveArrangementFlat] = []
-    for point in sorted(points):
-        incident = tuple(
-            label
-            for label, coefficients in normalized
-            if sum(
-                coefficient * coordinate
-                for coefficient, coordinate in zip(
-                    coefficients,
-                    point,
-                    strict=True,
-                )
-            )
-            == 0
-        )
+    incidence: dict[tuple[int, int, int], set[str]] = {}
+    for index, (left_label, left) in enumerate(normalized):
+        for right_label, right in normalized[index + 1 :]:
+            point = _cross(left, right)
+            incidence.setdefault(point, set()).update((left_label, right_label))
+    flats = []
+    for point, labels in sorted(incidence.items()):
+        incident = tuple(sorted(labels))
         multiplicity = len(incident)
-        if multiplicity < 2:
-            raise RuntimeError("pair intersection lost both incident lines")
         flats.append(
             ProjectiveArrangementFlat(
-                point=_wire_triple(point),
+                point=PrimitiveProjectiveTriple.model_construct(coordinates=point),
                 incident_labels=incident,
                 multiplicity=multiplicity,
                 pair_count=comb(multiplicity, 2),
@@ -105,12 +97,14 @@ def compute_projective_line_flats(
     histogram: dict[int, int] = {}
     for flat in flats:
         histogram[flat.multiplicity] = histogram.get(flat.multiplicity, 0) + 1
-    return ProjectiveLineArrangementResult._from_kernel(
+    return ProjectiveLineArrangementResult.model_construct(
         line_count=len(normalized),
         normalized_lines=tuple(
             NormalizedProjectiveLine(
                 label=label,
-                coefficients=_wire_triple(coefficients),
+                coefficients=PrimitiveProjectiveTriple.model_construct(
+                    coordinates=coefficients
+                ),
             )
             for label, coefficients in normalized
         ),
@@ -132,15 +126,30 @@ def compute_projective_line_flats(
 def _admit_projective_line_arrangement(
     request: ProjectiveLineArrangementRequest,
 ) -> tuple[tuple[str, tuple[int, int, int]], ...]:
-    labels = tuple(line.label for line in request.lines)
-    if len(labels) != len(set(labels)):
-        raise ValueError("projective line labels must be unique")
-    normalized = tuple(
-        sorted(
-            (line.label, _primitive_integer_triple(line.coefficients))
-            for line in request.lines
+    if (
+        type(request.lines) is not tuple
+        or not 2 <= len(request.lines) <= MAX_ARRANGEMENT_LINES
+    ):
+        raise ValueError("the requested line count is outside the admitted range")
+    rows = []
+    for line in request.lines:
+        if (
+            type(line) is not RationalProjectiveLine
+            or type(line.coefficients) is not tuple
+            or len(line.coefficients) != 3
+        ):
+            raise ValueError("each projective line needs three rational coefficients")
+        label = _LABEL.validate_python(line.label, strict=True)
+        for value in line.coefficients:
+            if type(value) is not CanonicalRational:
+                raise ValueError("line coefficients must be canonical rational numbers")
+            CanonicalRational.model_validate(dict(value), strict=True)
+        rows.append(
+            (label, _bounded_triple(_primitive_integer_triple(line.coefficients)))
         )
-    )
+    normalized = tuple(sorted(rows))
+    if len({label for label, _ in normalized}) != len(normalized):
+        raise ValueError("projective line labels must be unique")
     if len({coefficients for _, coefficients in normalized}) != len(normalized):
         raise ValueError(
             "projectively duplicate lines must be merged before invocation"

@@ -538,6 +538,20 @@ class TestNativeCarrierAdmission:
             (support,),
         )
 
+        assert greedoids.union_closed(system)
+
+    @pytest.mark.parametrize("row", [(-1,), (1,), (False,), (0, 0)])
+    def test_native_coordinate_must_be_a_canonical_ground_index(
+        self, row: tuple[int, ...]
+    ) -> None:
+        system = FiniteFeasibleSetSystem.model_construct(
+            ground=("a",), feasible=((), row)
+        )
+        for operation in (greedoids.recognize, greedoids.union_closed):
+            with pytest.raises(OperationDomainValidationError) as exc:
+                operation(system)
+            assert exc.value.errors()[0]["type"] == "greedoid.indexed_subset_invalid"
+
     def test_large_exchange_pair_family_still_exceeds_admission(self) -> None:
         support = tuple(range(12))
         system = FiniteFeasibleSetSystem(

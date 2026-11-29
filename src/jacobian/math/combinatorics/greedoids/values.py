@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictInt, model_validator
 from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel
@@ -70,7 +70,7 @@ class FiniteFeasibleSetSystem(StrictModel):
     """
 
     ground: tuple[str, ...] = Field()
-    feasible: tuple[tuple[int, ...], ...] = Field(default=())
+    feasible: tuple[tuple[StrictInt, ...], ...] = Field(default=())
 
     @model_validator(mode="after")
     def require_well_formed(self) -> Self:

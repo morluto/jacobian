@@ -9,6 +9,8 @@ expansion.
 
 from __future__ import annotations
 
+from itertools import combinations
+
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics.greedoids._models import (
     BasesResult,
@@ -42,8 +44,32 @@ __all__ = [
 ]
 
 
-def _feasible_sets(system: FiniteFeasibleSetSystem) -> list[frozenset[int]]:
-    return [frozenset(row) for row in system.feasible]
+def _indexed_rows(system: FiniteFeasibleSetSystem) -> dict[int, tuple[int, ...]]:
+    """Pack canonical rows only after confirming each bit is on the ground axis."""
+    rows: dict[int, tuple[int, ...]] = {}
+    size = len(system.ground)
+    for row in system.feasible:
+        mask = 0
+        previous = -1
+        for element in row:
+            if type(element) is not int or not previous < element < size:
+                _reject(
+                    "indexed_subset_invalid",
+                    "a feasible row must contain increasing exact ground indices",
+                    "system",
+                    "feasible",
+                )
+            mask |= 1 << element
+            previous = element
+        if mask in rows:
+            _reject(
+                "feasible_family_duplicate",
+                "feasible rows must be unique",
+                "system",
+                "feasible",
+            )
+        rows[mask] = row
+    return rows
 
 
 def _first_exchange_failure(
@@ -79,7 +105,7 @@ def recognize(
 
 def _recognize_unchecked(system: FiniteFeasibleSetSystem) -> RecognizeResult:
     """Recognize after the caller has admitted the finite carrier."""
-    rows = {sum(1 << elem for elem in row): row for row in system.feasible}
+    rows = _indexed_rows(system)
     if 0 not in rows:
         return RecognizeResult(
             system=system, status="NOT_A_GREEDOID", obstruction="missing_empty_set"
@@ -150,13 +176,9 @@ def union_closed(system: FiniteFeasibleSetSystem) -> bool:
 
 def _union_closed_unchecked(system: FiniteFeasibleSetSystem) -> bool:
     """Check union closure after the caller has admitted the carrier."""
-    feasible_sets = _feasible_sets(system)
-    index = system.feasible_index()
-    for i, a in enumerate(feasible_sets):
-        for b in feasible_sets[i + 1 :]:
-            if tuple(sorted(a | b)) not in index:
-                return False
-    return True
+    rows = _indexed_rows(system)
+    # At most C(MAX_FEASIBLE_COUNT, 2) pairs of MAX_GROUND_SIZE-bit masks.
+    return all(left | right in rows for left, right in combinations(rows, 2))
 
 
 def rank(system: FiniteFeasibleSetSystem, subset: frozenset[int] | None = None) -> int:

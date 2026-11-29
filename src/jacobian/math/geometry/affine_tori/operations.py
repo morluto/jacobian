@@ -6,6 +6,7 @@ from fractions import Fraction
 from math import gcd
 
 from jacobian._exact import CanonicalRational
+from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.geometry.affine_tori._bounds import (
     begin_affine_torus_deadline,
     build_affine_torus_plan,
@@ -22,12 +23,14 @@ from jacobian.math.geometry.affine_tori._models import (
     NonemptyAffineTorusFixedLocus,
 )
 from jacobian.math.geometry.affine_tori.values import (
+    MAX_AFFINE_TORUS_DIMENSION,
     ConnectedSubtorusParameterization,
     FiniteTorusComponentPresentation,
     IntegralTorusCharacter,
     RationalAffineTorusMap,
     RationalTorusCosetFamily,
     RationalTorusPoint,
+    StandardRealTorus,
 )
 from jacobian.math.matrices.values import IntegerMatrix
 
@@ -36,13 +39,22 @@ def verify_integral_torus_character(character: IntegralTorusCharacter) -> bool:
     """Verify the primitive-domain claim of a source-bound character."""
     try:
         values = character.coefficients
-        if len(values) != character.torus.dimension:
+        if (
+            type(character) is not IntegralTorusCharacter
+            or type(character.torus) is not StandardRealTorus
+            or type(character.torus.dimension) is not int
+            or not 0 <= character.torus.dimension <= MAX_AFFINE_TORUS_DIMENSION
+            or type(values) is not tuple
+            or len(values) != character.torus.dimension
+        ):
             return False
         divisor = 0
         for value in values:
+            if type(value) is not int:
+                return False
             divisor = gcd(divisor, abs(value))
         return divisor == 1
-    except (TypeError, ValueError):
+    except (AttributeError, TypeError, ValueError):
         return False
 
 
@@ -139,6 +151,32 @@ def affine_torus_fixed_locus(
     """
 
     deadline = begin_affine_torus_deadline()
+    try:
+        coordinates = source.translation.coordinates
+        if (
+            type(coordinates) is not tuple
+            or len(coordinates) > MAX_AFFINE_TORUS_DIMENSION
+        ):
+            raise ValueError("invalid torus point coordinates")
+        source = RationalAffineTorusMap.model_validate(
+            {
+                "torus": dict(source.torus),
+                "linear_part": dict(source.linear_part),
+                "translation": {
+                    "torus": dict(source.translation.torus),
+                    "coordinates": tuple(
+                        dict(coordinate) for coordinate in coordinates
+                    ),
+                },
+            },
+            strict=True,
+        )
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise OperationDomainValidationError(
+            location=("source",),
+            code="affine_torus.source",
+            message="invalid native affine torus map",
+        ) from exc
     plan = build_affine_torus_plan(source, deadline=deadline)
     kernel = compute_fixed_locus_kernel(source, plan)
     require_affine_torus_deadline(deadline, "before result construction")

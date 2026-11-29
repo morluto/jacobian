@@ -1170,3 +1170,44 @@ def test_dimension_envelope_agrees_with_the_matrix_carrier() -> None:
     }
     with pytest.raises(ValidationError):
         RationalAffineTorusMap.model_validate(oversized)
+
+
+@pytest.mark.parametrize("orders", [(1,) * 32, (10**499, 10**499 + 1, 10**499 + 3)])
+def test_diagonal_kernel_has_product_component_order(orders: tuple[int, ...]) -> None:
+    matrix = tuple(
+        tuple((order + 1) if i == j else 0 for j in range(len(orders)))
+        for i, order in enumerate(orders)
+    )
+    result = affine_torus_fixed_locus(_source(matrix, (Fraction(0),) * len(orders)))
+    assert isinstance(result.outcome, NonemptyAffineTorusFixedLocus)
+    from math import prod
+
+    assert result.outcome.fixed_locus.finite_components.component_count == prod(orders)
+
+
+def test_translated_shear_solves_selected_rows_in_declared_order() -> None:
+    n = 10**350
+    source = _source(
+        ((n + 1, 1, 0), (0, n + 1, 0), (0, 0, n + 1)),
+        (Fraction(0), Fraction(1, 2), Fraction(0)),
+    )
+    result = affine_torus_fixed_locus(source)
+    assert isinstance(result.outcome, NonemptyAffineTorusFixedLocus)
+    point = result.outcome.fixed_locus.base_point
+    assert tuple(x.as_fraction() for x in point.coordinates) == (
+        Fraction(1, 2 * n * n),
+        Fraction(-1, 2 * n) % 1,
+        Fraction(0),
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid", [{"domain": "QQ"}, {"entries": ()}, {"row_count": 2}]
+)
+def test_native_map_requires_canonical_linear_part(invalid: dict[str, object]) -> None:
+    source = _source(((3,),), (Fraction(0),))
+    bad = source.model_copy(
+        update={"linear_part": source.linear_part.model_copy(update=invalid)}
+    )
+    with pytest.raises(OperationDomainValidationError):
+        affine_torus_fixed_locus(bad)

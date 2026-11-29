@@ -35,6 +35,7 @@ from jacobian.math.geometry.affine_tori._kernel_types import (
     NonemptyFixedLocusKernel,
 )
 from jacobian.math.geometry.affine_tori.values import (
+    MAX_AFFINE_TORUS_DIMENSION,
     MAX_AFFINE_TORUS_POINT_DIGITS,
     RationalAffineTorusMap,
 )
@@ -51,10 +52,6 @@ _WORKER_STDERR_LIMIT = 64 * 1024
 _WORKER_ADDRESS_SPACE_BYTES = 1024 * 1024 * 1024
 _WORKER_FILE_SIZE_BYTES = 1024 * 1024
 _PARENT_FINALIZATION_SECONDS = 1.0
-# The generated pairing numerator is the potentially dense parent-side Smith
-# input. Keep its admitted scalar height below the fixed finalization budget;
-# responses above this bound are rejected as unchecked rather than accepted.
-_MAX_IMAGE_VALIDATOR_SMITH_DIGITS = 600
 
 
 def _positive_worker_allowance(deadline: float) -> float:
@@ -342,8 +339,12 @@ def _sympy_smith_diagonal(
     response, never a reason to accept it.
     """
 
-    size = len(matrix)
-    if any(len(row) != size for row in matrix) or size > 16:
+    size = len(matrix[0]) if matrix else 0
+    if (
+        size > MAX_AFFINE_TORUS_DIMENSION
+        or len(matrix) > 2 * MAX_AFFINE_TORUS_DIMENSION
+        or any(len(row) != size for row in matrix)
+    ):
         raise ValueError("worker Smith check exceeds its admitted dimensions")
     if any(
         len(format_canonical_integer(abs(value))) > maximum_digits
@@ -555,42 +556,30 @@ def _validate_relation_congruences(
     )
     if generator_orders != expected_orders:
         raise ValueError("worker generator orders disagree with component congruences")
-    for relation_column in range(rank):
-        relation_pairing = tuple(
-            sum(
-                (
-                    pairings[row][generator]
-                    * relation_matrix[generator][relation_column]
-                    for generator in range(rank)
-                ),
-                Fraction(0),
+    integral_pairings = []
+    for row in pairings:
+        paired_row = []
+        for column in range(rank):
+            value = sum(
+                (row[j] * relation_matrix[j][column] for j in range(rank)), Fraction()
             )
-            for row in range(rank)
-        )
-        for value in relation_pairing:
             _require_integral(value, label="component relation congruence")
+            paired_row.append(value.numerator)
+        integral_pairings.append(tuple(paired_row))
 
-    # Clear the common denominator of the pairing matrix P.  Smith diagonal
-    # entries of N=dP determine the image of Z^rank -> (Z/dZ)^rank: each
-    # diagonal entry s contributes d/gcd(d,s) elements.  This avoids an
-    # unbounded enumeration of the finite quotient while detecting extra
-    # relations such as two identical order-two generators.
-    denominator = math.lcm(
-        1,
-        *(value.denominator for row in pairings for value in row),
+    # For the relation matrix R and generator pairings P, an extra relation
+    # x mod RZ^r corresponds to y=R^-1 x mod Z^r with both Ry and PRy integral.
+    # Thus [R; PR] must have trivial torus kernel, i.e. all Smith factors one.
+    # Each PR entry is bounded by rank * dimension * max|character| * max|R|
+    # since generator coordinates are reduced modulo one.
+    character_height = max((abs(v) for row in annihilators for v in row), default=0)
+    product_digits = maximum_integer_digits + len(
+        format_canonical_integer(max(1, rank * dimension * character_height))
     )
-    numerator = tuple(
-        tuple(int(value * denominator) for value in row) for row in pairings
+    diagonal = _sympy_smith_diagonal(
+        (*relation_matrix, *integral_pairings), maximum_digits=product_digits
     )
-    image_diagonal = _sympy_smith_diagonal(
-        numerator,
-        maximum_digits=_MAX_IMAGE_VALIDATOR_SMITH_DIGITS,
-    )
-    image_order = math.prod(
-        denominator // math.gcd(denominator, value) if value else 1
-        for value in image_diagonal
-    )
-    if image_order != abs(_integer_determinant(relation_matrix)):
+    if any(value != 1 for value in diagonal):
         raise ValueError("worker generators have an unexpected finite subgroup size")
 
 
@@ -620,6 +609,24 @@ def _validate_nonempty_projection(
         displacement=displacement,
         translation=translation,
     )
+    # The order of the component group of ker(A-I) is the product of
+    # its nonzero Smith factors, including one for a connected kernel.
+    if rank == len(displacement):
+        source_order = abs(_integer_determinant(displacement))
+    elif rank == 0:
+        source_order = 1
+    elif rank == 1:
+        source_order = math.gcd(*(v for row in displacement for v in row))
+    else:
+        source_order = math.prod(
+            v
+            for v in _sympy_smith_diagonal(
+                displacement, maximum_digits=maximum_integer_digits
+            )
+            if v
+        )
+    if component_count != source_order:
+        raise ValueError("worker component count does not cover the source kernel")
     _validate_component_presentation(
         rank=rank,
         relation_matrix=relation_matrix,

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 import math
 from fractions import Fraction
 from typing import Any
@@ -20,6 +19,8 @@ from jacobian.canonical import format_canonical_integer
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics.discrepancy import _models as discrepancy_models
 from jacobian.math.combinatorics.discrepancy._coloring import (
+    _coloring_scores,
+    _exact_scan_work,
     maximum_imbalance,
     signed_set_sums,
 )
@@ -40,6 +41,7 @@ __all__ = [
     "compute_discrepancy",
     "compute_hard_constraint_rounding",
     "compute_optimal_discrepancy",
+    "verify_optimal_discrepancy",
 ]
 
 
@@ -211,16 +213,6 @@ def compute_hard_constraint_rounding(
     )
 
 
-def _exact_enumeration_work(set_system: FiniteSetSystem) -> int:
-    """Bound coloring scans, set checks, incidences, and result construction."""
-    n = set_system.ground_set_size
-    set_count = len(set_system.sets)
-    incidence_count = sum(len(subset) for subset in set_system.sets)
-    scan_work = (1 << n) * (1 + n + set_count + incidence_count)
-    output_work = 1 + n + set_count + incidence_count
-    return scan_work + output_work
-
-
 def _compute_by_exact_enumeration(
     set_system: FiniteSetSystem,
 ) -> DiscrepancyOptimumResult | None:
@@ -230,7 +222,7 @@ def _compute_by_exact_enumeration(
     work cap and the bounded MILP plus exact proof path should run instead.
     """
     if (
-        _exact_enumeration_work(set_system)
+        _exact_scan_work(set_system.ground_set_size, set_system.sets)
         > discrepancy_models.MAX_OPTIMUM_EXACT_ENUMERATION_WORK
     ):
         return None
@@ -238,10 +230,7 @@ def _compute_by_exact_enumeration(
     n = set_system.ground_set_size
     best_discrepancy = n + 1
     best_coloring: tuple[int, ...] | None = None
-    for coloring_index, coloring in enumerate(itertools.product((-1, 1), repeat=n)):
-        if coloring_index % 256 == 0:
-            request_checkpoint("during exact discrepancy enumeration")
-        discrepancy = maximum_imbalance(signed_set_sums(set_system.sets, coloring))
+    for coloring, discrepancy in _coloring_scores(n, set_system.sets):
         if discrepancy < best_discrepancy:
             best_coloring = coloring
             best_discrepancy = discrepancy
@@ -460,3 +449,35 @@ def _incumbent_outcome(
     raise OperationExecutionTimeoutError(
         "exact discrepancy proof exhausted its solver budget"
     )
+
+
+def verify_optimal_discrepancy(claim: DiscrepancyOptimumResult) -> bool:
+    """Verify the witness and decide whether any strictly better coloring exists.
+
+    Proof exhaustion is operational. Larger authored claims use the bounded
+    exact feasibility check without repeating the MILP incumbent search.
+    """
+    try:
+        claim._require_coloring_score()
+    except ValueError:
+        return False
+    request_checkpoint("before discrepancy optimality verification")
+    system = claim.set_system
+    target = claim.optimal_discrepancy
+    if target == 0:
+        return True
+    if (
+        _exact_scan_work(system.ground_set_size, system.sets)
+        <= discrepancy_models.MAX_OPTIMUM_EXACT_ENUMERATION_WORK
+    ):
+        return not any(
+            score < target
+            for _, score in _coloring_scores(system.ground_set_size, system.sets)
+        )
+    outcome = discrepancy_models._feasibility_outcome(system, target - 1)
+    request_checkpoint("after discrepancy optimality verification")
+    if outcome == "unknown":
+        raise OperationExecutionTimeoutError(
+            "exact discrepancy verification exhausted its solver budget"
+        )
+    return outcome == "unsat"

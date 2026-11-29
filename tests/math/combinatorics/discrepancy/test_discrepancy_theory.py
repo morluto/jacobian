@@ -25,6 +25,7 @@ from jacobian._execution import (
     OperationExecutionTimeoutError,
     request_execution,
 )
+from jacobian.math.combinatorics.discrepancy import verify_optimal_discrepancy
 from jacobian.math.combinatorics.discrepancy._models import (
     MAX_COLUMN_INCIDENCES,
     MAX_MONITORED_COLUMNS,
@@ -592,6 +593,44 @@ def test_decoded_optimum_binds_coloring_score(
     wrong["optimal_discrepancy"] = (expected + 1) % 3
     with _validation_code("discrepancy_theory.optimal_coloring_score"):
         DiscrepancyOptimumResult.model_validate_json(json.dumps(wrong))
+
+
+@pytest.mark.parametrize("pairs", (1, 2, 4))
+def test_decoded_optimum_rejects_a_feasible_but_suboptimal_coloring(pairs: int) -> None:
+    system = FiniteSetSystem(
+        ground_set_size=2 * pairs, sets=tuple((2 * i, 2 * i + 1) for i in range(pairs))
+    )
+    result = compute_optimal_discrepancy(DiscrepancyOptimumRequest(set_system=system))
+    assert result.optimal_discrepancy == 0
+    assert sum(result.optimal_coloring[:2]) == 0
+    payload = result.model_dump(mode="json")
+    payload.update(optimal_coloring=[1] * (2 * pairs), optimal_discrepancy=2)
+    with _validation_code("discrepancy_theory.suboptimal_coloring"):
+        DiscrepancyOptimumResult.model_validate_json(json.dumps(payload))
+
+
+def test_explicit_verifier_checks_large_feasible_colorings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    system = FiniteSetSystem(
+        ground_set_size=41,
+        sets=((), *((2 * i, 2 * i + 1) for i in range(20)), (40,)),
+    )
+    # The singleton forces discrepancy at least one; balanced pairs attain it.
+    optimum = DiscrepancyOptimumResult(
+        set_system=system, optimal_coloring=(-1, 1) * 20 + (1,), optimal_discrepancy=1
+    )
+    false_claim = DiscrepancyOptimumResult(
+        set_system=system, optimal_coloring=(1,) * 41, optimal_discrepancy=2
+    )
+    assert verify_optimal_discrepancy(optimum)
+    assert not verify_optimal_discrepancy(false_claim)
+
+    monkeypatch.setattr(
+        discrepancy_models, "_feasibility_outcome", lambda *_: "unknown"
+    )
+    with pytest.raises(OperationExecutionTimeoutError):
+        verify_optimal_discrepancy(optimum)
 
 
 class TestDiscrepancyOptimum:

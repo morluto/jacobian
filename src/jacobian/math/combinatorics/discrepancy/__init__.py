@@ -9,6 +9,7 @@ from jacobian.math.combinatorics.discrepancy.operations import (
     compute_discrepancy,
     compute_hard_constraint_rounding,
     compute_optimal_discrepancy,
+    verify_optimal_discrepancy,
 )
 
 __all__ = [
@@ -18,4 +19,5 @@ __all__ = [
     "compute_hard_constraint_rounding",
     "compute_optimal_discrepancy",
     "verify_discrepancy",
+    "verify_optimal_discrepancy",
 ]

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import NoReturn, TypedDict
 
+from pydantic import ValidationError
+
+from jacobian._models import StrictModel
 from jacobian.catalog.models import OperationDomainValidationError
 
 from . import _concepts
@@ -89,7 +92,37 @@ def _require_implication_seed(
             )
 
 
+def _admit_context(ctx: FormalContext) -> None:
+    try:
+        FormalContext.model_validate(dict(ctx), strict=True)
+    except (TypeError, ValidationError) as exc:
+        raise OperationDomainValidationError(
+            location=("context",),
+            code="formal_concept_analysis.invalid_context",
+            message="incidence must be a bounded relation on the declared axes",
+        ) from exc
+
+
+def _matches_claim(actual: object, expected: object) -> bool:
+    """Compare FCA carriers with exact scalar types. Native bools and floats can compare equal to integer indices."""
+    if actual is expected:
+        return True
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, StrictModel):
+        return all(
+            _matches_claim(getattr(actual, field, None), getattr(expected, field))
+            for field in type(expected).model_fields
+        )
+    if isinstance(expected, tuple) and isinstance(actual, tuple):
+        return len(actual) == len(expected) and all(
+            _matches_claim(a, b) for a, b in zip(actual, expected, strict=True)
+        )
+    return bool(actual == expected)
+
+
 def _admit_subset(context: FormalContext, subset: frozenset[int], *, side: str) -> None:
+    _admit_context(context)
     size = len(context.objects) if side == "object" else len(context.attributes)
     for index in subset:
         if type(index) is not int:
@@ -297,26 +330,34 @@ def verify_derivation(claim: DerivationResult) -> bool:
     """Verify a serialized object or attribute derivation against its context."""
 
     try:
+        indices = frozenset(claim.subset.indices)
         if claim.side == "OBJECT":
-            if not isinstance(claim.subset, FormalObjectSubset) or not isinstance(
-                claim.derived, FormalAttributeSubset
-            ):
-                return False
-            derived = object_derivation(claim.context, frozenset(claim.subset.indices))
-        else:
-            if not isinstance(claim.subset, FormalAttributeSubset) or not isinstance(
-                claim.derived, FormalObjectSubset
-            ):
-                return False
-            derived = attribute_derivation(
-                claim.context, frozenset(claim.subset.indices)
+            derived = object_derivation(claim.context, indices)
+            subset = FormalObjectSubset(
+                context=claim.context, indices=tuple(sorted(indices))
             )
-        return (
-            claim.subset.context == claim.context
-            and claim.derived.context == claim.context
-            and tuple(sorted(derived)) == claim.derived.indices
-        )
-    except (OperationDomainValidationError, TypeError, ValueError):
+            other = FormalAttributeSubset(
+                context=claim.context, indices=tuple(sorted(derived))
+            )
+            expected = DerivationResult(
+                context=claim.context, side="OBJECT", subset=subset, derived=other
+            )
+        elif claim.side == "ATTRIBUTE":
+            derived = attribute_derivation(claim.context, indices)
+            expected = DerivationResult(
+                context=claim.context,
+                side="ATTRIBUTE",
+                subset=FormalAttributeSubset(
+                    context=claim.context, indices=tuple(sorted(indices))
+                ),
+                derived=FormalObjectSubset(
+                    context=claim.context, indices=tuple(sorted(derived))
+                ),
+            )
+        else:
+            return False
+        return _matches_claim(claim, expected)
+    except (AttributeError, OperationDomainValidationError, TypeError, ValueError):
         return False
 
 
@@ -396,8 +437,8 @@ def verify_closure(claim: ClosureResult) -> bool:
             expected = attribute_closure_result(
                 claim.context, frozenset(claim.subset.indices)
             )
-        return expected == claim
-    except (OperationDomainValidationError, TypeError, ValueError):
+        return _matches_claim(claim, expected)
+    except (AttributeError, OperationDomainValidationError, TypeError, ValueError):
         return False
 
 
@@ -443,8 +484,8 @@ def verify_concept(claim: ConceptResult) -> bool:
             expected = concept_from_attributes(
                 claim.context, frozenset(claim.subset.indices)
             )
-        return expected == claim
-    except (OperationDomainValidationError, TypeError, ValueError):
+        return _matches_claim(claim, expected)
+    except (AttributeError, OperationDomainValidationError, TypeError, ValueError):
         return False
 
 
@@ -459,6 +500,7 @@ def enumerate_concepts(ctx: FormalContext) -> list[_Concept]:
     operations, so the total cost is proportional to the number of concepts
     times n, not to 2^n.
     """
+    _admit_context(ctx)
     try:
         pairs = _concepts.enumerate_concept_pairs(ctx, limit=MAX_CONCEPTS)
     except ValueError as exc:
@@ -491,13 +533,13 @@ def verify_enumerate_concepts(claim: EnumerateConceptsResult) -> bool:
 
     try:
         concepts = _concept_values(claim.context, enumerate_concepts(claim.context))
-        return (
+        return _matches_claim(
+            claim,
             EnumerateConceptsResult(
                 context=claim.context, concepts=concepts, count=len(concepts)
-            )
-            == claim
+            ),
         )
-    except (OperationDomainValidationError, TypeError, ValueError):
+    except (AttributeError, OperationDomainValidationError, TypeError, ValueError):
         return False
 
 
@@ -548,21 +590,6 @@ def concept_lattice(
     return _concept_lattice_from_concepts(ctx, enumerate_concepts(ctx))
 
 
-def _concept_lattice_from_canonical_concepts(
-    context: FormalContext,
-    concepts: tuple[tuple[tuple[int, ...], tuple[int, ...]], ...],
-) -> ConceptLatticeResult:
-    """Derive one lattice from an already admitted canonical concept family."""
-
-    return _concept_lattice_from_concepts(
-        context,
-        [
-            {"extent": frozenset(extent), "intent": frozenset(intent)}
-            for extent, intent in concepts
-        ],
-    )
-
-
 def _concept_lattice_from_concepts(
     context: FormalContext,
     concepts: list[_Concept],
@@ -572,10 +599,6 @@ def _concept_lattice_from_concepts(
     n = len(concepts)
     order = _inclusion_order(concepts)
     covers = _cover_relation(order, n)
-    if n == 0:
-        return ConceptLatticeResult(
-            context=context, concepts=(), order=(), covers=(), top=None, bottom=None
-        )
     bottom = 0
     top = 0
     for i in range(n):
@@ -597,6 +620,6 @@ def verify_concept_lattice(claim: ConceptLatticeResult) -> bool:
     """Verify a serialized concept lattice against its retained context."""
 
     try:
-        return concept_lattice(claim.context) == claim
-    except (OperationDomainValidationError, TypeError, ValueError):
+        return _matches_claim(claim, concept_lattice(claim.context))
+    except (AttributeError, OperationDomainValidationError, TypeError, ValueError):
         return False

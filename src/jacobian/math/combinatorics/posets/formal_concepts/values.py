@@ -252,7 +252,9 @@ class FormalContext(StrictModel):
 
     objects: tuple[str, ...] = Field(min_length=1, max_length=MAX_OBJECTS)
     attributes: tuple[str, ...] = Field(min_length=1, max_length=MAX_ATTRIBUTES)
-    incidence: tuple[tuple[int, int], ...] = Field(default=())
+    incidence: tuple[tuple[StrictInt, StrictInt], ...] = Field(
+        default=(), max_length=MAX_OBJECTS * MAX_ATTRIBUTES
+    )
 
     @model_validator(mode="after")
     def require_well_formed(self) -> Self:

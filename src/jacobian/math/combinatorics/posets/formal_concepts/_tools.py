@@ -40,7 +40,9 @@ from jacobian.math.combinatorics.posets.formal_concepts.values import (
 
 def compute_object_derivation(request: ObjectSubsetRequest) -> DerivationResult:
     context = request.context
-    subset = FormalObjectSubset(context=context, indices=tuple(sorted(request.subset)))
+    subset = FormalObjectSubset(
+        context=context, indices=tuple(sorted(set(request.subset)))
+    )
     derived = FormalAttributeSubset(
         context=context,
         indices=tuple(sorted(object_derivation(context, frozenset(request.subset)))),
@@ -58,7 +60,7 @@ def compute_attribute_derivation(
 ) -> DerivationResult:
     context = request.context
     subset = FormalAttributeSubset(
-        context=context, indices=tuple(sorted(request.subset))
+        context=context, indices=tuple(sorted(set(request.subset)))
     )
     derived = FormalObjectSubset(
         context=context,

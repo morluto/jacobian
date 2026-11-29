@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import Self
 
 from pydantic import Field, model_validator
@@ -13,6 +12,7 @@ from jacobian.math.combinatorics.finite_structures.sets._models import (
     FiniteIntegerSet,
 )
 from jacobian.math.number_theory._models import BoundedInteger, _validation_error
+from jacobian.math.number_theory._prime_sieve import primes_through as _primes_through
 
 # The enumeration shares the generated-exponent-vector regime with
 # ``number_theory.friable.count.compute``.  Materializing a complete ordered
@@ -25,22 +25,6 @@ MAX_FRIABLE_ENUMERATE_FAMILY_SIZE = MAX_FINITE_INTEGER_SET_ELEMENTS
 _MAX_FRIABLE_ENUMERATE_SOURCE_DIGITS = 256
 _MAX_FRIABLE_ENUMERATE_SOURCE_ABS = 10**_MAX_FRIABLE_ENUMERATE_SOURCE_DIGITS
 _MAX_FRIABLE_ENUMERATE_COUNT_NODES = 2_000_000
-
-
-def _primes_through(limit: int) -> tuple[int, ...]:
-    """Return the primes at most a small admitted cutoff."""
-
-    if limit < 2:
-        return ()
-    sieve = bytearray(b"\x01") * (limit + 1)
-    sieve[0:2] = b"\x00\x00"
-    for candidate in range(2, math.isqrt(limit) + 1):
-        if not sieve[candidate]:
-            continue
-        first_composite = candidate * candidate
-        composite_count = (limit - first_composite) // candidate + 1
-        sieve[first_composite : limit + 1 : candidate] = b"\x00" * composite_count
-    return tuple(index for index, is_prime in enumerate(sieve) if is_prime)
 
 
 def _generate_from_exponent_vectors(x: int, primes: tuple[int, ...]) -> tuple[int, ...]:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Self
 
-from pydantic import Field, StrictBool, StrictInt, model_validator
+from pydantic import ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 from jacobian._exact import CanonicalRational
 from jacobian._models import StrictModel
@@ -119,6 +119,10 @@ class PrimeTupleLocalFactorResult(StrictModel):
             raise _validation_error(
                 "residue rows must be the canonical residue partition"
             )
+        if self.bad_count != sum(
+            bool(row.vanishing_form_ids) for row in self.residue_rows
+        ):
+            raise _validation_error("bad count must count occupied residues")
         if self.bad_count + self.valid_count != self.prime:
             raise _validation_error("local counts must partition the prime modulus")
         if self.locally_obstructed != (self.valid_count == 0):
@@ -171,6 +175,8 @@ class PrimeTupleLocalFactorsRequest(StrictModel):
 
 
 def _admit_local_factors(source: PrimeAffineTuple, primes: tuple[int, ...]) -> None:
+    if not primes:
+        raise _validation_error("local factor product requires a nonempty prime set")
     _require_prime_set(primes, maximum=MAX_BATCH_PRIME)
     root_cells = source.form_count * len(primes)
     root_work = 6 * root_cells
@@ -192,6 +198,7 @@ def _admit_local_factors(source: PrimeAffineTuple, primes: tuple[int, ...]) -> N
 
 
 class PrimeTupleLocalFactorRow(StrictModel):
+    model_config = ConfigDict(revalidate_instances="always")
     summary: PrimeTupleLocalSummary
     factor: CanonicalRational
 
@@ -213,15 +220,15 @@ class FinitePrimeTupleFactorProduct(StrictModel):
             raise _validation_error(
                 "local-factor rows must align with the canonical prime set"
             )
-        for row in self.rows:
-            if row.summary.bad_count + row.summary.valid_count != row.summary.prime:
-                raise _validation_error("local summary counts must partition its prime")
-        if (
-            self.first_obstructing_prime is not None
-            and self.first_obstructing_prime not in self.primes
-        ):
+        if self.primes != tuple(sorted(set(self.primes))):
+            raise _validation_error("primes must be distinct and strictly increasing")
+        first = next(
+            (row.summary.prime for row in self.rows if row.summary.valid_count == 0),
+            None,
+        )
+        if self.first_obstructing_prime != first:
             raise _validation_error(
-                "first obstructing prime must belong to the canonical prime set"
+                "first obstructing prime must match the first fully covered row"
             )
         return self
 

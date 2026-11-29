@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from fractions import Fraction
+from itertools import combinations
 from math import prod
 
 import pytest
@@ -229,34 +230,23 @@ def test_local_factor_result_round_trips_structurally() -> None:
     wrong_factor = deepcopy(payload)
     wrong_factor["factor"] = {"num": "1", "den": "1"}
     assert (
-        PrimeTupleLocalFactorResult.model_validate_json(
-            __import__("json").dumps(wrong_factor)
-        )
+        PrimeTupleLocalFactorResult.model_validate_json(json.dumps(wrong_factor))
         != result
     )
 
     wrong_source = deepcopy(payload)
     wrong_source["source"]["forms"][1]["constant"] = "4"
     assert (
-        PrimeTupleLocalFactorResult.model_validate_json(
-            __import__("json").dumps(wrong_source)
-        )
+        PrimeTupleLocalFactorResult.model_validate_json(json.dumps(wrong_source))
         != result
     )
 
     wrong_row = deepcopy(payload)
     wrong_row["residue_rows"][1]["vanishing_form_ids"] = []
+    with pytest.raises(ValidationError, match="occupied residues"):
+        PrimeTupleLocalFactorResult.model_validate_json(json.dumps(wrong_row))
     assert (
-        PrimeTupleLocalFactorResult.model_validate_json(
-            __import__("json").dumps(wrong_row)
-        )
-        != result
-    )
-    assert (
-        PrimeTupleLocalFactorResult.model_validate_json(
-            __import__("json").dumps(payload)
-        )
-        == result
+        PrimeTupleLocalFactorResult.model_validate_json(json.dumps(payload)) == result
     )
 
 
@@ -280,50 +270,48 @@ def test_finite_local_factor_product_and_obstruction() -> None:
 
     payload = zero.model_dump(mode="json")
     payload["first_obstructing_prime"] = 2
-    forged = FinitePrimeTupleFactorProduct.model_validate_json(
-        __import__("json").dumps(payload)
-    )
-    assert forged != zero
+    with pytest.raises(ValidationError, match="first fully covered row"):
+        FinitePrimeTupleFactorProduct.model_validate_json(json.dumps(payload))
 
 
 def test_local_admissibility_uses_complete_finite_cutoff() -> None:
-    admissible = compute_local_admissibility(
-        PrimeTupleAdmissibilityRequest(source=TWIN_PRIMES)
+    forms = tuple(
+        _form(f"f{i}", a, b)
+        for i, (a, b) in enumerate(((1, 0), (1, 1), (1, 2), (1, 4), (-2, 1), (3, -2)))
     )
-    assert admissible.status == "LOCALLY_ADMISSIBLE"
-    assert admissible.cutoff == 2
-    assert admissible.checked_primes == (2,)
-    assert admissible.large_prime_lower_bound == 3
-    assert admissible.maximum_large_prime_bad_residues == 2
-
-    consecutive = _tuple(_form("n", 1, 0), _form("n_plus_1", 1, 1))
-    obstructed = compute_local_admissibility(
-        PrimeTupleAdmissibilityRequest(source=consecutive)
-    )
-    assert obstructed.status == "LOCALLY_OBSTRUCTED"
-    assert obstructed.least_obstructing_prime == 2
-    assert obstructed.local_rows[0].valid_count == 0
-
-    admissible_triple = _tuple(
-        _form("n", 1, 0),
-        _form("n_plus_2", 1, 2),
-        _form("n_plus_6", 1, 6),
-    )
-    triple_result = compute_local_admissibility(
-        PrimeTupleAdmissibilityRequest(source=admissible_triple)
-    )
-    assert triple_result.status == "LOCALLY_ADMISSIBLE"
-
-    planted_obstruction = _tuple(
-        _form("n", 1, 0),
-        _form("n_plus_2", 1, 2),
-        _form("n_plus_4", 1, 4),
-    )
-    planted_result = compute_local_admissibility(
-        PrimeTupleAdmissibilityRequest(source=planted_obstruction)
-    )
-    assert planted_result.status == "LOCALLY_OBSTRUCTED"
-    assert planted_result.least_obstructing_prime == 3
+    for k in range(1, len(forms) + 1):
+        for selected in combinations(forms, k):
+            source = _tuple(*selected)
+            result = compute_local_admissibility(
+                PrimeTupleAdmissibilityRequest(source=source)
+            )
+            primes = tuple(p for p in (2, 3, 5) if p <= k)
+            assert result.checked_primes == primes
+            assert (
+                result.cutoff,
+                result.large_prime_lower_bound,
+                result.maximum_large_prime_bad_residues,
+            ) == (k, k + 1, k)
+            first = None
+            for p, row in zip(primes, result.local_rows, strict=True):
+                expected = {
+                    r: tuple(
+                        f.form_id
+                        for f in selected
+                        if (f.coefficient * r + f.constant) % p == 0
+                    )
+                    for r in range(p)
+                }
+                assert {g.residue: g.form_ids for g in row.bad_residues} == {
+                    r: ids for r, ids in expected.items() if ids
+                }
+                if first is None and all(expected.values()):
+                    first = p
+            assert (result.status, result.least_obstructing_prime) == (
+                "LOCALLY_ADMISSIBLE" if first is None else "LOCALLY_OBSTRUCTED",
+                first,
+            )
+            assert type(result).model_validate_json(result.model_dump_json()) == result
 
     huge_coefficient = _tuple(_form("huge_coefficient", int("9" * 256), 1))
     huge_result = compute_local_admissibility(
@@ -332,6 +320,48 @@ def test_local_admissibility_uses_complete_finite_cutoff() -> None:
     assert huge_result.status == "LOCALLY_ADMISSIBLE"
     assert huge_result.cutoff == 1
     assert huge_result.checked_primes == ()
+
+
+def test_admissibility_rejects_missing_primes_and_substituted_root_sets() -> None:
+    source = _tuple(_form("a", 1, 0), _form("b", 1, 1))
+    result = compute_local_admissibility(PrimeTupleAdmissibilityRequest(source=source))
+    mutations: tuple[dict[str, object], ...] = (
+        {
+            "local_rows": [],
+            "checked_primes": [],
+            "status": "LOCALLY_ADMISSIBLE",
+            "least_obstructing_prime": None,
+        },
+        {"source": _tuple(_form("a", 1, 0), _form("b", 1, 2)).model_dump(mode="json")},
+    )
+    for changes in mutations:
+        with pytest.raises(ValidationError):
+            type(result).model_validate_json(
+                json.dumps(json.loads(result.model_dump_json()) | changes)
+            )
+
+
+def test_obstruction_counts_agree_with_retained_rows() -> None:
+    source = _tuple(_form("a", 1, 0), _form("b", 1, 1))
+    single = compute_local_factor(PrimeTupleLocalFactorRequest(source=source, prime=2))
+    with pytest.raises(ValidationError, match="occupied residues"):
+        type(single).model_validate_json(
+            json.dumps(
+                json.loads(single.model_dump_json())
+                | {"bad_count": 1, "valid_count": 1, "locally_obstructed": False}
+            )
+        )
+    batch = compute_local_factors(
+        PrimeTupleLocalFactorsRequest(source=source, primes=(2, 3))
+    )
+    for wrong in (None, 3):
+        with pytest.raises(ValidationError, match="first fully covered row"):
+            type(batch).model_validate_json(
+                json.dumps(
+                    json.loads(batch.model_dump_json())
+                    | {"first_obstructing_prime": wrong}
+                )
+            )
 
 
 def test_local_admissibility_supports_the_343_form_demand_scale() -> None:
@@ -470,7 +500,7 @@ def test_residue_wheel_and_membership_compose_without_reconstruction() -> None:
 
     serialized = wheel.model_dump(mode="json")
     request = PrimeTupleWheelMembershipRequest.model_validate_json(
-        __import__("json").dumps({"wheel": serialized, "value": "5"})
+        json.dumps({"wheel": serialized, "value": "5"})
     )
     member = compute_wheel_membership(request)
     assert member.is_permitted
@@ -518,9 +548,7 @@ def test_wheel_result_rejects_component_and_source_mutations() -> None:
 
     wrong_source = deepcopy(payload)
     wrong_source["source"]["forms"][1]["constant"] = "4"
-    forged_wheel = PrimeTupleResidueWheel.model_validate_json(
-        __import__("json").dumps(wrong_source)
-    )
+    forged_wheel = PrimeTupleResidueWheel.model_validate_json(json.dumps(wrong_source))
     assert forged_wheel != wheel
 
     enumeration = compute_residue_wheel_enumeration(
@@ -529,7 +557,7 @@ def test_wheel_result_rejects_component_and_source_mutations() -> None:
     wrong_component = enumeration.model_dump(mode="json")
     wrong_component["residues"][0]["components"] = [0, 2]
     forged_enumeration = PrimeTupleResidueWheelEnumeration.model_validate_json(
-        __import__("json").dumps(wrong_component)
+        json.dumps(wrong_component)
     )
     assert forged_enumeration != enumeration
 
@@ -537,7 +565,7 @@ def test_wheel_result_rejects_component_and_source_mutations() -> None:
     oversized_scalar["modulus"] = "9" * 4_097
     with pytest.raises(ValidationError):
         PrimeTupleWheelMembershipRequest.model_validate_json(
-            __import__("json").dumps({"wheel": oversized_scalar, "value": "1"})
+            json.dumps({"wheel": oversized_scalar, "value": "1"})
         )
 
 
@@ -551,21 +579,21 @@ def test_wheel_consumers_reject_a_structurally_valid_forged_wheel() -> None:
     with pytest.raises(OperationDomainValidationError) as exc_info:
         compute_residue_wheel_enumeration(
             PrimeTupleResidueWheelEnumerationRequest.model_validate_json(
-                __import__("json").dumps({"wheel": forged})
+                json.dumps({"wheel": forged})
             )
         )
     assert exc_info.value.errors()[0]["type"] == "prime_affine_form.wheel_invariant"
     with pytest.raises(OperationDomainValidationError) as exc_info:
         compute_wheel_membership(
             PrimeTupleWheelMembershipRequest.model_validate_json(
-                __import__("json").dumps({"wheel": forged, "value": "5"})
+                json.dumps({"wheel": forged, "value": "5"})
             )
         )
     assert exc_info.value.errors()[0]["type"] == "prime_affine_form.wheel_invariant"
     with pytest.raises(OperationDomainValidationError) as exc_info:
         compute_interval_residue_profile(
             PrimeTupleIntervalResidueProfileRequest.model_validate_json(
-                __import__("json").dumps({"wheel": forged, "lower": "0", "upper": "12"})
+                json.dumps({"wheel": forged, "lower": "0", "upper": "12"})
             )
         )
     assert exc_info.value.errors()[0]["type"] == "prime_affine_form.wheel_invariant"

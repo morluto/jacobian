@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import math
 from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
 from jacobian._models import StrictModel
 from jacobian.math.number_theory._models import BoundedInteger, _validation_error
+from jacobian.math.number_theory._prime_sieve import primes_through as _primes_through
 
 # Friable counting has two exact, result-sensitive execution regimes. The
 # materialized regime uses one bytearray for primality and one for friability.
@@ -25,22 +25,6 @@ _MAX_FRIABLE_SOURCE_DIGITS = 256
 _MAX_FRIABLE_SOURCE_ABS = 10**_MAX_FRIABLE_SOURCE_DIGITS
 
 type _FriableRegime = Literal["DIRECT", "MATERIALIZED", "GENERATED"]
-
-
-def _primes_through(limit: int) -> tuple[int, ...]:
-    """Return the primes at most a small admitted cutoff."""
-
-    if limit < 2:
-        return ()
-    sieve = bytearray(b"\x01") * (limit + 1)
-    sieve[0:2] = b"\x00\x00"
-    for candidate in range(2, math.isqrt(limit) + 1):
-        if not sieve[candidate]:
-            continue
-        first_composite = candidate * candidate
-        composite_count = (limit - first_composite) // candidate + 1
-        sieve[first_composite : limit + 1 : candidate] = b"\x00" * composite_count
-    return tuple(index for index, is_prime in enumerate(sieve) if is_prime)
 
 
 def _maximum_exponent(x: int, prime: int) -> int:

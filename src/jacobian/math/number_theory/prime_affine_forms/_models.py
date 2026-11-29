@@ -94,6 +94,8 @@ def _digits(value: int | str) -> int:
 def _require_prime(prime: int, *, maximum: int) -> None:
     """Require a prime inside SymPy's deterministic sub-2^64 domain."""
 
+    if type(prime) is not int:
+        raise _validation_error("modulus must be an integer prime")
     if prime > maximum:
         raise _validation_error(f"prime must be at most {maximum}")
     if not isprime(prime):
@@ -101,6 +103,12 @@ def _require_prime(prime: int, *, maximum: int) -> None:
 
 
 def _require_prime_set(primes: tuple[int, ...], *, maximum: int) -> None:
+    if not isinstance(primes, tuple) or len(primes) > MAX_PRIME_BATCH:
+        raise _validation_error(
+            f"prime set must be a tuple of at most {MAX_PRIME_BATCH} primes"
+        )
+    if any(type(p) is not int for p in primes):
+        raise _validation_error("prime set must consist of integers")
     if primes != tuple(sorted(set(primes))):
         raise _validation_error("primes must be distinct and strictly increasing")
     for prime in primes:

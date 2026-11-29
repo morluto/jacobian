@@ -7,7 +7,7 @@ from itertools import product
 from math import prod
 from typing import TYPE_CHECKING
 
-from sympy import isprime, primerange
+from sympy import isprime
 from sympy.ntheory.modular import crt1, crt2
 
 if TYPE_CHECKING:
@@ -56,12 +56,6 @@ def local_factor_from_bad_count(
 def valid_residues(source: PrimeAffineTuple, prime: int) -> tuple[int, ...]:
     bad = {residue for residue, _ in local_bad_residues(source, prime)}
     return tuple(residue for residue in range(prime) if residue not in bad)
-
-
-def primes_through(bound: int) -> tuple[int, ...]:
-    """Enumerate exactly the primes through the admitted finite cutoff."""
-
-    return tuple(int(prime) for prime in primerange(2, bound + 1))
 
 
 def wheel_modulus(primes: tuple[int, ...]) -> int:
@@ -180,7 +174,6 @@ __all__ = [
     "local_bad_residues",
     "local_counts",
     "local_factor_from_bad_count",
-    "primes_through",
     "translated_tuple",
     "valid_residues",
     "wheel_modulus",

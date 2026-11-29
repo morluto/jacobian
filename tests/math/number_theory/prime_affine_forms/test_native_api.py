@@ -19,9 +19,6 @@ from jacobian.math.number_theory.prime_affine_forms import (
     translate_tuple,
     wheel_membership,
 )
-from jacobian.math.number_theory.prime_affine_forms._admissibility import (
-    PrimeTupleAdmissibilityRequest,
-)
 from jacobian.math.number_theory.prime_affine_forms._interval import (
     PrimeAffineIntervalCountRequest,
     PrimeAffineIntervalEnumerateRequest,
@@ -40,7 +37,6 @@ from jacobian.math.number_theory.prime_affine_forms._tools import (
     compute_interval_count,
     compute_interval_enumerate,
     compute_interval_residue_profile,
-    compute_local_admissibility,
     compute_local_factor,
     compute_local_factors,
     compute_residue_wheel,
@@ -124,9 +120,7 @@ def test_native_results_equal_the_wire_request_path() -> None:
     assert local_factors(TWIN_PRIMES, (2, 3)) == compute_local_factors(
         PrimeTupleLocalFactorsRequest(source=TWIN_PRIMES, primes=(2, 3))
     )
-    assert local_admissibility(TWIN_PRIMES) == compute_local_admissibility(
-        PrimeTupleAdmissibilityRequest(source=TWIN_PRIMES)
-    )
+
     assert wheel == compute_residue_wheel(
         PrimeTupleResidueWheelRequest(source=TWIN_PRIMES, primes=(2, 3))
     )
@@ -171,3 +165,39 @@ def test_native_calls_reject_out_of_envelope_requests() -> None:
     large_wheel = residue_wheel(PrimeAffineTuple(forms=(_form("n", 1, 0),)), (8_209,))
     with pytest.raises(OperationDomainValidationError):
         enumerate_residue_wheel(large_wheel)
+
+
+def test_native_prime_set_limits_match_the_published_carriers() -> None:
+    from sympy import primerange
+
+    primes = tuple(int(p) for p in primerange(2, 314))
+    assert len(primes) == 65
+    source = PrimeAffineTuple(forms=(_form("n", 1, 0),))
+    for size in (1, 64):
+        for result in (
+            local_factors(source, primes[:size]),
+            residue_wheel(source, primes[:size]),
+        ):
+            assert type(result).model_validate_json(result.model_dump_json()) == result
+    with pytest.raises(OperationDomainValidationError):
+        local_factors(source, primes)
+    with pytest.raises(OperationDomainValidationError):
+        residue_wheel(source, primes)
+    with pytest.raises(OperationDomainValidationError):
+        local_factors(source, ())
+    assert residue_wheel(source, ()).modulus == 1
+
+
+def test_native_integer_arguments_reject_booleans() -> None:
+    wheel = residue_wheel(TWIN_PRIMES, ())
+    for call in (
+        lambda: local_factor(TWIN_PRIMES, True),
+        lambda: local_factors(TWIN_PRIMES, (True,)),
+        lambda: translate_tuple(TWIN_PRIMES, True),
+        lambda: wheel_membership(wheel, True),
+        lambda: interval_count(TWIN_PRIMES, True, 1),
+        lambda: interval_enumerate(TWIN_PRIMES, 1, True),
+        lambda: interval_residue_profile(wheel, True, 1),
+    ):
+        with pytest.raises(OperationDomainValidationError):
+            call()

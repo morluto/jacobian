@@ -807,7 +807,7 @@ def test_admissibility_native_and_catalog_paths_agree() -> None:
 
 
 def test_admissibility_round_trip_and_forgery() -> None:
-    family = _family(_form("c", 0, 4))
+    family = _family(_form("c", 0, 36))
     result = local_admissibility(family)
     restored = LocalAdmissibilityResult.model_validate_json(result.model_dump_json())
 
@@ -817,6 +817,17 @@ def test_admissibility_round_trip_and_forgery() -> None:
     forged["obstruction"] = None
     with pytest.raises(ValidationError):
         LocalAdmissibilityResult.model_validate_json(json.dumps(forged))
+    mutations: tuple[dict[str, object], ...] = (
+        {"rows": [], "status": "LOCALLY_ADMISSIBLE", "obstruction": None},
+        {"obstruction": json.loads(result.model_dump_json())["rows"][1]},
+        {"max_abs_coefficient": 1000},
+        {"large_prime_bound": 1},
+    )
+    for changes in mutations:
+        with pytest.raises(ValidationError):
+            LocalAdmissibilityResult.model_validate_json(
+                json.dumps(json.loads(result.model_dump_json()) | changes)
+            )
     forged_rows = json.loads(restored.model_dump_json())
     forged_rows["rows"][0]["bad_count"] = 1
     forged_rows["rows"][0]["valid_count"] = 3

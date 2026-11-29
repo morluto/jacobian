@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast
 
-from pydantic import BeforeValidator, Field, StringConstraints, model_validator
+from pydantic import (
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel
@@ -80,18 +89,46 @@ def _require_surrogate_free_need(value: Any) -> Any:
 class OperationExample(StrictModel):
     """One operator-authored, schema-valid example."""
 
+    model_config = ConfigDict(serialize_by_alias=True)
+
     name: str = Field(
         pattern=r"^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$",
         min_length=1,
         max_length=64,
     )
     description: str = Field(min_length=1, max_length=256)
-    input: dict[str, Any]
+    input_json: str = Field(alias="input", repr=False)
 
-    @model_validator(mode="after")
-    def require_canonical_input(self) -> Self:
-        canonicalize_json(self.input)
-        return self
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            name: str,
+            description: str,
+            input: dict[str, Any],  # noqa: A002
+        ) -> None: ...
+
+    @field_validator("input_json", mode="before", json_schema_input_type=dict[str, Any])
+    @classmethod
+    def _own_input(cls, value: Any) -> str:
+        if not isinstance(value, Mapping):
+            raise ValueError("example input must be a JSON object")
+        payload = dict(value)
+        canonicalize_json(payload)
+        return json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+        )
+
+    @property
+    def input(self) -> dict[str, Any]:
+        """Return an independent input payload with the authored encodings."""
+
+        return cast(dict[str, Any], json.loads(self.input_json))
+
+    @field_serializer("input_json")
+    def _serialize_input(self, _value: str) -> dict[str, Any]:
+        return self.input
 
 
 class OperationMatchRequest(StrictModel):

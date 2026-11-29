@@ -14,7 +14,6 @@ from jacobian.catalog.models import (
     OperationBrowseResult,
     OperationCatalogSnapshot,
     OperationDescriptor,
-    OperationExample,
     OperationMatchRequest,
     OperationMatchResult,
 )
@@ -153,14 +152,7 @@ def _descriptor(operation: MathTool[Any, Any]) -> OperationDescriptor:
         tags=operation.tags,
         runtime_requirements=operation.runtime_requirements,
         discovery_terms=operation.discovery_terms,
-        examples=tuple(
-            OperationExample(
-                name=example.name,
-                description=example.description,
-                input=dict(example.input),
-            )
-            for example in operation.examples
-        ),
+        examples=operation.examples,
     )
 
 

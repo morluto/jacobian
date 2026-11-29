@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from fractions import Fraction
+from time import monotonic
 
 import pytest
 from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
+from jacobian._execution import request_execution
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.number_theory.number_fields import (
     SimpleNumberFieldElement,
@@ -70,27 +73,33 @@ def _binding(
     )
 
 
-def test_same_abstract_element_has_opposite_sign_at_two_real_embeddings(
+@pytest.mark.parametrize("deadline_bound", (False, True))
+def test_scaled_generator_is_isolated_at_each_selected_root(
     sqrt_two_records: tuple[
         RealNumberFieldEmbeddingRecord, RealNumberFieldEmbeddingRecord
     ],
+    deadline_bound: bool,
 ) -> None:
-    negative, positive = sqrt_two_records
-    alpha = _element(negative.embedding.presentation, 0, 1)
-    zero = _element(negative.embedding.presentation, 0, 0)
-
-    negative_order = compare_real_embedding_elements(
-        _binding(alpha, negative), _binding(zero, negative)
-    )
-    positive_order = compare_real_embedding_elements(
-        _binding(alpha, positive), _binding(zero, positive)
-    )
-
-    assert negative_order.order == "LT"
-    assert negative_order.difference_enclosure.upper.as_fraction() < 0
-    assert positive_order.order == "GT"
-    assert positive_order.difference_enclosure.lower.as_fraction() > 0
-    assert negative_order.difference.element == positive_order.difference.element
+    for root_index, record in enumerate(sqrt_two_records):
+        field = record.embedding.presentation
+        zero = _binding(_element(field, 0, 0), record)
+        for coefficient in (-2, 1):
+            scaled = _element(field, 0, coefficient)
+            now = monotonic()
+            with (
+                request_execution(now, outer_deadline=now + 60)
+                if deadline_bound
+                else nullcontext()
+            ):
+                result = compare_real_embedding_elements(_binding(scaled, record), zero)
+            low = result.difference_enclosure.lower.as_fraction()
+            high = result.difference_enclosure.upper.as_fraction()
+            assert result.difference.element == scaled
+            square = 2 * coefficient**2
+            if (coefficient > 0) == (root_index == 1):
+                assert result.order == "GT" and low > 0 and low**2 < square < high**2
+            else:
+                assert result.order == "LT" and high < 0 and high**2 < square < low**2
 
 
 def test_exact_quotient_equality_does_not_depend_on_the_selected_embedding(

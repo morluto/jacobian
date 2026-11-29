@@ -16,11 +16,6 @@ from jacobian.math.geometry.differential._execution import (
 )
 from jacobian.math.geometry.differential._lie_cancellation import refine_signed_result
 from jacobian.math.geometry.differential._lie_source import LieSourceAdmission
-from jacobian.math.geometry.differential._recognition_process import (
-    RationalFunctionRecognitionCandidate,
-    canonical_recognition_candidates,
-    recognize_canonical_rational_functions,
-)
 from jacobian.math.geometry.differential.values import (
     MAX_RATIONAL_TENSOR_COEFFICIENT_DIGITS,
     MAX_RATIONAL_TENSOR_EXPONENT,
@@ -42,6 +37,11 @@ from jacobian.math.polynomials.rational_functions._bounds import (
     _remove_guaranteed_common_monomial,
     _validate_canonical_result_bound,
     _zero_fraction,
+)
+from jacobian.math.polynomials.rational_functions._recognition_process import (
+    RationalFunctionRecognitionCandidate,
+    needs_coprimality_check,
+    recognize_canonical_rational_functions,
 )
 from jacobian.math.polynomials.values import (
     SparseRationalPolynomial,
@@ -333,7 +333,12 @@ def build_lie_derivative_plan(
             "Lie-derivative retained locus can exceed the "
             f"{MAX_RATIONAL_TENSOR_LOCUS_GUARDS}-guard representation budget",
         )
-    recognition_candidates = canonical_recognition_candidates(vector_field, tensor)
+    recognition_candidates = tuple(
+        RationalFunctionRecognitionCandidate(owner=owner, component=index, value=value)
+        for owner, source in (("vector_field", vector_field), ("tensor", tensor))
+        for index, value in enumerate(source.components)
+        if needs_coprimality_check(value)
+    )
     for candidate in recognition_candidates:
         source_bounds = (
             vector_bounds if candidate.owner == "vector_field" else tensor_bounds

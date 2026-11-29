@@ -11,11 +11,6 @@ from jacobian._execution import (
     request_execution,
 )
 from jacobian.catalog.models import OperationDomainValidationError
-from jacobian.math.geometry.differential._recognition_process import (
-    RationalFunctionRecognitionCandidate,
-    gcd_recognition_values,
-    recognize_canonical_rational_functions,
-)
 from jacobian.math.geometry.differential.laplace_beltrami._models import (
     RationalLaplaceBeltramiResult,
 )
@@ -31,6 +26,11 @@ from jacobian.math.geometry.differential.metrics._dag_process import (
 )
 from jacobian.math.geometry.differential.metrics._models import RationalCoordinateMetric
 from jacobian.math.geometry.differential.values import canonical_locus_guards
+from jacobian.math.polynomials.rational_functions._recognition_process import (
+    RationalFunctionRecognitionCandidate,
+    needs_coprimality_check,
+    recognize_canonical_rational_functions,
+)
 from jacobian.math.polynomials.values import RationalFunction
 
 
@@ -56,7 +56,7 @@ def _recognize_source(
     candidates: list[RationalFunctionRecognitionCandidate] = []
     seen: set[RationalFunction] = set()
     for index, component in enumerate(metric.tensor.components):
-        if component in seen or not gcd_recognition_values((component,)):
+        if component in seen or not needs_coprimality_check(component):
             continue
         seen.add(component)
         candidates.append(
@@ -64,7 +64,7 @@ def _recognize_source(
                 owner="metric", component=index, value=component
             )
         )
-    if scalar not in seen and gcd_recognition_values((scalar,)):
+    if scalar not in seen and needs_coprimality_check(scalar):
         candidates.append(
             RationalFunctionRecognitionCandidate(
                 owner="scalar", component=0, value=scalar

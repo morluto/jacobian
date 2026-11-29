@@ -16,13 +16,13 @@ from jacobian._execution import (
 )
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import OperationDomainValidationError
-from jacobian.math.geometry.differential._recognition_process import (
+from jacobian.math.polynomials._conversions import rational_function_from_sympy
+from jacobian.math.polynomials.rational_functions import _bounds as rational_bounds
+from jacobian.math.polynomials.rational_functions._recognition_process import (
     RationalFunctionRecognitionCandidate,
     RationalFunctionRecognitionResult,
     recognize_canonical_rational_functions,
 )
-from jacobian.math.polynomials._conversions import rational_function_from_sympy
-from jacobian.math.polynomials.rational_functions import _bounds as rational_bounds
 from jacobian.math.polynomials.rational_functions.composition import (
     RationalFunctionMapComposition,
     compose_maps,

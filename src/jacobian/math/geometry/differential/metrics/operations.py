@@ -11,11 +11,6 @@ from jacobian._execution import (
     request_execution,
 )
 from jacobian.catalog.models import OperationDomainValidationError
-from jacobian.math.geometry.differential._recognition_process import (
-    RationalFunctionRecognitionCandidate,
-    gcd_recognition_values,
-    recognize_canonical_rational_functions,
-)
 from jacobian.math.geometry.differential.metrics._dag import (
     Expression,
     admit_recognition_work,
@@ -34,6 +29,11 @@ from jacobian.math.geometry.differential.values import (
     RationalCoordinateTensor,
     TensorVariance,
     canonical_locus_guards,
+)
+from jacobian.math.polynomials.rational_functions._recognition_process import (
+    RationalFunctionRecognitionCandidate,
+    gcd_recognition_values,
+    recognize_canonical_rational_functions,
 )
 from jacobian.math.polynomials.values import RationalFunction
 

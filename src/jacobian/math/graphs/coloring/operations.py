@@ -191,39 +191,14 @@ def k_colorability(
     """
     _admit_k_colorability(graph)
     _admit_solver_parameters(colors, solver_conflicts)
-    if not graph.edges:
-        return KColorabilityResult._from_kernel(
-            graph=graph,
-            colors=colors,
-            solver_conflicts=solver_conflicts,
-            status="DECIDED",
-            colorable=True,
-            coloring=(0,) * graph.vertex_count,
-        )
-    outcome, coloring = run_coloring_worker("vertex", graph, colors, solver_conflicts)
-    if outcome == "sat":
-        if coloring is None:
-            raise RuntimeError(
-                "the bounded solver returned a satisfying outcome without a witness"
-            )
-        return KColorabilityResult._from_kernel(
-            graph=graph,
-            colors=colors,
-            solver_conflicts=solver_conflicts,
-            status="DECIDED",
-            colorable=True,
-            coloring=coloring,
-        )
-    if outcome == "unsat":
-        return KColorabilityResult._from_kernel(
-            graph=graph,
-            colors=colors,
-            solver_conflicts=solver_conflicts,
-            status="DECIDED",
-            colorable=False,
-            coloring=None,
-        )
-    raise RuntimeError("checked coloring worker returned an impossible outcome")
+    coloring = (
+        run_coloring_worker("vertex", graph, colors, solver_conflicts)
+        if graph.edges
+        else (0,) * graph.vertex_count
+    )
+    return KColorabilityResult._from_kernel(
+        graph=graph, colors=colors, solver_conflicts=solver_conflicts, coloring=coloring
+    )
 
 
 def precoloring_edge_repair(
@@ -248,15 +223,13 @@ def precoloring_edge_repair(
             solver_conflicts=solver_conflicts,
             coloring=coloring,
         )
-    outcome, solved_coloring = run_coloring_worker(
+    solved_coloring = run_coloring_worker(
         "precoloring_edge_repair",
         graph,
         colors,
         solver_conflicts,
         fixed_colors,
     )
-    if outcome != "optimal" or solved_coloring is None:
-        raise RuntimeError("checked edge-repair worker returned an impossible outcome")
     return PrecoloringEdgeRepairResult._from_kernel(
         graph=graph,
         colors=colors,
@@ -371,41 +344,14 @@ def edge_k_colorability(
     """
     _admit_edge_coloring_graph(graph)
     _admit_solver_parameters(colors, solver_conflicts)
-    edges = graph.edges
-
-    def _colorable_result(witness: tuple[int, ...]) -> EdgeKColorabilityResult:
-        return EdgeKColorabilityResult._from_kernel(
-            graph=graph,
-            colors=colors,
-            solver_conflicts=solver_conflicts,
-            status="DECIDED",
-            colorable=True,
-            coloring=EdgeColoringAssignment(
-                graph=graph,
-                colors=colors,
-                coloring=witness,
-            ),
-        )
-
-    if not edges:
-        return _colorable_result(())
-    outcome, coloring = run_coloring_worker("edge", graph, colors, solver_conflicts)
-    if outcome == "sat":
-        if coloring is None:
-            raise RuntimeError(
-                "the bounded solver returned a satisfying outcome without a witness"
-            )
-        return _colorable_result(coloring)
-    if outcome == "unsat":
-        return EdgeKColorabilityResult._from_kernel(
-            graph=graph,
-            colors=colors,
-            solver_conflicts=solver_conflicts,
-            status="DECIDED",
-            colorable=False,
-            coloring=None,
-        )
-    raise RuntimeError("checked coloring worker returned an impossible outcome")
+    coloring = (
+        run_coloring_worker("edge", graph, colors, solver_conflicts)
+        if graph.edges
+        else ()
+    )
+    return EdgeKColorabilityResult._from_kernel(
+        graph=graph, colors=colors, solver_conflicts=solver_conflicts, coloring=coloring
+    )
 
 
 def edge_coloring_check(

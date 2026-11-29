@@ -10,6 +10,8 @@ from threading import Event, Thread
 from typing import Any
 
 from jacobian._execution import (
+    BackendFailureReason,
+    OperationBackendError,
     OperationExecutionCancelledError,
     OperationExecutionTimeoutError,
     bind_request_deadline,
@@ -395,7 +397,6 @@ def _compute_min_deletions_for_subset(  # noqa: C901
         return 0, ()
 
     # linear scan for minimal k
-    min_k: int | None = None
     for k in range(1, m + 1):
         _require_execution_active("during deletion optimum search")
         if _z3_exists_deletion_leq_k(
@@ -407,13 +408,10 @@ def _compute_min_deletions_for_subset(  # noqa: C901
             partial=None,
             exact=False,
         ):
-            min_k = k
             break
-    if min_k is None:
-        # Should not happen because deleting all edges yields edgeless which is r-colourable
-        # For r>=1, edgeless is 1-colourable so feasible
-        min_k = m
-    k = min_k
+    else:
+        # Deleting all edges admits the constant coloring for every allowed r.
+        raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
 
     # Find canonical attaining set via greedy lexicographic fixing
     # induced_edges are already sorted lexicographically

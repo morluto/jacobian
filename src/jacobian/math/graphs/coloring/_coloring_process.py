@@ -7,12 +7,14 @@ import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Any, Literal, Never, overload
 
 from jacobian._execution import (
     BackendFailureReason,
+    ExecutionResource,
     OperationBackendError,
     OperationExecutionTimeoutError,
+    OperationResourceExhaustedError,
     lease_operation_phases,
     require_execution_deadline,
 )
@@ -37,17 +39,31 @@ _WORKER_OUTPUT_BYTES = 64 * 1024
 _WORKER_ERROR_BYTES = 16_384
 _WORKER_ADDRESS_SPACE_BYTES = 1_536 * 1024 * 1024
 _WORKER_FILE_SIZE_BYTES = 1_024 * 1_024
-ColoringWorkerOutcome = Literal[
-    "sat", "unsat", "optimal", "budget_exceeded", "execution_failed"
-]
-CheckedColoringWorkerOutcome = Literal["sat", "unsat", "optimal"]
+
+
+def _unknown_outcome(reason: str) -> Never:
+    if "max-conflicts-reached" in reason:
+        raise OperationResourceExhaustedError(ExecutionResource.WORK)
+    raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
+
+
+def _decide_coloring(solver: Any, variables: list[Any]) -> tuple[int, ...] | None:
+    import z3
+
+    outcome = solver.check()
+    if outcome == z3.sat:
+        model = solver.model()
+        return tuple(model.eval(color).as_long() for color in variables)
+    if outcome == z3.unsat:
+        return None
+    _unknown_outcome(solver.reason_unknown())
 
 
 def run_k_colorability_solver_kernel(
     graph: IndexedSimpleUndirectedGraph,
     colors: int,
     solver_conflicts: int,
-) -> tuple[ColoringWorkerOutcome, tuple[int, ...] | None]:
+) -> tuple[int, ...] | None:
     """Run one bounded vertex-coloring Z3 transaction."""
 
     import z3
@@ -60,27 +76,16 @@ def run_k_colorability_solver_kernel(
         ]
         solver.add(*(z3.And(color >= 0, color < colors) for color in vertex_colors))
         solver.add(*(vertex_colors[u] != vertex_colors[v] for u, v in graph.edges))
-        outcome = solver.check()
-        if outcome == z3.sat:
-            model = solver.model()
-            return "sat", tuple(model.eval(color).as_long() for color in vertex_colors)
-        if outcome == z3.unsat:
-            return "unsat", None
-        return (
-            "budget_exceeded"
-            if "max-conflicts-reached" in solver.reason_unknown()
-            else "execution_failed",
-            None,
-        )
-    except z3.Z3Exception:
-        return "execution_failed", None
+        return _decide_coloring(solver, vertex_colors)
+    except z3.Z3Exception as exc:
+        raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT) from exc
 
 
 def run_edge_coloring_solver_kernel(
     graph: SimpleUndirectedGraph,
     colors: int,
     solver_conflicts: int,
-) -> tuple[ColoringWorkerOutcome, tuple[int, ...] | None]:
+) -> tuple[int, ...] | None:
     """Run one bounded edge-coloring Z3 transaction."""
 
     import z3
@@ -92,20 +97,9 @@ def run_edge_coloring_solver_kernel(
         solver.add(*(z3.And(color >= 0, color < colors) for color in edge_colors))
         for first, second in _incident_edge_index_pairs_for_canonical_graph(graph):
             solver.add(edge_colors[first] != edge_colors[second])
-        outcome = solver.check()
-        if outcome == z3.sat:
-            model = solver.model()
-            return "sat", tuple(model.eval(color).as_long() for color in edge_colors)
-        if outcome == z3.unsat:
-            return "unsat", None
-        return (
-            "budget_exceeded"
-            if "max-conflicts-reached" in solver.reason_unknown()
-            else "execution_failed",
-            None,
-        )
-    except z3.Z3Exception:
-        return "execution_failed", None
+        return _decide_coloring(solver, edge_colors)
+    except z3.Z3Exception as exc:
+        raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT) from exc
 
 
 def run_precoloring_edge_repair_solver_kernel(
@@ -113,7 +107,7 @@ def run_precoloring_edge_repair_solver_kernel(
     colors: int,
     fixed_colors: tuple[tuple[int, int], ...],
     solver_conflicts: int,
-) -> tuple[ColoringWorkerOutcome, tuple[int, ...] | None]:
+) -> tuple[int, ...]:
     """Run one bounded minimum-monochromatic-edge optimization transaction."""
 
     import z3
@@ -147,27 +141,48 @@ def run_precoloring_edge_repair_solver_kernel(
                 or not z3.is_int_value(upper)
                 or lower.as_long() != upper.as_long()
             ):
-                return "budget_exceeded", None
+                raise OperationResourceExhaustedError(ExecutionResource.WORK)
             model = optimizer.model()
             model_value = model.eval(repair_objective, model_completion=True)
             if (
                 not z3.is_int_value(model_value)
                 or model_value.as_long() != lower.as_long()
             ):
-                return "budget_exceeded", None
-            return "optimal", tuple(
-                model.eval(color).as_long() for color in vertex_colors
-            )
+                raise OperationResourceExhaustedError(ExecutionResource.WORK)
+            return tuple(model.eval(color).as_long() for color in vertex_colors)
         if outcome == z3.unsat:
-            return "execution_failed", None
-        return (
-            "budget_exceeded"
-            if "max-conflicts-reached" in optimizer.reason_unknown()
-            else "execution_failed",
-            None,
-        )
-    except z3.Z3Exception:
-        return "execution_failed", None
+            raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT)
+        _unknown_outcome(optimizer.reason_unknown())
+    except z3.Z3Exception as exc:
+        raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT) from exc
+
+
+@overload
+def run_coloring_worker(
+    kind: Literal["precoloring_edge_repair"],
+    graph: IndexedSimpleUndirectedGraph,
+    colors: int,
+    solver_conflicts: int,
+    fixed_colors: tuple[tuple[int, int], ...],
+) -> tuple[int, ...]: ...
+
+
+@overload
+def run_coloring_worker(
+    kind: Literal["edge"],
+    graph: SimpleUndirectedGraph,
+    colors: int,
+    solver_conflicts: int,
+) -> tuple[int, ...] | None: ...
+
+
+@overload
+def run_coloring_worker(
+    kind: Literal["vertex"],
+    graph: IndexedSimpleUndirectedGraph,
+    colors: int,
+    solver_conflicts: int,
+) -> tuple[int, ...] | None: ...
 
 
 def run_coloring_worker(
@@ -176,7 +191,7 @@ def run_coloring_worker(
     colors: int,
     solver_conflicts: int,
     fixed_colors: tuple[tuple[int, int], ...] = (),
-) -> tuple[CheckedColoringWorkerOutcome, tuple[int, ...] | None]:
+) -> tuple[int, ...] | None:
     """Run one complete coloring solver transaction in an isolated worker."""
 
     lease = lease_operation_phases(
@@ -220,35 +235,50 @@ def run_coloring_worker(
     except OSError as exc:
         raise OperationBackendError(BackendFailureReason.STARTUP) from exc
     check_bounded_process_result(completed)
-    try:
-        payload = decode_checked_worker_output(
-            completed.stdout,
-            decode_result=lambda value: value,
-            checkpoint=lambda: require_execution_deadline(lease.operation_deadline),
-        )
-        outcome = payload["outcome"]
-        coloring = payload["coloring"]
-        if outcome not in {
-            "sat",
-            "unsat",
-            "optimal",
-        }:
-            raise ValueError("worker returned an invalid solver outcome")
-        if coloring is None:
-            return outcome, None
-        if not isinstance(coloring, list) or not all(
-            isinstance(value, int) and not isinstance(value, bool) for value in coloring
+
+    def decode_result(payload: object) -> tuple[int, ...] | None:
+        if not isinstance(payload, dict) or payload.keys() != {"outcome", "coloring"}:
+            raise ValueError("invalid coloring worker frame")
+        outcome, coloring = payload["outcome"], payload["coloring"]
+        if (
+            kind != "precoloring_edge_repair"
+            and outcome == "unsat"
+            and coloring is None
         ):
-            raise ValueError("worker returned an invalid coloring")
-        return outcome, tuple(coloring)
-    except (
-        UnicodeDecodeError,
-        json.JSONDecodeError,
-        KeyError,
-        TypeError,
-        ValueError,
-    ) as exc:
-        raise OperationBackendError(BackendFailureReason.MALFORMED_RESPONSE) from exc
+            return None
+        expected = "optimal" if kind == "precoloring_edge_repair" else "sat"
+        if outcome != expected or not isinstance(coloring, list):
+            raise ValueError("worker outcome does not match the requested coloring")
+        count = (
+            len(graph.edges)
+            if isinstance(graph, SimpleUndirectedGraph)
+            else graph.vertex_count
+        )
+        if len(coloring) != count or any(
+            type(c) is not int or not 0 <= c < colors for c in coloring
+        ):
+            raise ValueError(
+                "worker coloring does not cover the requested axis and palette"
+            )
+        if isinstance(graph, SimpleUndirectedGraph):
+            used: set[tuple[str, int]] = set()
+            for edge, color in zip(graph.edges, coloring, strict=True):
+                for vertex in edge:
+                    if (vertex, color) in used:
+                        raise ValueError("incident edges share a color")
+                    used.add((vertex, color))
+        elif kind == "vertex":
+            if any(coloring[u] == coloring[v] for u, v in graph.edges):
+                raise ValueError("adjacent vertices share a color")
+        elif any(coloring[v] != c for v, c in fixed_colors):
+            raise ValueError("worker coloring violates a fixed vertex color")
+        return tuple(coloring)
+
+    return decode_checked_worker_output(
+        completed.stdout,
+        decode_result=decode_result,
+        checkpoint=lambda: require_execution_deadline(lease.operation_deadline),
+    )
 
 
 __all__ = [

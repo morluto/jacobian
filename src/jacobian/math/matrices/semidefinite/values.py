@@ -10,6 +10,7 @@ from jacobian._models import StrictModel
 from jacobian.math.matrices.values import RationalMatrix
 
 MAX_SEMIDEFINITE_CELLS = 131_072
+MAX_SEMIDEFINITE_EQUALITIES = 8192
 
 
 def _validation_error(code: str, message: str) -> PydanticCustomError:
@@ -31,14 +32,14 @@ class RationalSemidefiniteSystem(StrictModel):
         description="Common axis length; every constraint matrix is order-by-order.",
     )
     matrices: tuple[RationalMatrix, ...] = Field(
-        max_length=8192,
+        max_length=MAX_SEMIDEFINITE_EQUALITIES,
         description=(
             "Symmetric order-by-order QQ constraint matrices, one per equality "
             "and in the same order as rhs."
         ),
     )
     rhs: tuple[CanonicalRational, ...] = Field(
-        max_length=8192,
+        max_length=MAX_SEMIDEFINITE_EQUALITIES,
         description="Right-hand sides; length must match matrices.",
     )
 
@@ -76,7 +77,9 @@ class SemidefiniteFaceReduction(StrictModel):
     """
 
     source: RationalSemidefiniteSystem
-    multipliers: tuple[CanonicalRational, ...] = Field(max_length=8192)
+    multipliers: tuple[CanonicalRational, ...] = Field(
+        max_length=MAX_SEMIDEFINITE_EQUALITIES
+    )
     exposing_matrix: RationalMatrix
     embedding: RationalMatrix
     reduced: RationalSemidefiniteSystem

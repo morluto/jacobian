@@ -7,11 +7,13 @@ import pytest
 from jacobian.catalog.catalog import Catalog
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.dispatch import OperationRequestValidationError, invoke_operation
-from jacobian.math.lattices._hnf import compute_hermite_normal_form
-from jacobian.math.lattices._lattice import reduce_lattice_basis
 from jacobian.math.lattices._models import (
     HermiteNormalFormRequest,
     LatticeReductionRequest,
+)
+from jacobian.math.lattices._row_reduction import (
+    compute_hermite_normal_form,
+    reduce_lattice_basis,
 )
 from jacobian.math.matrices.values import MAX_MATRIX_DIMENSION, IntegerMatrix
 

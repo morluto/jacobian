@@ -205,7 +205,7 @@ class ArclengthEmpty(StrictModel):
     status: Literal["EMPTY"] = "EMPTY"
     lower: Literal[0] = 0
     upper: Literal[0] = 0
-    segments: tuple[ArclengthSegment, ...] = ()
+    segments: tuple[()] = ()
 
 
 class ArclengthSingularUnsupported(StrictModel):
@@ -239,6 +239,14 @@ class PlaneCurveArclengthResult(PlaneCurveArclengthRequest):
 
     @model_validator(mode="after")
     def bind_result_source(self) -> Self:
+        if (
+            isinstance(self.outcome, ArclengthEnclosed)
+            and len(self.outcome.segments) > self.resource_budget.max_segments
+        ):
+            raise _validation_error(
+                "segment_count",
+                "enclosed partition exceeds the requested segment budget",
+            )
         if (
             isinstance(self.outcome, ArclengthEnclosed)
             and self.outcome.upper.as_fraction() - self.outcome.lower.as_fraction()

@@ -209,7 +209,7 @@ def _match_corpus(
     need_terms = discovery_terms(request.need)
     need_phrases = _phrases(request.need)
     authored_query = _authored_phrase(request.need)
-    ranked: list[tuple[float, OperationDiscoveryMatch]] = []
+    ranked: list[tuple[tuple[float, bool, str], OperationDiscoveryMatch]] = []
     for (
         descriptor,
         fields,
@@ -242,7 +242,7 @@ def _match_corpus(
         ):
             ranked.append(
                 (
-                    score,
+                    (-score, not authored_match, descriptor.operation_id),
                     OperationDiscoveryMatch(
                         operation_id=descriptor.operation_id,
                         title=descriptor.title,
@@ -252,7 +252,7 @@ def _match_corpus(
                     ),
                 )
             )
-    ranked.sort(key=lambda item: (-item[0], item[1].operation_id))
+    ranked.sort(key=lambda item: item[0])
     total_matches = len(ranked)
     start = 0
     if request.cursor is not None:

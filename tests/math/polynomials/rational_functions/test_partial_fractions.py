@@ -8,8 +8,10 @@ import pytest
 from pydantic import ValidationError
 from sympy import Poly, Rational, Symbol, cancel
 
+from jacobian.math.polynomials import rational_partial_fraction_decomposition
 from jacobian.math.polynomials._conversions import (
     rational_function_from_sympy,
+    rational_polynomial_from_sympy,
     rational_polynomial_to_sympy,
 )
 from jacobian.math.polynomials.rational_functions._models import (
@@ -28,6 +30,7 @@ from jacobian.math.polynomials.rational_functions.operations import (
 from jacobian.math.polynomials.rational_functions.structured_models import (
     RationalPrimitiveResult,
 )
+from jacobian.math.polynomials.values import RationalPolynomial
 
 x = Symbol("x")
 
@@ -72,21 +75,46 @@ def test_decomposition_reconstructs_source_by_common_denominator() -> None:
     result = _decompose(expression)
 
     assert result.reconstructed == result.function
-    replayed = rational_polynomial_to_sympy(result.polynomial_part)
+    replayed = rational_polynomial_to_sympy(result.polynomial_part).as_expr()
     for term in result.terms:
-        replayed += rational_polynomial_to_sympy(term.numerator) / (
-            rational_polynomial_to_sympy(term.factor) ** term.exponent
+        replayed += rational_polynomial_to_sympy(term.numerator).as_expr() / (
+            rational_polynomial_to_sympy(term.factor).as_expr() ** term.exponent
         )
     assert cancel(replayed - expression) == 0
 
 
-def test_improper_input_splits_polynomial_part() -> None:
-    result = _decompose(x**3 / (x - 1))
+@pytest.mark.parametrize("scale", [-3, 2])
+@pytest.mark.parametrize("denominator", [1, 2, 3, 5])
+def test_common_factors_and_units_preserve_rational_quotients(
+    scale: int, denominator: int
+) -> None:
+    def polynomial(expression: object) -> RationalPolynomial:
+        return rational_polynomial_from_sympy(Poly(expression, x, domain="QQ"), ("x",))
 
-    assert (
-        rational_polynomial_to_sympy(result.polynomial_part).as_expr() == x**2 + x + 1
-    )
-    assert _terms_by_pole(result) == {("x - 1", 1): Poly(1, x, domain="QQ")}
+    # Q + 1/(x - 1) must retain the same quotient and unit residue after
+    # multiplying both inputs by any nonzero scalar and common polynomial.
+    common = scale * denominator * (x - 2)
+    for quotient in (Rational(1, denominator), x**2 + x + Rational(1, denominator)):
+        numerator = quotient * (x - 1) + 1
+        result = rational_partial_fraction_decomposition(
+            polynomial(common * numerator), polynomial(common * (x - 1))
+        )
+        assert result.polynomial_part == polynomial(quotient)
+        (term,) = result.terms
+        assert term.numerator == polynomial(1)
+        assert term.denominator_factor == polynomial(x - 1)
+        assert term.denominator_exponent == 1
+        assert result.reconstruction_numerator == polynomial(numerator)
+        assert result.reconstruction_denominator == polynomial(x - 1)
+
+        profile = _decompose(quotient + 1 / (x - 1))
+        assert profile.polynomial_part == result.polynomial_part
+        (pole,) = profile.terms
+        assert (pole.numerator, pole.factor, pole.exponent) == (
+            polynomial(1),
+            polynomial(x - 1),
+            1,
+        )
 
 
 def test_irreducible_quadratic_is_not_split_into_roots() -> None:

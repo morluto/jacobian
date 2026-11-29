@@ -6,7 +6,9 @@ import asyncio
 import json
 import subprocess
 import sys
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -250,63 +252,59 @@ def test_remote_cli_uses_stateless_http_by_default(
     assert calls[0]["stateless_http"] is False
 
 
-@pytest.mark.parametrize(
-    ("host", "expected_base_url"),
-    [("::1", "http://[::1]:8000"), ("127.0.0.1", "http://127.0.0.1:8000")],
-)
-def test_remote_cli_builds_default_public_base_url_for_host(
+@pytest.mark.parametrize("address_type", [IPv4Address, IPv6Address])
+def test_default_public_urls_roundtrip_the_bind_address_and_port(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    host: str,
-    expected_base_url: str,
+    address_type: type[IPv4Address] | type[IPv6Address],
 ) -> None:
     from mcp.server.auth.settings import AuthSettings
 
     from jacobian.mcp import remote, remote_cli
 
-    created: dict[str, object] = {}
-    runs: list[dict[str, object]] = []
+    captured: dict[str, object] = {}
 
-    class _Server:
+    class Server:
         def run(self, _transport: str, **kwargs: object) -> None:
-            runs.append(kwargs)
+            captured.update(kwargs)
 
-    def create_remote_server(**kwargs: object) -> _Server:
-        created.update(kwargs)
-        return _Server()
+    def create_server(**kwargs: object) -> Server:
+        captured.update(kwargs)
+        return Server()
 
+    monkeypatch.setattr(remote, "create_remote_server", create_server)
     token_file = tmp_path / "tokens.json"
     token_file.write_text(
-        json.dumps(
-            {
-                "tokens": [
-                    {
-                        "tenant_id": "alpha",
-                        "token": "a" * 32,
-                        "scopes": ["jacobian:use"],
-                    }
-                ]
-            }
-        ),
+        json.dumps({"tokens": [{"tenant_id": "alpha", "token": "a" * 32}]}),
         encoding="utf-8",
     )
-    monkeypatch.setattr(remote, "create_remote_server", create_remote_server)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
+
+    width = address_type(0).max_prefixlen
+    loopback = "127.0.0.1" if address_type is IPv4Address else "::1"
+    addresses = [address_type(loopback), address_type(0), address_type(2**width - 1)]
+    addresses.extend(address_type(1 << bit) for bit in range(width))
+    for index, address in enumerate(addresses):
+        host = address.exploded if index % 2 else address.compressed
+        port = (8000, 80, 1, 65535)[index % 4]
+        args = [
             "jacobian-remote-mcp",
             "--host",
             host,
             "--auth-tokens-file",
             str(token_file),
-        ],
-    )
-
-    remote_cli.main()
-
-    auth = created["auth"]
-    assert isinstance(auth, AuthSettings)
-    assert str(auth.issuer_url) == f"{expected_base_url}/"
-    assert str(auth.resource_server_url) == f"{expected_base_url}/mcp"
-    assert runs[0]["host"] == host
+        ]
+        if port != 8000:
+            args.extend(("--port", str(port)))
+        monkeypatch.setattr(sys, "argv", args)
+        captured.clear()
+        remote_cli.main()
+        assert (captured["host"], captured["port"]) == (host, port)
+        auth = captured["auth"]
+        assert isinstance(auth, AuthSettings)
+        for url, path in ((auth.issuer_url, "/"), (auth.resource_server_url, "/mcp")):
+            parsed = urlsplit(str(url))
+            assert (parsed.scheme, parsed.path) == ("http", path)
+            assert (
+                parsed.hostname is not None and ip_address(parsed.hostname) == address
+            )
+            assert (80 if parsed.port is None else parsed.port) == port

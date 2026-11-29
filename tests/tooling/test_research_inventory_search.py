@@ -12,8 +12,8 @@ _SCRIPT = (
 )
 
 
-@pytest.mark.parametrize("limit", [*range(6), 10**30])
-def test_limit_selects_a_prefix_across_files(tmp_path: Path, limit: int) -> None:
+@pytest.mark.parametrize("limit", [*range(-1, 6), 10**30])
+def test_cli_result_limit_across_files(tmp_path: Path, limit: int) -> None:
     first = tmp_path / "a.md"
     second = tmp_path / "b.txt"
     first.write_text("Alpha\nignored\nALPHA\u2028alpha again", encoding="utf-8")
@@ -32,5 +32,10 @@ def test_limit_selects_a_prefix_across_files(tmp_path: Path, limit: int) -> None
         timeout=10,
         check=False,
     )
+    if limit < 0:
+        assert run.returncode == 2
+        assert run.stdout == ""
+        assert "--limit must be nonnegative" in run.stderr
+        return
     assert run.stdout.splitlines() == expected
     assert run.returncode == (0 if expected else 1)

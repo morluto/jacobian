@@ -23,8 +23,8 @@ def _validation_error(reason: str, message: str) -> PydanticCustomError:
 def _graph_schema() -> JsonSchemaValue:
     schema = simple_graph_input_schema()
     schema["description"] = (
-        "A nonempty connected simple graph. Admission charges all-sources BFS "
-        "work for the source graph and every single-edge deletion, and bounds "
+        "A nonempty connected simple graph. Admission charges traversal "
+        "work for the source and connected deletions, and bounds "
         "retained source and entry labels."
     )
     return schema
@@ -99,6 +99,11 @@ class EdgeDeletionDiameterProfileResult(StrictModel):
 
     @model_validator(mode="after")
     def require_complete(self) -> Self:
+        order = len(self.graph.vertices)
+        if not int(order > 1) <= self.source_diameter < order:
+            raise _validation_error(
+                "source_diameter", "diameter is inconsistent with graph order"
+            )
         if len(self.entries) != len(self.graph.edges):
             raise _validation_error(
                 "edge_count_mismatch", "entries must have one per source edge"
@@ -108,12 +113,16 @@ class EdgeDeletionDiameterProfileResult(StrictModel):
                 raise _validation_error(
                     "edge_index_order", "entries must be in graph.edges order"
                 )
-            if tuple(entry.edge) != tuple(sorted(entry.edge)):
+            if (
+                entry.diameter is not None
+                and not self.source_diameter <= entry.diameter < order
+            ):
                 raise _validation_error(
-                    "edge_sorted", "edge must be lexicographically sorted"
+                    "deletion_diameter",
+                    "deletion diameter must lie between source diameter and graph order minus one",
                 )
-            expected = tuple(sorted(self.graph.edges[idx]))
-            if tuple(entry.edge) != expected:
+            expected = self.graph.edges[idx]
+            if entry.edge != expected:
                 raise _validation_error(
                     "edge_mismatch",
                     f"entry edge {entry.edge} does not match graph.edges[{idx}] {expected}",

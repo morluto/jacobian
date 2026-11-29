@@ -351,6 +351,13 @@ class _StubClosedCardinalityZ3(_StubZ3):
     Optimize = _StubClosedCardinalityOptimizer
 
 
+def _triangle_graph() -> SimpleUndirectedGraph:
+    return SimpleUndirectedGraph(
+        vertices=("a", "b", "c"),
+        edges=(("a", "b"), ("a", "c"), ("b", "c")),
+    )
+
+
 def test_closed_cardinality_is_exact_without_membership_objectives(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -358,7 +365,7 @@ def test_closed_cardinality_is_exact_without_membership_objectives(
 
     monkeypatch.setitem(sys.modules, "z3", _StubClosedCardinalityZ3())
     result = z3_backend._solve_independence_number_values_kernel(
-        _path_graph(), IndependenceNumberBudget()
+        _triangle_graph(), IndependenceNumberBudget()
     )
     assert result.status == "EXACT"
     assert result.optimum_value == result.upper_bound == 1
@@ -393,7 +400,7 @@ def test_canonical_witness_requires_closed_lex_objectives(
     monkeypatch.setitem(sys.modules, "z3", _StubLexIncompleteZ3())
     _StubLexIncompleteOptimizer._created = 0
     result = z3_backend._solve_independence_number_values_kernel(
-        _path_graph(),
+        _triangle_graph(),
         IndependenceNumberBudget(),
         canonicalize_witness=True,
     )
@@ -419,8 +426,8 @@ def test_sat_with_open_objective_bounds_reports_order_as_upper_bound(
     )
     assert result.status == "UNKNOWN"
     assert result.optimum_value is None
-    assert result.incumbent_value == 1
-    assert result.lower_bound == 1
+    assert result.incumbent_value == 2
+    assert result.lower_bound == 2
     assert result.upper_bound == result.order == 3
     assert IndependenceNumberResult.model_validate(result.model_dump()) == result
 
@@ -526,3 +533,40 @@ def test_incomplete_tight_upper_bound_is_rejected() -> None:
     dumped["termination_reason"] = "SOLVER_UNKNOWN"
     with pytest.raises(ValidationError):
         IndependenceNumberResult.model_validate(dumped)
+
+
+@pytest.mark.parametrize("labels", [("a", "b", "c"), ("b", "a", "c"), ("c", "b", "a")])
+def test_worker_cannot_promote_a_witness_below_a_source_lower_bound(
+    monkeypatch: pytest.MonkeyPatch, labels: tuple[str, str, str]
+) -> None:
+    leaf, center, last_leaf = labels
+    graph = SimpleUndirectedGraph.model_validate(
+        {
+            "vertices": tuple(sorted(labels)),
+            "edges": tuple(
+                sorted(
+                    (tuple(sorted((leaf, center))), tuple(sorted((center, last_leaf))))
+                )
+            ),
+        }
+    )
+    request = IndependenceNumberRequest(graph=graph)
+    genuine = solve_independence_number(request)
+    assert genuine.optimum_value == 2
+    payload = genuine.model_dump(mode="json", exclude={"graph"})
+    payload.update(
+        optimum_value=1,
+        incumbent_value=1,
+        lower_bound=1,
+        upper_bound=1,
+        witness_vertices=[center],
+    )
+    monkeypatch.setattr(
+        z3_backend,
+        "run_bounded_process",
+        lambda *_args, **_kwargs: _completed(
+            stdout=encode_worker_result_frame(payload)
+        ),
+    )
+    with pytest.raises(OperationBackendError):
+        solve_independence_number(request)

@@ -9,12 +9,12 @@ from pydantic import Field, StrictInt, model_validator
 
 from jacobian._exact import CanonicalRational
 from jacobian._models import StrictModel, canonicalize_json_containers
+from jacobian.math.analysis._arb import validate_ball_outcome
 from jacobian.math.analysis._models import (
     ExactDyadic,
     IntervalExpressionNode,
     _bound_raw_expression,
     _bound_raw_rational,
-    _validation_error,
 )
 
 
@@ -51,30 +51,13 @@ class IntervalExpressionEnclosureResult(StrictModel):
 
     @model_validator(mode="after")
     def bind_enclosure_to_status(self) -> Self:
-        enclosed = self.status == "ENCLOSED"
-        if enclosed != (self.lower is not None and self.upper is not None):
-            raise _validation_error(
-                "only an enclosed result may carry dyadic endpoints"
-            )
-        if not enclosed and (self.relative_accuracy_bits is not None or self.exact):
-            raise _validation_error(
-                "a non-enclosure cannot claim accuracy or exactness"
-            )
-        if enclosed:
-            lower = self.lower
-            upper = self.upper
-            if lower is None or upper is None:
-                raise _validation_error(
-                    "an enclosed result must carry both dyadic endpoints"
-                )
-            if lower.compare(upper) > 0:
-                raise _validation_error(
-                    "enclosure lower endpoint exceeds upper endpoint"
-                )
-            if self.exact != (self.relative_accuracy_bits is None):
-                raise _validation_error(
-                    "exact enclosures omit relative accuracy; inexact ones report it"
-                )
+        validate_ball_outcome(
+            self.status == "ENCLOSED",
+            self.lower,
+            self.upper,
+            self.exact,
+            self.relative_accuracy_bits,
+        )
         return self
 
 

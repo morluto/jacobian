@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import json
 from fractions import Fraction
+from itertools import product
 from typing import Literal
 
 import pytest
+from flint import arb
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 from tests.math.analysis._analysis_support import analysis_validation_error
 
+from jacobian._flint import flint_workprec
 from jacobian.catalog.models import OperationDomainValidationError
-from jacobian.math.analysis._arb import dyadic_endpoints
+from jacobian.math.analysis._arb import dyadic_endpoints, finite_ball_bounds
 from jacobian.math.analysis._expression_enclosure import (
     IntervalExpressionEnclosureRequest,
     IntervalExpressionEnclosureResult,
@@ -21,6 +24,7 @@ from jacobian.math.analysis._models import (
     ExactDyadic,
     IntervalExpressionNode,
 )
+from jacobian.math.analysis._point_enclosure import ArbPointEnclosureResult
 from jacobian.math.analysis.operations import expression_enclosure
 
 
@@ -273,6 +277,83 @@ def test_dyadic_enclosure_order_avoids_expanding_huge_binary_exponents(
         detail="synthetic compact dyadic enclosure",
     )
     assert result.lower is not None and result.upper is not None
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_exact_arb_midpoints_survive_lower_working_precision(sign: int) -> None:
+    with flint_workprec(32):
+        for exponent in (-53, 0, 71):
+            mantissa = sign * (2**64 + 1)
+            lower, upper, accuracy = finite_ball_bounds(arb((mantissa, exponent)))
+            assert lower == upper == ExactDyadic(mantissa=mantissa, exponent=exponent)
+            assert accuracy is None
+
+
+@pytest.mark.parametrize(
+    "status", ["NONFINITE", "DOMAIN_ERROR", "PRECISION_INSUFFICIENT"]
+)
+def test_unsuccessful_expression_results_have_no_partial_endpoints(status: str) -> None:
+    endpoint = {"mantissa": "1", "exponent": 0}
+    for lower, upper in product((None, endpoint), repeat=2):
+        raw = json.dumps(
+            {
+                "status": status,
+                "lower": lower,
+                "upper": upper,
+                "precision_bits": 32,
+                "detail": "test",
+            }
+        )
+        if lower is None and upper is None:
+            assert (
+                IntervalExpressionEnclosureResult.model_validate_json(raw).status
+                == status
+            )
+        else:
+            with analysis_validation_error():
+                IntervalExpressionEnclosureResult.model_validate_json(raw)
+
+
+@pytest.mark.parametrize("point_result", [False, True], ids=["expression", "point"])
+def test_enclosure_accuracy_agrees_with_the_encoded_interval(
+    point_result: bool,
+) -> None:
+    source = {
+        "function": "SIN",
+        "argument": {"num": "0", "den": "1"},
+        "precision_bits": 32,
+    }
+    for left, right, exact, bits in product(
+        (-1, 0, 1), (-1, 0, 1), (False, True), (None, -1, 0)
+    ):
+        bounds = {
+            "lower": {"mantissa": str(left), "exponent": 0},
+            "upper": {"mantissa": str(right), "exponent": 0},
+        }
+        data = (
+            {**source, "enclosure": {**source, **bounds}}
+            if point_result
+            else {"precision_bits": 32, **bounds}
+        )
+        raw = json.dumps(
+            {
+                **data,
+                "status": "ENCLOSED",
+                "detail": "test",
+                "exact": exact,
+                "relative_accuracy_bits": bits,
+            }
+        )
+        result_type = (
+            ArbPointEnclosureResult
+            if point_result
+            else IntervalExpressionEnclosureResult
+        )
+        if left <= right and (left == right) == exact and (bits is None) == exact:
+            assert result_type.model_validate_json(raw).exact == exact
+        else:
+            with analysis_validation_error():
+                result_type.model_validate_json(raw)
 
 
 def test_non_interoperable_dyadic_exponents_are_not_materialized() -> None:

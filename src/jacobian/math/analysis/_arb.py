@@ -2,13 +2,64 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jacobian.math.analysis._models import (
     MAX_DYADIC_EXPONENT,
     ExactDyadic,
+    _validation_error,
 )
 from jacobian.math.analysis.intervals import ClosedRationalInterval
+
+if TYPE_CHECKING:
+    from flint import arb
+
+
+def finite_ball_bounds(ball: arb) -> tuple[ExactDyadic, ExactDyadic, int | None]:
+    """Encode a finite Arb ball, retaining an exact midpoint at its own precision."""
+
+    if ball.is_exact():
+        # lower() and upper() round even exact midpoints to the working precision.
+        lower = upper = ball.man_exp()
+        accuracy = None
+    else:
+        lower, upper = ball.lower().man_exp(), ball.upper().man_exp()
+        accuracy = int(ball.rel_accuracy_bits())
+    endpoints = dyadic_endpoints(*lower, *upper)
+    if endpoints is None:
+        raise RuntimeError(
+            "Arb produced finite endpoints outside the interoperable dyadic exponent range"
+        )
+    return *endpoints, accuracy
+
+
+def validate_ball_outcome(
+    enclosed: bool,
+    lower: ExactDyadic | None,
+    upper: ExactDyadic | None,
+    exact: bool,
+    relative_accuracy_bits: int | None,
+) -> None:
+    if not enclosed:
+        if (
+            lower is not None
+            or upper is not None
+            or exact
+            or relative_accuracy_bits is not None
+        ):
+            raise _validation_error(
+                "a non-enclosure cannot carry endpoints, accuracy or exactness"
+            )
+        return
+    if lower is None or upper is None:
+        raise _validation_error("an enclosed result must carry both dyadic endpoints")
+    order = lower.compare(upper)
+    if order > 0:
+        raise _validation_error("enclosure lower endpoint exceeds upper endpoint")
+    if exact != (order == 0) or exact != (relative_accuracy_bits is None):
+        raise _validation_error(
+            "exact enclosures require equal endpoints and omit relative accuracy"
+        )
 
 
 def dyadic_endpoints(

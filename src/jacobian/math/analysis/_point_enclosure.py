@@ -11,7 +11,7 @@ from jacobian._exact import CanonicalRational, require_bounded_rational
 from jacobian._flint import flint_workprec
 from jacobian._models import StrictModel, canonicalize_json_containers
 from jacobian.catalog.models import OperationDomainValidationError
-from jacobian.math.analysis._arb import dyadic_endpoints
+from jacobian.math.analysis._arb import finite_ball_bounds, validate_ball_outcome
 from jacobian.math.analysis._models import (
     MAX_DYADIC_MANTISSA_DIGITS,
     MAX_RATIONAL_DIGITS,
@@ -252,35 +252,20 @@ class ArbPointEnclosureResult(ArbPointEnclosureRequest):
 
     @model_validator(mode="after")
     def bind_enclosure_to_status(self) -> Self:
-        enclosed = self.status == "ENCLOSED"
-        if enclosed != (self.enclosure is not None):
-            raise _validation_error(
-                "only an enclosed result may carry the point enclosure"
-            )
-        if not enclosed and (self.relative_accuracy_bits is not None or self.exact):
-            raise _validation_error(
-                "a non-enclosure cannot claim accuracy or exactness"
-            )
-        if enclosed:
-            enclosure = self.enclosure
-            if enclosure is None:
-                raise _validation_error("an enclosed result must carry its enclosure")
-            if (
-                enclosure.function,
-                enclosure.argument,
-                enclosure.precision_bits,
-            ) != (self.function, self.argument, self.precision_bits):
-                raise _validation_error(
-                    "the enclosure must restate the retained request"
-                )
-            if enclosure.lower.compare(enclosure.upper) > 0:
-                raise _validation_error(
-                    "enclosure lower endpoint exceeds upper endpoint"
-                )
-            if self.exact != (self.relative_accuracy_bits is None):
-                raise _validation_error(
-                    "exact enclosures omit relative accuracy; inexact ones report it"
-                )
+        enclosure = self.enclosure
+        validate_ball_outcome(
+            self.status == "ENCLOSED",
+            enclosure.lower if enclosure is not None else None,
+            enclosure.upper if enclosure is not None else None,
+            self.exact,
+            self.relative_accuracy_bits,
+        )
+        if enclosure is not None and (
+            enclosure.function,
+            enclosure.argument,
+            enclosure.precision_bits,
+        ) != (self.function, self.argument, self.precision_bits):
+            raise _validation_error("the enclosure must restate the retained request")
         return self
 
 
@@ -314,17 +299,7 @@ def _point_enclosure(request: ArbPointEnclosureRequest) -> ArbPointEnclosureResu
                 status="NONFINITE",
                 detail="Arb returned a non-finite ball; no enclosure conclusion is available.",
             )
-        lower_mantissa, lower_exponent = result.lower().man_exp()
-        upper_mantissa, upper_exponent = result.upper().man_exp()
-        exact = bool(result.is_exact())
-        relative_accuracy_bits = None if exact else int(result.rel_accuracy_bits())
-        endpoints = dyadic_endpoints(
-            lower_mantissa, lower_exponent, upper_mantissa, upper_exponent
-        )
-    if endpoints is None:
-        raise RuntimeError(
-            "Arb produced finite endpoints outside the interoperable dyadic exponent range"
-        )
+        lower, upper, relative_accuracy_bits = finite_ball_bounds(result)
     return ArbPointEnclosureResult(
         function=request.function,
         argument=request.argument,
@@ -334,11 +309,11 @@ def _point_enclosure(request: ArbPointEnclosureRequest) -> ArbPointEnclosureResu
             function=request.function,
             argument=request.argument,
             precision_bits=request.precision_bits,
-            lower=endpoints[0],
-            upper=endpoints[1],
+            lower=lower,
+            upper=upper,
         ),
         relative_accuracy_bits=relative_accuracy_bits,
-        exact=exact,
+        exact=relative_accuracy_bits is None,
         detail="Pinned Arb ball arithmetic returned an outward-rounded enclosure with exact dyadic endpoints.",
     )
 

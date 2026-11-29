@@ -24,7 +24,9 @@ from jacobian._worker_protocol import (
     encode_worker_result_frame,
 )
 from jacobian.math.graphs._independence_checks import (
+    _check_optimality,
     _greedy_independent_vertices,
+    _Optimality,
     _validation_work,
 )
 from jacobian.math.graphs.independence import (
@@ -242,15 +244,18 @@ def solve_independence_number_values(
         def decode(response: Any) -> IndependenceNumberResult:
             if not isinstance(response, dict) or "graph" in response:
                 raise ValueError
-            return IndependenceNumberResult.model_validate(
-                {**response, "graph": graph.model_dump(mode="json")}
-            )
+            return IndependenceNumberResult.model_validate({**response, "graph": graph})
 
         result = decode_checked_worker_output(
             completed.stdout,
             decode_result=decode,
             checkpoint=lambda: require_execution_deadline(deadline),
         )
+        if (
+            result.status == "EXACT"
+            and _check_optimality(graph, result.witness_vertices) is _Optimality.REFUTED
+        ):
+            raise ValueError("worker optimum is smaller than a source-derived bound")
         request_checkpoint("after graph independence response validation")
         require_execution_deadline(deadline)
         return result

@@ -1,4 +1,4 @@
-"""Bounded source-graph checks for authored independence-number claims."""
+"""Bounded source checks for independence-number claims."""
 
 from enum import Enum, auto
 
@@ -18,11 +18,12 @@ def _validation_work(graph: SimpleUndirectedGraph) -> int:
     order = len(graph.vertices)
     full, tail = divmod(order, _MAX_EXACT_COMPONENT_ORDER)
     # The sum of exponential search sizes is maximized by packing the
-    # admitted component cutoff. Bipartite matching is polynomial.
+    # admitted component cutoff. Peeling costs at most quadratically many
+    # degree tests, and bipartite matching is polynomial.
     return (
         full * (1 << (_MAX_EXACT_COMPONENT_ORDER + 1))
         + (1 << (tail + 1))
-        + order * (order + len(graph.edges))
+        + order * (2 * order + len(graph.edges))
     )
 
 
@@ -64,6 +65,24 @@ def _bipartite_optimum(component: int, neighbors: list[int]) -> int | None:
     return component.bit_count() - len(matching) // 2
 
 
+def _peel_leaves(component: int, neighbors: list[int]) -> tuple[int, int]:
+    """Remove isolated vertices and leaf edges with their exact contribution."""
+    offset = 0
+    pending = component
+    while pending:
+        leaf = pending & -pending
+        adjacent = neighbors[leaf.bit_length() - 1] & component
+        if adjacent.bit_count() <= 1:
+            # An optimum can include the leaf: swap its sole neighbor out if
+            # necessary. The rest lies outside the leaf's closed neighborhood.
+            component &= ~(leaf | adjacent)
+            offset += 1
+            pending = component
+        else:
+            pending ^= leaf
+    return component, offset
+
+
 def _check_optimality(
     graph: SimpleUndirectedGraph, witness: tuple[str, ...]
 ) -> _Optimality:
@@ -87,14 +106,19 @@ def _check_optimality(
             frontier |= neighbors[vertex.bit_length() - 1] & ~component
         remaining &= ~component
         chosen = (component & witness_mask).bit_count()
+        offset = 0
+        if component.bit_count() > _MAX_EXACT_COMPONENT_ORDER:
+            component, offset = _peel_leaves(component, neighbors)
+        if offset > chosen:
+            return _Optimality.REFUTED
         if component.bit_count() <= _MAX_EXACT_COMPONENT_ORDER:
-            if _can_choose(component, chosen + 1, neighbors):
+            if _can_choose(component, chosen + 1 - offset, neighbors):
                 return _Optimality.REFUTED
         else:
             optimum = _bipartite_optimum(component, neighbors)
             if optimum is None:
                 unresolved = True
-            elif chosen < optimum:
+            elif chosen < offset + optimum:
                 return _Optimality.REFUTED
     if unresolved:
         if len(_greedy_independent_vertices(graph)) > len(witness):

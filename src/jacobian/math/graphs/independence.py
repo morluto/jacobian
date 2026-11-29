@@ -66,9 +66,9 @@ class IndependenceNumberResult(StrictModel):
     Retains the canonical source graph and checks structural source binding:
     every witness identifier belongs to the source, no source edge has both
     endpoints in the witness, the incumbent equals the witness cardinality,
-    and the reported order matches the source. Decoding checks improvements
-    in small and bipartite components. Producing solvers establish optimality
-    for general components, which can be verified explicitly after decoding.
+    and the reported order matches the source. Producing solvers establish
+    optimality. Use `verify_independence_number` to check an authored optimum
+    against the source graph.
     Operational ``UNKNOWN`` stays distinct from a mathematical optimum. An
     incomplete outcome reports the graph order as its independently safe
     upper bound, so no unauthenticated incumbent gap survives validation.
@@ -185,12 +185,6 @@ class IndependenceNumberResult(StrictModel):
     @model_validator(mode="after")
     def bind_result(self) -> Self:
         self._require_result_shape()
-        if (
-            self.status == "EXACT"
-            and _check_optimality(self.graph, self.witness_vertices)
-            is _Optimality.REFUTED
-        ):
-            raise ValueError("retained graph contains a larger independent set")
         return self
 
 

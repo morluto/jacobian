@@ -471,40 +471,112 @@ class TestRewriteStep:
 
 
 class TestNormalForm:
-    def test_convergent(self) -> None:
-        # Rule: f(x) -> x  (strips one f per step)
-        rules = (RewriteRule(lhs=_app(0, _var(0)), rhs=_var(0)),)
-        term = _app(0, _app(0, _app(1)))
-        result, status, steps, next_step = normal_form(term, rules, max_steps=100)
-        assert status == "NORMAL_FORM"
-        assert result == _app(1)
-        assert steps == 2
-        assert next_step is None
+    @pytest.mark.parametrize("rule_count", [32, 33, 64])
+    def test_root_match_cost_depends_on_probes_actually_visited(
+        self, rule_count: int
+    ) -> None:
+        rule = RewriteRule(lhs=_app(0, _var(0), _var(1)), rhs=_app(1))
+        source = _complete_tree(0, _app(1), 2, 6)
+        result = term_rewriting.normal_form_result(
+            _signature(2, 0),
+            source,
+            (rule,) * rule_count,
+            "LEFTMOST_OUTERMOST_RULE_ORDER",
+            1,
+        )
+        assert (result.status, result.steps, result.term, result.next_step) == (
+            "NORMAL_FORM",
+            1,
+            _app(1),
+            None,
+        )
 
-    def test_non_convergent(self) -> None:
-        # Rule: f(x) -> f(f(x))  (divergent)
-        rules = (RewriteRule(lhs=_app(0, _var(0)), rhs=_app(0, _app(0, _var(0)))),)
-        term = _app(0, _app(1))
-        _result, status, steps, next_step = normal_form(term, rules, max_steps=10)
-        assert status == "STEP_LIMIT"
-        assert steps == 10
-        assert next_step is not None
+    @pytest.mark.parametrize("depth", [1, 3, MAX_TERM_DEPTH - 1])
+    @pytest.mark.parametrize("limit", [1, 3])
+    def test_first_rule_controls_the_prefix_and_exact_stop(
+        self, depth: int, limit: int
+    ) -> None:
+        # Later choices grow the term and can exceed its depth bound. The
+        # declared strategy always takes the first root rule, stripping one f.
+        signature = _signature(1, 0)
+        x = _var(0)
+        rules = (
+            RewriteRule(lhs=_app(0, x), rhs=x),
+            RewriteRule(lhs=_app(0, x), rhs=_app(0, _app(0, x))),
+        )
+        chain = [_app(1)]
+        for _ in range(depth):
+            chain.append(_app(0, chain[-1]))
+        result = compute_normal_form(
+            NormalFormRequest(
+                signature=signature,
+                term=chain[-1],
+                rules=rules,
+                strategy="LEFTMOST_OUTERMOST_RULE_ORDER",
+                max_steps=limit,
+            )
+        )
+        remaining = max(depth - limit, 0)
+        assert result.steps == min(depth, limit)
+        assert result.term == chain[remaining]
+        if remaining:
+            assert result.status == "STEP_LIMIT" and result.next_step is not None
+            assert (
+                result.next_step.position,
+                result.next_step.rule_index,
+                result.next_step.term,
+            ) == ((), 0, chain[remaining - 1])
+        else:
+            assert result.status == "NORMAL_FORM" and result.next_step is None
+        assert NormalFormResult.model_validate_json(result.model_dump_json()) == result
 
-    def test_normal_form_reached_exactly_at_step_limit(self) -> None:
+    @pytest.mark.parametrize(
+        "status,steps,keep_next",
+        [
+            ("STEP_LIMIT", 0, True),
+            ("STEP_LIMIT", 1, False),
+            ("NORMAL_FORM", 2, False),
+            ("NORMAL_FORM", 0, False),
+        ],
+    )
+    def test_decoded_prefix_requires_reachable_stop_state(
+        self, status: str, steps: int, keep_next: bool
+    ) -> None:
         rule = RewriteRule(lhs=_app(0, _var(0)), rhs=_var(0))
         result = compute_normal_form(
             NormalFormRequest(
                 signature=_signature(1, 0),
-                term=_app(0, _app(1)),
+                term=_app(0, _app(0, _app(1))),
                 rules=(rule,),
                 strategy="LEFTMOST_OUTERMOST_RULE_ORDER",
                 max_steps=1,
             )
         )
-        assert result.status == "NORMAL_FORM"
-        assert result.term == _app(1)
-        assert result.steps == 1
-        assert result.next_step is None
+        payload = result.model_dump(mode="json")
+        payload.update(status=status, steps=steps)
+        if not keep_next:
+            payload["next_step"] = None
+        with _validation_error("term_rewriting.normal_form_shape"):
+            NormalFormResult.model_validate(payload)
+
+    @pytest.mark.parametrize(
+        "field,value", [("rule_index", 1), ("position", [-1]), ("position", [1])]
+    )
+    def test_pending_step_must_address_the_declared_rule_and_final_term(
+        self, field: str, value: object
+    ) -> None:
+        rule = RewriteRule(lhs=_app(0, _var(0)), rhs=_var(0))
+        result = term_rewriting.normal_form_result(
+            _signature(1, 0),
+            _app(0, _app(0, _app(1))),
+            (rule,),
+            "LEFTMOST_OUTERMOST_RULE_ORDER",
+            1,
+        )
+        payload = result.model_dump(mode="json")
+        payload["next_step"][field] = value
+        with _validation_error("term_rewriting.normal_form_next_step"):
+            NormalFormResult.model_validate(payload)
 
 
 class TestCriticalPairs:
@@ -1570,7 +1642,7 @@ class TestDeepTermTraversal:
         replacement = _app(9)
         spliced = _replace_at_position(subject, (0,) * 1500, replacement)
         assert term_at_position(spliced, (0,) * 1500) == replacement
-        assert len(_positions(subject)) == 1501
+        assert sum(1 for _ in _positions(subject)) == 1501
         assert len(_nonvariable_positions(subject)) == 1500
 
 
@@ -1696,10 +1768,11 @@ class TestValidation:
     def test_normal_form_cumulative_result_nodes_are_bounded(self) -> None:
         rule = RewriteRule(lhs=_app(0, _var(0)), rhs=_app(0, _var(0)))
         term = _app(0, _app(1))
-        rules = (rule,) * 64
+        miss = RewriteRule(lhs=_app(1), rhs=_app(1))
+        rules = (miss,) * 63 + (rule,)
         # The operation must account for the complete bounded prefix, not just
         # the final term and open next step.
-        with pytest.raises(OperationDomainValidationError) as caught:
+        with pytest.raises(OperationResourceAdmissionError) as caught:
             compute_normal_form(
                 NormalFormRequest(
                     signature=_signature(1, 0),

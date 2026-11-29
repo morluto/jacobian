@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError
 from referencing import Registry
 from referencing.jsonschema import DRAFT202012, Schema
 
@@ -65,6 +66,63 @@ def _validate_advertised_schema(schema: dict[str, Any]) -> Draft202012Validator:
             (child, resolver.in_subresource(child)) for child in resource.subresources()
         )
     return validator
+
+
+def test_advertised_schema_walk_rejects_bad_nested_property_example() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "count": {"type": "integer", "examples": [3, "three"]},
+        },
+    }
+    with pytest.raises(ValidationError, match="three"):
+        _validate_advertised_schema(schema)
+
+
+def test_advertised_schema_walk_accepts_valid_nested_property_examples() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "count": {"type": "integer", "examples": [3]},
+        },
+    }
+    assert isinstance(_validate_advertised_schema(schema), Draft202012Validator)
+
+
+def test_advertised_schema_walk_reaches_examples_under_local_definitions() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"item": {"$ref": "#/$defs/item"}},
+        "$defs": {
+            "item": {
+                "type": "object",
+                "properties": {"name": {"type": "string", "examples": ["ok", 7]}},
+                "required": ["name"],
+            }
+        },
+    }
+    with pytest.raises(ValidationError):
+        _validate_advertised_schema(schema)
+
+
+def test_advertised_schema_walk_resolves_a_local_reference_on_the_example() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "name": {"$ref": "#/$defs/name", "examples": ["alice", 7]},
+        },
+        "$defs": {"name": {"type": "string"}},
+    }
+    with pytest.raises(ValidationError):
+        _validate_advertised_schema(schema)
+    valid = {
+        "type": "object",
+        "properties": {
+            "name": {"$ref": "#/$defs/name", "examples": ["alice"]},
+        },
+        "$defs": {"name": {"type": "string"}},
+    }
+    assert isinstance(_validate_advertised_schema(valid), Draft202012Validator)
 
 
 @pytest.mark.parametrize("operation", _builtin_operation_parameters())

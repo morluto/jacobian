@@ -151,6 +151,35 @@ class RationalFunctionMatrix(StrictModel):
         return self
 
 
+def _bound_vector_axes(data: dict[str, Any]) -> None:
+    if set(data).difference({"variables", "dimension", "entries"}):
+        raise _validation_error(
+            "shape_mismatch", "rational-function vector contains unknown fields"
+        )
+    data["variables"] = _bounded_raw_sequence(
+        data.get("variables", ()),
+        maximum=MAX_SYMBOLIC_VARIABLES,
+        label="basis vector variables",
+    )
+    data["entries"] = _bounded_raw_sequence(
+        data.get("entries", ()),
+        maximum=MAX_SYMBOLIC_MATRIX_DIMENSION,
+        label="basis vector entries",
+    )
+    if isinstance(data["entries"], tuple):
+        data.setdefault("dimension", len(data["entries"]))
+
+
+def _read_basis_vector(data: Any) -> Any:
+    if not isinstance(data, Mapping):
+        return _bounded_raw_sequence(
+            data, maximum=MAX_SYMBOLIC_MATRIX_DIMENSION, label="basis vector entries"
+        )
+    data = dict(data)
+    _bound_vector_axes(data)
+    return data
+
+
 class RationalFunctionVector(StrictModel):
     """A vector with an explicit rational-function field and ordered axis."""
 
@@ -164,28 +193,9 @@ class RationalFunctionVector(StrictModel):
     @classmethod
     def infer_dimension_for_native_construction(cls, data: Any) -> Any:
         if not isinstance(data, Mapping):
-            return _bounded_raw_sequence(
-                data,
-                maximum=MAX_SYMBOLIC_MATRIX_DIMENSION,
-                label="basis vector entries",
-            )
+            return data
         data = dict(data)
-        if set(data).difference({"variables", "dimension", "entries"}):
-            raise _validation_error(
-                "shape_mismatch", "rational-function vector contains unknown fields"
-            )
-        data["variables"] = _bounded_raw_sequence(
-            data.get("variables", ()),
-            maximum=MAX_SYMBOLIC_VARIABLES,
-            label="basis vector variables",
-        )
-        data["entries"] = _bounded_raw_sequence(
-            data.get("entries", ()),
-            maximum=MAX_SYMBOLIC_MATRIX_DIMENSION,
-            label="basis vector entries",
-        )
-        if isinstance(data["entries"], tuple):
-            data.setdefault("dimension", len(data["entries"]))
+        _bound_vector_axes(data)
         return canonicalize_json_containers(data)
 
     @model_validator(mode="after")
@@ -239,7 +249,7 @@ class RationalFunctionVectorBasis(StrictModel):
             data.get("vectors", ()),
             maximum=MAX_SYMBOLIC_MATRIX_DIMENSION,
             label="vector basis vectors",
-            read_item=RationalFunctionVector.infer_dimension_for_native_construction,
+            read_item=_read_basis_vector,
         )
         return canonicalize_json_containers(data)
 

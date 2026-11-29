@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-import math
-
 from jacobian.catalog.models import (
     MathTool,
     OperationDomainValidationError,
     OperationExample,
 )
-from jacobian.math.combinatorics._difference_set_models import (
+from jacobian.math.combinatorics._difference_set_extension import (
     MAX_CYCLIC_DIFFERENCE_SET_MODULUS,
     MAX_DIFFERENCE_SET_ADDITIONAL_ELEMENTS,
     MAX_DIFFERENCE_SET_EXTENSION_CANDIDATES,
+    _ExtensionSearch,
+)
+from jacobian.math.combinatorics._difference_set_models import (
     CyclicDifferenceMultiplicity,
     CyclicDifferenceSetExtensionRequest,
     CyclicDifferenceSetExtensionResult,
@@ -82,94 +83,6 @@ def decide_cyclic_perfect_difference_set(
     )
 
 
-def _initial_difference_mask(residues: tuple[int, ...], modulus: int) -> int | None:
-    mask = 0
-    for left in residues:
-        for right in residues:
-            if left == right:
-                continue
-            residue = (left - right) % modulus
-            bit = 1 << residue
-            if residue == 0 or mask & bit:
-                return None
-            mask |= bit
-    return mask
-
-
-def _extended_difference_mask(
-    selected: tuple[int, ...],
-    mask: int,
-    candidate: int,
-    modulus: int,
-) -> int | None:
-    result = mask
-    for existing in selected:
-        for difference in (
-            (candidate - existing) % modulus,
-            (existing - candidate) % modulus,
-        ):
-            bit = 1 << difference
-            if difference == 0 or result & bit:
-                return None
-            result |= bit
-    return result
-
-
-def _visit_extensions(
-    selected: tuple[int, ...],
-    mask: int,
-    start: int,
-    available: tuple[int, ...],
-    target_order: int,
-    modulus: int,
-) -> tuple[int, ...] | None:
-    remaining = target_order - len(selected)
-    if remaining == 0:
-        # Candidate positions increase along each search path, but the fixed
-        # base may contain values above newly selected candidates. Keep paths
-        # cheap and canonicalize only the completed witness.
-        return tuple(sorted(selected))
-    if len(available) - start < remaining:
-        return None
-    for position in range(start, len(available)):
-        candidate = available[position]
-        local_mask = _extended_difference_mask(selected, mask, candidate, modulus)
-        if local_mask is None:
-            continue
-        found = _visit_extensions(
-            (*selected, candidate),
-            local_mask,
-            position + 1,
-            available,
-            target_order,
-            modulus,
-        )
-        if found is not None:
-            return found
-    return None
-
-
-def _find_extension(
-    base: tuple[int, ...], target_order: int, modulus: int
-) -> tuple[int, ...] | None:
-    initial_mask = _initial_difference_mask(base, modulus)
-    if initial_mask is None:
-        return None
-    needed = target_order - len(base)
-    if needed == 0:
-        return base
-    base_set = set(base)
-    available = tuple(value for value in range(modulus) if value not in base_set)
-    return _visit_extensions(
-        base,
-        initial_mask,
-        0,
-        available,
-        target_order,
-        modulus,
-    )
-
-
 def decide_cyclic_difference_set_extension(
     request: CyclicDifferenceSetExtensionRequest,
 ) -> CyclicDifferenceSetExtensionResult:
@@ -182,7 +95,8 @@ def decide_cyclic_difference_set_extension(
             message="derived extension modulus exceeds the supported bound",
         )
     base = tuple(sorted({int(value) % modulus for value in request.base_elements}))
-    additional = order - len(base)
+    search = _ExtensionSearch(base, order)
+    additional = search.additional
     if additional < 0:
         raise OperationDomainValidationError(
             location=("target_order",),
@@ -195,14 +109,14 @@ def decide_cyclic_difference_set_extension(
             code="combinatorics.extension_additional_elements_bound",
             message="extension request requires too many added elements",
         )
-    candidate_count = math.comb(modulus - len(base), additional)
+    candidate_count = search.candidate_count
     if candidate_count > MAX_DIFFERENCE_SET_EXTENSION_CANDIDATES:
         raise OperationDomainValidationError(
             location=("base_elements", "target_order"),
             code="combinatorics.extension_candidate_space_bound",
             message="extension candidate space exceeds the complete-search bound",
         )
-    extension = _find_extension(base, order, modulus)
+    extension = search.find()
     return CyclicDifferenceSetExtensionResult._from_kernel(
         target_order=order,
         modulus=modulus,

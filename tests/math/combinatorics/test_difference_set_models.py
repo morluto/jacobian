@@ -343,3 +343,42 @@ def test_extension_decoding_rejects_containment_without_perfect_differences() ->
     payload["extension"] = [0, 1, 2]
     with pytest.raises(ValidationError, match="perfect differences"):
         type(genuine).model_validate_json(json.dumps(payload))
+
+
+@pytest.mark.parametrize("target_order", (2, 3, 4, 5))
+def test_negative_extension_decoding_matches_exhaustive_oracle(
+    target_order: int,
+) -> None:
+    from itertools import combinations
+
+    modulus = target_order * (target_order - 1) + 1
+    for second in range(1, modulus):
+        base = (0, second)
+        remaining = tuple(value for value in range(modulus) if value not in base)
+        expected = any(
+            len({(a - b) % modulus for a in candidate for b in candidate if a != b})
+            == modulus - 1
+            for tail in combinations(remaining, target_order - 2)
+            for candidate in (base + tail,)
+        )
+        result = decide_cyclic_difference_set_extension(
+            CyclicDifferenceSetExtensionRequest(
+                base_elements=base, target_order=target_order
+            )
+        )
+        assert (result.decision == "EXTENDS") == expected
+        assert (
+            CyclicDifferenceSetExtensionResult.model_validate_json(
+                result.model_dump_json()
+            )
+            == result
+        )
+        if expected:
+            payload = result.model_dump(mode="json")
+            payload.update(
+                decision="DOES_NOT_EXTEND", coverage="ALL_CANDIDATES", extension=[]
+            )
+            with pytest.raises(ValidationError, match="admits a perfect extension"):
+                CyclicDifferenceSetExtensionResult.model_validate_json(
+                    json.dumps(payload)
+                )

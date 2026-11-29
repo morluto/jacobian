@@ -117,7 +117,10 @@ class TestFound:
         assert replayed == result.certificate
         assert replayed.is_countermodel is True
 
-    def test_idempotent_free_countermodel_is_reachable(self) -> None:
+    @pytest.mark.parametrize(("lo", "hi"), [(1, 1), (1, 2), (2, 2)])
+    def test_every_budget_finds_the_first_idempotent_free_witness_or_its_search_prefix(
+        self, lo: int, hi: int
+    ) -> None:
         # Regression: skipping tables with a nonzero 0-diamond-0 (as an unsound
         # "symmetry break" once did) drops every idempotent-free magma and can
         # report a false exhaustion.  This witness has no idempotent at all, so
@@ -135,12 +138,63 @@ class TestFound:
             ),
         )
 
-        result = countermodel_find((premise,), target, 1, 2, 1000)
+        tables = [
+            (n, table)
+            for n in range(lo, hi + 1)
+            for table in product(range(n), repeat=n * n)
+        ]
 
-        assert result.status == "FOUND"
-        assert result.order == 2
-        assert result.certificate is not None
-        assert result.certificate.algebra.tables[0][0] != 0
+        def refutes(n: int, table: tuple[int, ...]) -> bool:
+            def op(x: int, y: int) -> int:
+                return table[n * x + y]
+
+            assignments = tuple(product(range(n), repeat=2))
+            return all(
+                op(op(x, y), x) == op(x, op(x, y)) for x, y in assignments
+            ) and any(op(op(x, y), x) != op(op(x, x), y) for x, y in assignments)
+
+        first = next(
+            (i for i, (n, table) in enumerate(tables) if refutes(n, table)), None
+        )
+        for budget in range(1, len(tables) + 2):
+            result = countermodel_find((premise,), target, lo, hi, budget)
+            assert (
+                CountermodelFindResult.model_validate_json(result.model_dump_json())
+                == result
+            )
+            assert result.total_tables == len(tables)
+            if first is not None and first < budget:
+                order, witness = tables[first]
+                assert result.status == "FOUND" and result.certificate is not None
+                assert result.order == order and result.tables_examined == first + 1
+                assert result.orders_complete == tuple(range(lo, order))
+                assert result.certificate.algebra.tables == (witness,)
+                assert witness[0] != 0
+                if budget == len(tables):
+                    payload = json.loads(result.model_dump_json())
+                    for count in range(1, budget + 1):
+                        if count != first + 1:
+                            with pytest.raises(ValidationError):
+                                CountermodelFindResult.model_validate_json(
+                                    json.dumps({**payload, "tables_examined": count})
+                                )
+            elif budget < len(tables):
+                next_order = tables[budget][0]
+                assert (result.status, result.stop_reason) == (
+                    "UNKNOWN",
+                    "TABLE_BUDGET_EXHAUSTED",
+                )
+                assert (result.current_order, result.tables_examined) == (
+                    next_order,
+                    budget,
+                )
+                assert result.orders_complete == tuple(range(lo, next_order))
+            else:
+                assert (result.status, result.tables_examined) == (
+                    "EXHAUSTED_UP_TO_BOUND",
+                    len(tables),
+                )
+                assert result.orders_complete == tuple(range(lo, hi + 1))
 
     def test_search_is_deterministic(self) -> None:
         first = countermodel_find(
@@ -291,16 +345,25 @@ class TestInvalidRequests:
                 table_budget=100,
             )
 
-    def test_aggregate_search_work_is_admitted_before_enumeration(self) -> None:
-        nodes: list[dict[str, object]] = [_variable(0)]
-        for _ in range(50):
+    @pytest.mark.parametrize("depth", [24, 32, 49, 62])
+    def test_search_budget_boundary_for_a_law_refuted_by_the_first_table(
+        self, depth: int
+    ) -> None:
+        nodes = [_variable(0)]
+        for _ in range(depth):
             nodes.append(_apply((len(nodes) - 1, 0)))
-        deep_term = _term(nodes, len(nodes) - 1)
-        law = MagmaEquation(left=deep_term, right=_term([_variable(0)], 0))
+        law = MagmaEquation(
+            left=_term(nodes, len(nodes) - 1), right=_term([_variable(0)], 0)
+        )
+        # At order four there are four assignments and depth+2 total term nodes.
+        last_budget = 50_000_000 // (4 * (depth + 2))
+        result = countermodel_find((), law, 4, 4, last_budget)
+        assert (result.status, result.tables_examined) == ("FOUND", 1)
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            countermodel_find((law,), law, 1, 4, 500_000)
-        assert exc_info.value.errors()[0]["type"] == (
-            "universal_algebra.countermodel_search_work_bound"
+            countermodel_find((), law, 4, 4, last_budget + 1)
+        assert (
+            exc_info.value.errors()[0]["type"]
+            == "universal_algebra.countermodel_search_work_bound"
         )
 
 
@@ -322,19 +385,6 @@ class TestAdmissionAndParity:
             )
             == native
         )
-
-    def test_round_trip(self) -> None:
-        for premises, target, min_order, max_order, budget in (
-            ((_benchmark_premise(),), _benchmark_target(), 1, 2, 1000),
-            ((_idempotent_law(),), _idempotent_law(), 1, 2, 1000),
-            ((_idempotent_law(),), _idempotent_law(), 1, 3, 100),
-        ):
-            result = countermodel_find(premises, target, min_order, max_order, budget)
-            restored = CountermodelFindResult.model_validate_json(
-                result.model_dump_json()
-            )
-
-            assert restored == result
 
     def test_exhausted_count_forgery_is_rejected(self) -> None:
         law = _idempotent_law()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
@@ -543,7 +543,7 @@ class CountermodelFindResult(StrictModel):
     - ``FOUND``: ``order`` and ``certificate`` carry the first enumerated
       countermodel; ``orders_complete`` holds every smaller searched order
       fully examined, so the witness is minimal within the declared range.
-    - ``EXHAUSTED_UP_TO_BOUND``: every rotation-free table of every
+    - ``EXHAUSTED_UP_TO_BOUND``: every labeled table of every
       declared order was examined; ``tables_examined == total_tables``.
       This is a finite bounded conclusion only, never a proof that the
       implication holds in all magmas.
@@ -562,7 +562,9 @@ class CountermodelFindResult(StrictModel):
     max_order: int = Field(ge=1, le=MAX_COUNTERMODEL_ORDER)
     table_budget: int = Field(ge=1, le=MAX_COUNTERMODEL_TABLES)
     status: CountermodelFindStatus
-    orders_complete: tuple[int, ...] = ()
+    orders_complete: tuple[int, ...] = Field(
+        default=(), max_length=MAX_COUNTERMODEL_ORDER
+    )
     order: int | None = None
     certificate: ImplicationCountermodelCheckResult | None = None
     tables_examined: int = Field(default=0, ge=0)
@@ -572,6 +574,7 @@ class CountermodelFindResult(StrictModel):
 
     @model_validator(mode="after")
     def require_find_payload(self) -> Self:
+        _require_find_receipt_common(self)
         if self.status == "UNKNOWN":
             if self.stop_reason is None:
                 raise _validation_error(
@@ -588,6 +591,7 @@ class CountermodelFindResult(StrictModel):
                     "countermodel_find_current_order",
                     "an unknown search carries its current order",
                 )
+            _require_unknown_receipt(self)
             return self
         if self.stop_reason is not None or self.current_order is not None:
             raise _validation_error(
@@ -600,42 +604,36 @@ class CountermodelFindResult(StrictModel):
                     "countermodel_find_found_payload",
                     "a found search carries its order and certificate",
                 )
-        elif self.order is not None or self.certificate is not None:
+            self._require_found_certificate(self.order, self.certificate)
+            _require_found_receipt(self, self.order, self.certificate)
+            return self
+        if self.order is not None or self.certificate is not None:
             raise _validation_error(
                 "countermodel_find_exhausted_payload",
                 "an exhausted search carries no order or certificate",
             )
+        _require_exhaustion_receipt(self)
         return self
 
-    @model_validator(mode="after")
-    def require_find_certificate(self) -> Self:
-        if self.status != "FOUND":
-            return self
-        certificate = self.certificate
-        if certificate is None:
-            raise _validation_error(
-                "countermodel_find_found_payload",
-                "a found search carries its order and certificate",
-            )
+    def _require_found_certificate(
+        self, order: int, certificate: ImplicationCountermodelCheckResult
+    ) -> None:
         if not certificate.is_countermodel:
             raise _validation_error(
                 "countermodel_find_certificate_status",
                 "the certificate must establish a countermodel",
             )
-        if len(certificate.algebra.carrier) != self.order:
+        if len(certificate.algebra.carrier) != order:
             raise _validation_error(
                 "countermodel_find_certificate_order",
                 "the certificate carrier must match the found order",
             )
-        if not self.min_order <= self.order <= self.max_order:
+        if not self.min_order <= order <= self.max_order:
             raise _validation_error(
                 "countermodel_find_certificate_order_range",
                 "the found order must lie in the declared search range",
             )
-        unique_premises: list[MagmaEquation] = []
-        for premise in self.premises:
-            if premise not in unique_premises:
-                unique_premises.append(premise)
+        unique_premises = _deduplicate_premises(self.premises)
         profiles = certificate.premises
         if len(profiles) != len(unique_premises) or any(
             (profile.left, profile.right) != (premise.left, premise.right)
@@ -653,22 +651,27 @@ class CountermodelFindResult(StrictModel):
                 "countermodel_find_certificate_target",
                 "the found certificate must check the declared target equation",
             )
-        return self
 
-    @model_validator(mode="after")
-    def require_find_receipt(self) -> Self:
-        _require_find_receipt_common(self)
-        if self.status == "FOUND":
-            _require_found_receipt(self)
-        elif self.status == "EXHAUSTED_UP_TO_BOUND":
-            _require_exhaustion_receipt(self)
-        else:
-            _require_unknown_receipt(self)
-        return self
 
-    @classmethod
-    def _from_kernel(cls, **values: Any) -> Self:
-        return cls.model_construct(**values)
+def _deduplicate_premises(
+    premises: tuple[MagmaEquation, ...],
+) -> tuple[MagmaEquation, ...]:
+    """Retain the first occurrence of each premise equation."""
+
+    unique: list[MagmaEquation] = []
+    for premise in premises:
+        if premise not in unique:
+            unique.append(premise)
+    return tuple(unique)
+
+
+def _countermodel_table_total(min_order: int, max_order: int) -> int:
+    """Return the exact admitted table count across the declared orders.
+
+    Every order contributes ``n^(n^2)`` tables.
+    """
+
+    return sum(order ** (order * order) for order in range(min_order, max_order + 1))
 
 
 def _require_find_receipt_common(result: CountermodelFindResult) -> None:
@@ -677,15 +680,7 @@ def _require_find_receipt_common(result: CountermodelFindResult) -> None:
             "countermodel_find_order_range",
             "min_order must not exceed max_order",
         )
-    expected_total = sum(
-        order ** (order * order)
-        for order in range(result.min_order, result.max_order + 1)
-    )
-    if expected_total < 1:
-        raise _validation_error(
-            "countermodel_find_total_tables",
-            "the declared search range contains at least one table",
-        )
+    expected_total = _countermodel_table_total(result.min_order, result.max_order)
     if result.total_tables != expected_total:
         raise _validation_error(
             "countermodel_find_total_tables_scope",
@@ -705,25 +700,26 @@ def _require_find_receipt_common(result: CountermodelFindResult) -> None:
         )
 
 
-def _require_found_receipt(result: CountermodelFindResult) -> None:
-    if result.order is None or not result.min_order <= result.order <= result.max_order:
-        raise _validation_error(
-            "countermodel_find_found_order",
-            "a found order lies within the declared search range",
-        )
-    if result.orders_complete != tuple(range(result.min_order, result.order)):
+def _require_found_receipt(
+    result: CountermodelFindResult,
+    order: int,
+    certificate: ImplicationCountermodelCheckResult,
+) -> None:
+    if result.orders_complete != tuple(range(result.min_order, order)):
         raise _validation_error(
             "countermodel_find_minimality_receipt",
             "every smaller searched order was completely examined",
         )
-    before_order = sum(
-        order ** (order * order) for order in range(result.min_order, result.order)
-    )
-    through_order = before_order + result.order ** (result.order * result.order)
-    if not before_order < result.tables_examined <= through_order:
+    # product(range(n), repeat=n*n) enumerates the row-major table as a
+    # base-n integer. Its first table has index zero and costs one examination.
+    rank = 0
+    for cell in certificate.algebra.tables[0]:
+        rank = order * rank + cell
+    before_order = _countermodel_table_total(result.min_order, order - 1)
+    if result.tables_examined != before_order + rank + 1:
         raise _validation_error(
             "countermodel_find_found_examined_scope",
-            "the examined count must reach the found order without passing it",
+            "the examined count must identify the retained table in enumeration order",
         )
 
 
@@ -768,10 +764,7 @@ def _require_unknown_receipt(result: CountermodelFindResult) -> None:
             "countermodel_find_unknown_orders",
             "unknown search receipts list exactly the completed prefix",
         )
-    prior_tables = sum(
-        order ** (order * order)
-        for order in range(result.min_order, result.current_order)
-    )
+    prior_tables = _countermodel_table_total(result.min_order, result.current_order - 1)
     current_tables = result.current_order ** (
         result.current_order * result.current_order
     )

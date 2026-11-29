@@ -6,7 +6,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 
@@ -118,11 +118,20 @@ class RequestExecutionEnvelope:
     cancellation_signal: RequestCancellationSignal | None = None
     progress_sink: ProgressSink | None = None
 
+    # Each request owns its wall binding. Context copies may bind independently,
+    # and nested requests cannot change the deadline observed through this handle.
+    _operation_deadline: ContextVar[float | None] = field(
+        default_factory=lambda: ContextVar("jacobian_operation_deadline", default=None),
+        init=False,
+        repr=False,
+        compare=False,
+    )
+
     @property
     def deadline(self) -> float | None:
         """Return the effective deadline for legacy owner reads."""
 
-        operation_deadline = _OPERATION_DEADLINE.get()
+        operation_deadline = self._operation_deadline.get()
         if self.outer_deadline is None:
             return operation_deadline
         if operation_deadline is None:
@@ -138,9 +147,6 @@ class RequestExecutionEnvelope:
 
 _REQUEST_EXECUTION: ContextVar[RequestExecutionEnvelope | None] = ContextVar(
     "jacobian_request_execution", default=None
-)
-_OPERATION_DEADLINE: ContextVar[float | None] = ContextVar(
-    "jacobian_operation_deadline", default=None
 )
 _REQUEST_CANCELLATION: ContextVar[RequestCancellationSignal | None] = ContextVar(
     "jacobian_request_cancellation", default=None
@@ -169,11 +175,11 @@ def request_execution(
         progress_sink=progress_sink,
     )
     token: Token[RequestExecutionEnvelope | None] = _REQUEST_EXECUTION.set(context)
-    deadline_token = _OPERATION_DEADLINE.set(None)
+    deadline_token = context._operation_deadline.set(None)
     try:
         yield context
     finally:
-        _OPERATION_DEADLINE.reset(deadline_token)
+        context._operation_deadline.reset(deadline_token)
         _REQUEST_EXECUTION.reset(token)
 
 
@@ -397,8 +403,9 @@ def bind_request_deadline(deadline: float) -> None:
     later widen the enclosing operation's deadline.
     """
 
-    if _REQUEST_EXECUTION.get() is not None and _OPERATION_DEADLINE.get() is None:
-        _OPERATION_DEADLINE.set(deadline)
+    execution = current_request_execution()
+    if execution is not None and execution._operation_deadline.get() is None:
+        execution._operation_deadline.set(deadline)
 
 
 def execution_deadline(seconds: float) -> float:

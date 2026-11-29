@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from contextlib import nullcontext
+from contextvars import copy_context
 from itertools import product
 from threading import Event
 
@@ -21,6 +22,26 @@ from jacobian._execution import (
     request_execution,
     request_stage,
 )
+
+
+def test_request_handles_observe_only_their_own_wall_in_each_context() -> None:
+    for outer, first, second in product((None, 5.0), (3.0, 7.0), (2.0, 10.0)):
+        with request_execution(0, outer_deadline=outer) as parent:
+            unbound_copy = copy_context()
+            bind_request_deadline(first)
+            expected = first if outer is None else min(first, outer)
+            with request_execution(0, outer_deadline=11.0) as child:
+                assert parent.deadline == expected
+                bind_request_deadline(second)
+                assert (parent.deadline, child.deadline) == (expected, second)
+            assert (parent.deadline, child.deadline) == (expected, 11.0)
+
+            assert unbound_copy.run(lambda: parent.deadline) == outer
+            unbound_copy.run(bind_request_deadline, second)
+            assert unbound_copy.run(lambda: parent.deadline) == (
+                second if outer is None else min(second, outer)
+            )
+            assert parent.deadline == expected
 
 
 def test_repeated_leases_keep_the_enclosing_allowance_and_original_clock(

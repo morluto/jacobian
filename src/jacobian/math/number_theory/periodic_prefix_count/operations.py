@@ -7,7 +7,7 @@ from typing import NoReturn
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.number_theory._periodic_kernel import (
     _ExecutionPlan,
-    _merge_congruences,
+    _inclusion_exclusion_terms,
     _sparse_union,
     _union_mask,
     require_admitted_periodic_source,
@@ -47,25 +47,11 @@ def _count_congruence_prefix(residue: int, modulus: int, upper: int) -> int:
 
 def _union_prefix_count(source: PeriodicCongruenceUnionSource, upper: int) -> int:
     """Count one union prefix from compressed generalized-CRT terms."""
-    terms: dict[tuple[int, int], int] = {}
-    for subset in source.subsets:
-        modulus = subset.modulus
-        for residue_text in subset.residues:
-            residue = residue_text
-            deltas: dict[tuple[int, int], int] = {(residue, modulus): 1}
-            for congruence, coefficient in tuple(terms.items()):
-                intersection = _merge_congruences(congruence, (residue, modulus))
-                if intersection is not None:
-                    deltas[intersection] = deltas.get(intersection, 0) - coefficient
-            for congruence, delta in deltas.items():
-                coefficient = terms.get(congruence, 0) + delta
-                if coefficient:
-                    terms[congruence] = coefficient
-                else:
-                    terms.pop(congruence, None)
     count = sum(
         coefficient * _count_congruence_prefix(residue, modulus, upper)
-        for (residue, modulus), coefficient in terms.items()
+        for (residue, modulus), coefficient in _inclusion_exclusion_terms(
+            source
+        ).items()
     )
     if not 0 <= count <= upper:
         raise RuntimeError("periodic union prefix count violated its cardinality bound")

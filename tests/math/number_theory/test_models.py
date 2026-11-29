@@ -44,15 +44,20 @@ from jacobian.math.number_theory._prime_models import (
     PrimalityRequest,
 )
 from jacobian.math.number_theory._primes import compute_previous_prime
-from jacobian.math.number_theory.operations import (
-    _convert_crt_result,
-    chinese_remainder,
+from jacobian.math.number_theory.operations import chinese_remainder
+
+
+@pytest.mark.parametrize(
+    "candidate", [None, (0, 3), (1, 12), (2, 6), (7, 6), (True, 6)]
 )
-
-
-def test_malformed_crt_backend_result_is_typed_backend_failure() -> None:
+def test_crt_rejects_invalid_backend_output(
+    monkeypatch: pytest.MonkeyPatch, candidate: object
+) -> None:
+    monkeypatch.setattr(
+        "sympy.ntheory.modular.solve_congruence", lambda *_, **__: candidate
+    )
     with pytest.raises(OperationBackendError) as caught:
-        _convert_crt_result((0, 3), (1, 2), (3, 5))
+        chinese_remainder((1, 1), (2, 3))
     assert caught.value.reason is BackendFailureReason.INVALID_OUTPUT
 
 

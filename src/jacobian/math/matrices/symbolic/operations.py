@@ -18,13 +18,18 @@ from jacobian.catalog.models import (
     OperationResourceAdmissionError,
 )
 from jacobian.math.matrices.symbolic._models import (
-    RationalFunctionMatrix,
-    RationalFunctionVector,
-    RationalFunctionVectorBasis,
     SymbolicEigenvaluesResult,
     _require_canonical_symbolic_values,
     _require_determinant_family_result_budget,
     _require_symbolic_product_admission,
+)
+from jacobian.math.matrices.symbolic.values import (
+    MAX_SYMBOLIC_MATRIX_DIMENSION,
+    MAX_SYMBOLIC_MATRIX_TERMS,
+    MAX_SYMBOLIC_VARIABLES,
+    RationalFunctionMatrix,
+    RationalFunctionVector,
+    RationalFunctionVectorBasis,
 )
 from jacobian.math.polynomials._conversions import (
     rational_function_from_sympy,
@@ -103,12 +108,6 @@ def _require_matrix_structure(
     entries: tuple[tuple[RationalFunction, ...], ...],
     variables: tuple[str, ...],
 ) -> None:
-    from jacobian.math.matrices.symbolic._models import (
-        MAX_SYMBOLIC_MATRIX_DIMENSION,
-        MAX_SYMBOLIC_MATRIX_TERMS,
-        MAX_SYMBOLIC_VARIABLES,
-    )
-
     if not entries or not entries[0]:
         raise ValueError("symbolic matrix must be nonempty")
     columns = len(entries[0])
@@ -304,8 +303,6 @@ def _symbolic_characteristic_polynomial_kernel(
     | None = None,
     value_cache: dict[RationalFunction, Any] | None = None,
 ) -> tuple[int, tuple[RationalFunction, ...]]:
-    import sympy
-
     if symbols is None:
         symbols = symbols_for_variables(variables)
     matrix = _matrix_from_values(
@@ -314,13 +311,10 @@ def _symbolic_characteristic_polynomial_kernel(
         polynomial_cache=polynomial_cache,
         value_cache=value_cache,
     )
-    lam = sympy.Symbol("lambda")
-    poly = (sympy.eye(matrix.rows) * lam - matrix).det(method="bareiss")
-    expanded = sympy.Poly(poly, lam)
-    coeffs = expanded.all_coeffs()
-    return int(expanded.degree()), tuple(
+    polynomial = matrix.charpoly()
+    return int(polynomial.degree()), tuple(
         rational_function_from_sympy(coefficient, variables, symbols=symbols)
-        for coefficient in coeffs
+        for coefficient in polynomial.all_coeffs()
     )
 
 

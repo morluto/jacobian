@@ -3,26 +3,29 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable
 from itertools import combinations, permutations, product
 from math import prod
 from typing import Any, Literal, Self
 
 from pydantic import Field, model_validator
-from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel, canonicalize_json_containers
 from jacobian.canonical import format_canonical_integer
+from jacobian.math.matrices.symbolic.values import (
+    MAX_SYMBOLIC_MATRIX_DIMENSION,
+    MAX_SYMBOLIC_MATRIX_TERMS,
+    RationalFunctionMatrix,
+    RationalFunctionVector,
+    RationalFunctionVectorBasis,
+    _validation_error,
+)
 from jacobian.math.polynomials.values import (
-    PolynomialVariable,
     RationalFunction,
     SparseRationalPolynomial,
     require_canonical_rational_function,
 )
 
-MAX_SYMBOLIC_MATRIX_DIMENSION = 8
-MAX_SYMBOLIC_VARIABLES = 8
-MAX_SYMBOLIC_MATRIX_TERMS = 512
 MAX_SYMBOLIC_RESULT_TERMS = 256
 MAX_SYMBOLIC_RESULT_EXPONENT = 64
 MAX_SYMBOLIC_RESULT_COEFFICIENT_DIGITS = 128
@@ -151,283 +154,6 @@ def _require_determinant_family_result_budget(
             "budget_exceeded",
             "determinant-family expansion exceeds the result coefficient budget",
         )
-
-
-def _bounded_raw_sequence(value: Any, *, maximum: int, label: str) -> Any:
-    """Materialize a raw iterable only through the first forbidden item."""
-    if isinstance(value, (str, bytes, Mapping)) or hasattr(value, "model_dump"):
-        return value
-    if isinstance(value, (list, tuple)):
-        if len(value) > maximum:
-            raise _validation_error(
-                "budget_exceeded", f"{label} has at most {maximum} items"
-            )
-        return tuple(value)
-    try:
-        iterator = iter(value)
-    except TypeError:
-        return value
-    items: list[Any] = []
-    for _index in range(maximum + 1):
-        try:
-            items.append(next(iterator))
-        except StopIteration:
-            return tuple(items)
-    raise _validation_error("budget_exceeded", f"{label} has at most {maximum} items")
-
-
-def _require_raw_rational_function_matrix(data: Any) -> Any:
-    """Bound raw matrix axes before nested rational functions are parsed."""
-    if not isinstance(data, Mapping):
-        return data
-    data = dict(data)
-    allowed = {"variables", "row_count", "column_count", "entries"}
-    if set(data).difference(allowed):
-        raise _validation_error(
-            "shape_mismatch", "symbolic matrix contains unknown fields"
-        )
-    data["variables"] = _bounded_raw_sequence(
-        data.get("variables", ()),
-        maximum=MAX_SYMBOLIC_VARIABLES,
-        label="symbolic variables",
-    )
-    entries = _bounded_raw_sequence(
-        data.get("entries", ()),
-        maximum=MAX_SYMBOLIC_MATRIX_DIMENSION,
-        label="symbolic matrix rows",
-    )
-    if isinstance(entries, tuple):
-        entries = tuple(
-            _bounded_raw_sequence(
-                row,
-                maximum=MAX_SYMBOLIC_MATRIX_DIMENSION,
-                label="symbolic matrix row",
-            )
-            for row in entries
-        )
-    data["entries"] = entries
-    return canonicalize_json_containers(data)
-
-
-class RationalFunctionMatrix(StrictModel):
-    """One rectangular matrix over a multivariate rational-function field.
-
-    Every entry is a canonical reduced numerator/denominator value over the
-    declared ordered variables. For example, the former expression ``a*c`` is
-    represented by one numerator term with exponents ``(1, 0, 1, ...)`` and a
-    unit denominator; ``f/e`` is represented by numerator ``f`` and denominator
-    ``e``. This preserves every element of ``QQ(t_1, ..., t_n)`` without parsing
-    caller text with SymPy.
-    """
-
-    variables: tuple[PolynomialVariable, ...] = Field(
-        min_length=0,
-        max_length=MAX_SYMBOLIC_VARIABLES,
-    )
-    row_count: int = Field(ge=0, le=MAX_SYMBOLIC_MATRIX_DIMENSION)
-    column_count: int = Field(ge=0, le=MAX_SYMBOLIC_MATRIX_DIMENSION)
-    entries: tuple[tuple[RationalFunction, ...], ...] = Field(
-        max_length=MAX_SYMBOLIC_MATRIX_DIMENSION,
-    )
-
-    @model_validator(mode="before")
-    @classmethod
-    def infer_axes_for_native_construction(cls, data: Any) -> Any:
-        """Fill dimensions for existing in-process constructors."""
-        data = _require_raw_rational_function_matrix(data)
-        if isinstance(data, dict):
-            entries = data.get("entries")
-            if "row_count" not in data and isinstance(entries, (list, tuple)):
-                data = dict(data)
-                data["row_count"] = len(entries)
-            if "column_count" not in data and isinstance(entries, (list, tuple)):
-                data = dict(data)
-                data["column_count"] = (
-                    len(entries[0])
-                    if entries and isinstance(entries[0], (list, tuple))
-                    else 0
-                )
-        return canonicalize_json_containers(data)
-
-    @model_validator(mode="after")
-    def require_rectangular_rows(self) -> Self:
-        if len(self.entries) != self.row_count:
-            raise _validation_error(
-                "shape_mismatch", "matrix entries must match the declared row axis"
-            )
-        if any(len(row) != self.column_count for row in self.entries):
-            raise _validation_error(
-                "shape_mismatch",
-                "matrix entries must match the declared column axis",
-            )
-        if self.column_count > MAX_SYMBOLIC_MATRIX_DIMENSION:
-            raise _validation_error(
-                "shape_mismatch",
-                "matrix columns must contain at most "
-                f"{MAX_SYMBOLIC_MATRIX_DIMENSION} entries",
-            )
-        if len(set(self.variables)) != len(self.variables):
-            raise _validation_error(
-                "budget_exceeded", "symbolic matrix variables must be unique"
-            )
-        values = tuple(value for row in self.entries for value in row)
-        if any(value.variables != self.variables for value in values):
-            raise _validation_error(
-                "budget_exceeded",
-                "every symbolic matrix entry must use the declared ordered field",
-            )
-        term_count = sum(
-            len(value.numerator.terms) + len(value.denominator.terms)
-            for value in values
-        )
-        if term_count > MAX_SYMBOLIC_MATRIX_TERMS:
-            raise _validation_error(
-                "budget_exceeded",
-                "symbolic matrix exceeds the 512-term operation budget",
-            )
-        return self
-
-
-class RationalFunctionVector(StrictModel):
-    """A vector with an explicit rational-function field and ordered axis."""
-
-    variables: tuple[PolynomialVariable, ...] = Field(
-        min_length=0, max_length=MAX_SYMBOLIC_VARIABLES
-    )
-    dimension: int = Field(ge=0, le=MAX_SYMBOLIC_MATRIX_DIMENSION)
-    entries: tuple[RationalFunction, ...] = Field(
-        max_length=MAX_SYMBOLIC_MATRIX_DIMENSION
-    )
-
-    @model_validator(mode="before")
-    @classmethod
-    def infer_dimension_for_native_construction(cls, data: Any) -> Any:
-        if isinstance(data, Mapping):
-            data = dict(data)
-            if set(data).difference({"variables", "dimension", "entries"}):
-                raise _validation_error(
-                    "shape_mismatch", "rational-function vector contains unknown fields"
-                )
-            data["variables"] = _bounded_raw_sequence(
-                data.get("variables", ()),
-                maximum=MAX_SYMBOLIC_VARIABLES,
-                label="rational-function vector variables",
-            )
-            data["entries"] = _bounded_raw_sequence(
-                data.get("entries", ()),
-                maximum=MAX_SYMBOLIC_MATRIX_DIMENSION,
-                label="rational-function vector entries",
-            )
-            data = canonicalize_json_containers(data)
-        if isinstance(data, dict) and "dimension" not in data:
-            entries = data.get("entries")
-            if isinstance(entries, (list, tuple)):
-                data = dict(data)
-                data["dimension"] = len(entries)
-        return data
-
-    @model_validator(mode="after")
-    def require_axis_and_field(self) -> Self:
-        if len(self.entries) != self.dimension:
-            raise _validation_error(
-                "shape_mismatch", "vector entries must match its axis"
-            )
-        if any(value.variables != self.variables for value in self.entries):
-            raise _validation_error(
-                "shape_mismatch", "vector entries must use its field"
-            )
-        return self
-
-    def __len__(self) -> int:
-        return self.dimension
-
-    def __getitem__(self, index: int) -> RationalFunction:
-        return self.entries[index]
-
-    def __iter__(self) -> Iterator[RationalFunction]:  # type: ignore[override]
-        return iter(self.entries)
-
-
-def _bounded_raw_vector(value: Any) -> Any:
-    """Bound one raw vector before its rational-function entries are parsed."""
-    if not isinstance(value, Mapping):
-        return _bounded_raw_sequence(
-            value,
-            maximum=MAX_SYMBOLIC_MATRIX_DIMENSION,
-            label="basis vector entries",
-        )
-    value = dict(value)
-    value["variables"] = _bounded_raw_sequence(
-        value.get("variables", ()),
-        maximum=MAX_SYMBOLIC_VARIABLES,
-        label="basis vector variables",
-    )
-    value["entries"] = _bounded_raw_sequence(
-        value.get("entries", ()),
-        maximum=MAX_SYMBOLIC_MATRIX_DIMENSION,
-        label="basis vector entries",
-    )
-    return value
-
-
-class RationalFunctionVectorBasis(StrictModel):
-    """A finite family of vectors sharing one ordered coordinate axis.
-
-    ``vectors`` is the explicit basis-vector axis; ``vector_dimension`` is the
-    coordinate axis carried by every member.  Keeping both axes makes an empty
-    kernel basis unambiguous as well.
-    """
-
-    variables: tuple[PolynomialVariable, ...] = Field(
-        min_length=0, max_length=MAX_SYMBOLIC_VARIABLES
-    )
-    vector_dimension: int = Field(ge=0, le=MAX_SYMBOLIC_MATRIX_DIMENSION)
-    vectors: tuple[RationalFunctionVector, ...] = Field(
-        max_length=MAX_SYMBOLIC_MATRIX_DIMENSION
-    )
-
-    @model_validator(mode="before")
-    @classmethod
-    def require_bounded_raw_basis(cls, data: Any) -> Any:
-        if not isinstance(data, Mapping):
-            return data
-        data = dict(data)
-        data["variables"] = _bounded_raw_sequence(
-            data.get("variables", ()),
-            maximum=MAX_SYMBOLIC_VARIABLES,
-            label="vector basis variables",
-        )
-        vectors = _bounded_raw_sequence(
-            data.get("vectors", ()),
-            maximum=MAX_SYMBOLIC_MATRIX_DIMENSION,
-            label="vector basis vectors",
-        )
-        if isinstance(vectors, tuple):
-            vectors = tuple(_bounded_raw_vector(vector) for vector in vectors)
-        data["vectors"] = vectors
-        return canonicalize_json_containers(data)
-
-    @model_validator(mode="after")
-    def require_shared_axis(self) -> Self:
-        if any(
-            vector.variables != self.variables
-            or vector.dimension != self.vector_dimension
-            for vector in self.vectors
-        ):
-            raise _validation_error(
-                "shape_mismatch",
-                "basis vectors must use the declared field and coordinate axis",
-            )
-        return self
-
-    def __len__(self) -> int:
-        return len(self.vectors)
-
-    def __getitem__(self, index: int) -> RationalFunctionVector:
-        return self.vectors[index]
-
-    def __iter__(self) -> Iterator[RationalFunctionVector]:  # type: ignore[override]
-        return iter(self.vectors)
 
 
 def _require_canonical_symbolic_values(
@@ -1816,10 +1542,6 @@ class SymbolicLinearSystemResult(StrictModel):
             particular_solution=vector(particular_solution),
             nullspace_basis=basis_value,
         )
-
-
-def _validation_error(reason: str, message: str) -> PydanticCustomError:
-    return PydanticCustomError(f"matrix.{reason}", message)
 
 
 # The symbolic matrix names remain import aliases while the domain-owned

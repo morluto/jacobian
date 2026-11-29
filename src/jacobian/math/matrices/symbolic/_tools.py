@@ -4,7 +4,6 @@ from typing import Any
 
 from jacobian.catalog.models import MathTool, OperationExample
 from jacobian.math.matrices.symbolic._models import (
-    RationalFunctionMatrix,
     RationalFunctionMatrixProductRequest,
     RationalFunctionMatrixRequest,
     SymbolicCharacteristicPolynomialRequest,
@@ -25,6 +24,7 @@ from jacobian.math.matrices.symbolic.operations import (
     symbolic_matrix_multiply,
     symbolic_rank,
 )
+from jacobian.math.matrices.symbolic.values import RationalFunctionMatrix
 
 
 def _run_determinant(request: SymbolicDeterminantRequest) -> SymbolicDeterminantResult:

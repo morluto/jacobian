@@ -1,8 +1,11 @@
 import json
+import os
+import subprocess
 from pathlib import Path
 from tomllib import loads
 from typing import cast
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -158,14 +161,53 @@ def test_mcp_publish_waits_for_the_npm_distribution_and_retries() -> None:
     assert "sleep" in publish_script
 
 
-def test_npm_publish_sets_the_release_tag_without_a_second_registry_write() -> None:
-    npm = _job(_workflow(), "publish-npm")
-    publication = _named_step(npm, "Publish npm distribution")
-    script = publication["run"]
-
+@pytest.mark.parametrize("version,tag", [("1.2.3", "latest"), ("1.2.3-rc.2", "alpha")])
+@pytest.mark.parametrize("lookup", ["present", "E404", "E503"])
+def test_npm_release_writes_only_absent_versions(
+    tmp_path: Path, version: str, tag: str, lookup: str
+) -> None:
+    job = _job(_workflow(), "publish-npm")
+    script = _named_step(job, "Publish npm distribution")["run"]
     assert isinstance(script, str)
-    assert 'npm publish artifacts/npm/*.tgz --access public --tag "$dist_tag"' in script
-    assert "npm dist-tag add" not in script
+    npm_dir = tmp_path / "npm"
+    npm_dir.mkdir()
+    (npm_dir / "package.json").write_text(json.dumps({"version": version}))
+    artifacts = tmp_path / "artifacts" / "npm"
+    artifacts.mkdir(parents=True)
+    (artifacts / "package.tgz").touch()
+
+    # Execute the release shell with a local registry boundary. Record every
+    # mutation so an otherwise successful second write is observable.
+    registry = """
+npm() {
+    if [[ "$1" != view ]]; then
+        printf '%s\\n' "$*" >>writes
+    elif [[ "$2" == jacobian ]]; then
+        echo '{}'
+    elif [[ "$2" == "jacobian@$VERSION" && "$LOOKUP" == present ]]; then
+        echo "$VERSION"
+    else
+        printf '{"error":{"code":"%s","detail":"previous request returned E404"}}\\n' "$LOOKUP"
+        echo "npm error code $LOOKUP" >&2
+        return 1
+    fi
+}
+"""
+    run = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", registry + script],
+        cwd=tmp_path,
+        env={"PATH": os.environ["PATH"], "VERSION": version, "LOOKUP": lookup},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    writes = tmp_path / "writes"
+    assert (writes.read_text().splitlines() if writes.exists() else []) == (
+        [f"publish artifacts/npm/package.tgz --access public --tag {tag}"]
+        if lookup == "E404"
+        else []
+    )
+    assert (run.returncode == 0) == (lookup != "E503"), run.stderr
 
 
 def test_release_please_updates_all_mcp_server_versions() -> None:

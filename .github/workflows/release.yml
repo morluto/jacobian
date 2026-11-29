@@ -141,9 +141,12 @@ jobs:
             fi
             dist_tag=alpha
           fi
-          if dist_tags="$(npm view jacobian dist-tags --json 2>&1)"; then
+          registry_not_found() {
+            node -e 'const body = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.exit(body?.error?.code === "E404" ? 0 : 1)' <<<"$1"
+          }
+          if dist_tags="$(npm view jacobian dist-tags --json)"; then
             :
-          elif [[ "$dist_tags" == *E404* || "$dist_tags" == *"404 Not Found"* ]]; then
+          elif registry_not_found "$dist_tags"; then
             dist_tags='{}'
           else
             echo "$dist_tags" >&2
@@ -189,10 +192,13 @@ jobs:
             echo "refusing to publish $version: $dist_tag already points to newer version $current_tag" >&2
             exit 1
           fi
-          if npm view "jacobian@$version" version >/dev/null 2>&1; then
+          if version_lookup="$(npm view "jacobian@$version" version --json)"; then
             echo "jacobian@$version is already published"
-          else
+          elif registry_not_found "$version_lookup"; then
             npm publish artifacts/npm/*.tgz --access public --tag "$dist_tag"
+          else
+            echo "$version_lookup" >&2
+            exit 1
           fi
 
   publish-mcp:

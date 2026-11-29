@@ -345,6 +345,61 @@ test("setup preserves existing configuration and managed skill permissions", { s
   }
 });
 
+test("setup creates private files under a permissive umask", { skip: process.platform === "win32" }, async () => {
+  const base = await mkdtemp(join(tmpdir(), "jacobian-setup-private-"));
+  try {
+    const env = await setupEnvironment(base);
+    const preload = join(base, "umask.cjs");
+    await writeFile(preload, "process.umask(0o022);");
+    const result = runCarrier(["setup", "--claude", "--yes", "--json"], {
+      ...env, NODE_OPTIONS: `--require=${preload}`,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal((await stat(join(env.HOME, ".claude.json"))).mode & 0o777, 0o600);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+for (const existing of [false, true]) {
+  test(`setup rollback preserves an independent edit after ${existing ? "updating" : "creating"} a config`, async () => {
+    const base = await mkdtemp(join(tmpdir(), "jacobian-setup-rollback-"));
+    try {
+      const env = await setupEnvironment(base);
+      const config = join(env.HOME, ".claude.json");
+      const skill = join(env.HOME, ".claude", "skills", "jacobian-math", "SKILL.md");
+      await mkdir(env.HOME, { recursive: true });
+      if (existing) await writeFile(config, "{}");
+      const preload = join(base, "edit.cjs");
+      await writeFile(preload, `
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const rename = fs.rename;
+let edited = false;
+fs.rename = async (from, to) => {
+  await rename(from, to);
+  if (!edited && path.basename(to) === ".claude.json") {
+    edited = true;
+    await fs.writeFile(to, '{"editor":true}');
+    const skill = path.join(process.env.HOME, ".claude", "skills", "jacobian-math", "SKILL.md");
+    await fs.mkdir(path.dirname(skill), { recursive: true });
+    await fs.writeFile(skill, "independent skill");
+  }
+};
+`);
+      const result = runCarrier(["setup", "--claude", "--yes", "--json"], {
+        ...env, NODE_OPTIONS: `--require=${preload}`,
+      });
+      assert.equal(result.status, 1);
+      assert.equal(await readFile(config, "utf8"), '{"editor":true}');
+      assert.equal(await readFile(skill, "utf8"), "independent skill");
+      assert.match(result.stderr, /rollback requires recovery/);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+}
+
 test("setup leaves an existing temporary-name collision untouched", async () => {
   const base = await mkdtemp(join(tmpdir(), "jacobian-carrier-setup-temp-collision-"));
   try {
@@ -632,6 +687,29 @@ test("setup coalesces a missing shared skill through a linked parent directory",
   }
 });
 
+test("setup admits the UTF-8 size of the edited configuration before writing", async () => {
+  const base = await mkdtemp(join(tmpdir(), "jacobian-carrier-setup-byte-limit-"));
+  try {
+    const env = await setupEnvironment(base);
+    const config = join(env.HOME, ".claude.json");
+    const skill = join(env.HOME, ".claude", "skills", "jacobian-math", "SKILL.md");
+    const limit = 8 * 1024 * 1024;
+    const source = JSON.stringify({ padding: "é".repeat((limit - 14) / 2) });
+    assert.equal(Buffer.byteLength(source), limit);
+    await mkdir(env.HOME, { recursive: true });
+    await writeFile(config, source);
+    for (const mode of ["--dry-run", "--yes"]) {
+      const result = runCarrier(["setup", "--claude", mode, "--json"], env);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /above 8388608 bytes/);
+      assert.equal(await readFile(config, "utf8"), source);
+      await assert.rejects(lstat(skill), { code: "ENOENT" });
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
 test("setup refuses conflicting updates to one linked target before any write", { skip: process.platform === "win32" }, async () => {
   const base = await mkdtemp(join(tmpdir(), "jacobian-carrier-setup-conflicting-target-"));
   try {
@@ -645,10 +723,11 @@ test("setup refuses conflicting updates to one linked target before any write", 
     await symlink("shared.json", claude);
     await symlink("../../shared.json", opencode);
 
-    const result = runCarrier(["setup", "--claude", "--opencode", "--yes", "--json"], env);
-
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /selected setup entries propose conflicting changes/);
+    for (const mode of ["--dry-run", "--yes"]) {
+      const result = runCarrier(["setup", "--claude", "--opencode", mode, "--json"], env);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /selected setup entries propose conflicting changes/);
+    }
     assert.equal(await readFile(target, "utf8"), source);
     assert.ok((await lstat(claude)).isSymbolicLink());
     assert.ok((await lstat(opencode)).isSymbolicLink());

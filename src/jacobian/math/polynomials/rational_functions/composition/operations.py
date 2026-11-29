@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Any, NoReturn
@@ -58,7 +59,10 @@ from jacobian.math.polynomials.rational_functions.gradient._kernel import (
 from jacobian.math.polynomials.rational_functions.gradient.operations import (
     _recognize_source,
 )
-from jacobian.math.polynomials.rational_functions.values import RationalFunctionMap
+from jacobian.math.polynomials.rational_functions.values import (
+    RationalFunctionMap,
+    require_native_map,
+)
 from jacobian.math.polynomials.values import (
     RationalFunction,
     RationalPolynomial,
@@ -248,11 +252,6 @@ class _Allocation:
             )
 
 
-def _support_bound(polynomial: PolynomialBound) -> int:
-    """Use the shared coordinate and total-degree support bound."""
-    return _total_degree_term_bound(polynomial)
-
-
 def _check_raw_exponents(polynomial: PolynomialBound) -> None:
     if any(degree > MAX_COMPOSITION_RAW_EXPONENT for degree in polynomial.degrees):
         _reject(
@@ -265,21 +264,6 @@ def _check_raw_exponents(polynomial: PolynomialBound) -> None:
 class _SubstitutionBound:
     numerator: PolynomialBound
     denominator: PolynomialBound
-
-
-@dataclass(frozen=True)
-class _PreparedPolynomial:
-    """A backend-free sparse polynomial retained for execution."""
-
-    terms: tuple[tuple[Fraction, tuple[int, ...]], ...]
-
-
-@dataclass(frozen=True)
-class _PreparedComposition:
-    numerator: _PreparedPolynomial | None
-    numerator_denominator: _PreparedPolynomial | None
-    denominator: _PreparedPolynomial | None
-    denominator_denominator: _PreparedPolynomial | None
 
 
 def _bits_for_fraction(value: Fraction) -> int:
@@ -429,12 +413,7 @@ def _monomial_inner(value: RationalFunction) -> tuple[Fraction, tuple[int, ...]]
 def _substitute_monomial(
     polynomial: SparseRationalPolynomial,
     monomials: tuple[tuple[Fraction, tuple[int, ...]], ...],
-    ledger: _Ledger,
-    *,
-    charge: bool = True,
-) -> _PreparedPolynomial:
-    if not polynomial.terms:
-        return _PreparedPolynomial(())
+) -> SparseRationalPolynomial:
     combined: dict[tuple[int, ...], Fraction] = {}
     for source_term in polynomial.terms:
         coefficient = source_term.coefficient.as_fraction()
@@ -457,25 +436,14 @@ def _substitute_monomial(
         combined[exponent_tuple] = (
             combined.get(exponent_tuple, Fraction(0)) + coefficient
         )
-        if charge:
-            ledger.charge("multiplication", len(monomials) + len(exponent_tuple) + 1)
-    return _PreparedPolynomial(
-        tuple(
-            (coefficient, exponents)
-            for exponents, coefficient in sorted(combined.items(), reverse=True)
-            if coefficient
-        )
-    )
-
-
-def _prepared_to_sparse(value: _PreparedPolynomial) -> SparseRationalPolynomial:
     return SparseRationalPolynomial(
         terms=tuple(
             RationalPolynomialTerm(
                 coefficient=CanonicalRational.from_fraction(coefficient),
                 exponents=exponents,
             )
-            for coefficient, exponents in value.terms
+            for exponents, coefficient in sorted(combined.items(), reverse=True)
+            if coefficient
         )
     )
 
@@ -580,12 +548,7 @@ def _constant_map_composition(
     ledger: _Ledger,
     allocation: _Allocation,
 ) -> RationalFunctionMapComposition:
-    for component in (*outer.components, *inner.components):
-        request_checkpoint("before constant-map source recognition")
-        _recognize_source(component)
     values = tuple(_constant_fraction(component) for component in inner.components)
-    guards: tuple[RationalPolynomial, ...] = ()
-    composites: list[RationalFunction] = []
     for outer_component in outer.components:
         numerator_bits = _constant_substitution_bits(
             outer_component.numerator, values, ledger
@@ -600,16 +563,17 @@ def _constant_map_composition(
                 "constant quotient exceeds its intermediate coefficient-bit bound",
             )
         ledger.charge("normalization", quotient_bits)
+    for component in (*outer.components, *inner.components):
+        request_checkpoint("before constant-map source recognition")
+        _recognize_source(component)
+    composites: list[RationalFunction] = []
+    for outer_component in outer.components:
         numerator = _constant_substitute_polynomial(outer_component.numerator, values)
         denominator = _constant_substitute_polynomial(
             outer_component.denominator, values
         )
         if denominator == 0:
-            raise OperationDomainValidationError(
-                location=("outer", "components"),
-                code="rational_function_map.compose.undefined_outer_denominator",
-                message="an outer denominator vanishes identically after substitution",
-            )
+            _reject_undefined_outer_denominator()
         result_value = numerator / denominator
         # Compare bounded integers directly; decimal conversion itself can
         # exceed Python's host digit ceiling before the typed refusal.
@@ -641,7 +605,7 @@ def _constant_map_composition(
                 ),
             )
         )
-    return RationalFunctionMapComposition(
+    result = RationalFunctionMapComposition(
         outer=outer,
         inner=inner,
         composite=RationalFunctionMap(
@@ -649,18 +613,85 @@ def _constant_map_composition(
             target_coordinates=outer.target_coordinates,
             components=tuple(composites),
         ),
-        construction_locus_guard=guards,
+        construction_locus_guard=(),
     )
+    request_checkpoint("after rational map composition construction")
+    return result
 
 
-def _prepared_poly_to_sympy(
-    value: _PreparedPolynomial, variables: tuple[str, ...]
-) -> Any:
-    from jacobian.math.polynomials._conversions import (
-        sparse_rational_polynomial_to_sympy,
-    )
+def _monomial_substitution(
+    xvars: tuple[str, ...],
+    monomials: tuple[tuple[Fraction, tuple[int, ...]], ...],
+) -> Callable[[SparseRationalPolynomial], tuple[Any, Any]]:
+    from sympy import Poly
 
-    return sparse_rational_polynomial_to_sympy(_prepared_to_sparse(value), variables)
+    unit = Poly(1, *symbols_for_variables(xvars), domain="QQ")
+
+    def substitute(polynomial: SparseRationalPolynomial) -> tuple[Any, Any]:
+        prepared = _substitute_monomial(polynomial, monomials)
+        return sparse_rational_polynomial_to_sympy(prepared, xvars), unit
+
+    return substitute
+
+
+def _rational_substitution(
+    xvars: tuple[str, ...], inner_components: tuple[RationalFunction, ...]
+) -> Callable[[SparseRationalPolynomial], tuple[Any, Any]]:
+    inner_num = []
+    for component in inner_components:
+        request_checkpoint("before rational map composition inner numerator conversion")
+        inner_num.append(
+            sparse_rational_polynomial_to_sympy(component.numerator, xvars)
+        )
+    inner_den = []
+    for component in inner_components:
+        request_checkpoint(
+            "before rational map composition inner denominator conversion"
+        )
+        inner_den.append(
+            sparse_rational_polynomial_to_sympy(component.denominator, xvars)
+        )
+
+    def substitute(polynomial: SparseRationalPolynomial) -> tuple[Any, Any]:
+        from sympy import Poly
+
+        request_checkpoint("before rational map composition substitution")
+        xgens = symbols_for_variables(xvars)
+        if not polynomial.terms:
+            one = Poly(1, *xgens, domain="QQ")
+            return Poly(0, *xgens, domain="QQ"), one
+        powers = tuple(
+            max(term.exponents[axis] for term in polynomial.terms)
+            for axis in range(len(inner_components))
+        )
+        power_cache: dict[tuple[int, str, int], Any] = {}
+
+        def substitution_power(kind: str, axis: int, exponent: int) -> Any:
+            key = (axis, kind, exponent)
+            cached_power = power_cache.get(key)
+            if cached_power is None:
+                source = inner_num[axis] if kind == "numerator" else inner_den[axis]
+                cached_power = source**exponent
+                power_cache[key] = cached_power
+            return cached_power
+
+        common_denominator = Poly(1, *xgens, domain="QQ")
+        for axis, exponent in enumerate(powers):
+            common_denominator *= substitution_power("denominator", axis, exponent)
+        numerator = Poly(0, *xgens, domain="QQ")
+        for term in polynomial.terms:
+            request_checkpoint("during rational map composition substitution term")
+            value = Poly(term.coefficient.as_fraction(), *xgens, domain="QQ")
+            for axis, (exponent, max_exponent) in enumerate(
+                zip(term.exponents, powers, strict=True)
+            ):
+                value *= substitution_power("numerator", axis, exponent) * (
+                    substitution_power("denominator", axis, max_exponent - exponent)
+                )
+            numerator += value
+        return numerator, common_denominator
+
+    return substitute
 
 
 def compose_maps(  # noqa: C901
@@ -692,6 +723,15 @@ def compose_maps(  # noqa: C901
         deadline = min(deadline, execution.deadline)
     bind_request_deadline(deadline)
     request_checkpoint("before rational map composition admission")
+    for name, source in (("outer", outer), ("inner", inner)):
+        try:
+            require_native_map(source)
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise OperationDomainValidationError(
+                location=(name,),
+                code="rational_function_map.compose.invalid_map",
+                message=str(exc).splitlines()[0],
+            ) from exc
     if inner.target_coordinates != outer.source_variables:
         raise OperationDomainValidationError(
             location=("inner", "target_coordinates"),
@@ -719,10 +759,12 @@ def compose_maps(  # noqa: C901
     if not inner.source_variables:
         return _constant_map_composition(outer, inner, ledger, allocation)
 
-    monomials = tuple(_monomial_inner(component) for component in inner.components)
-    use_monomial_path = bool(monomials) and all(item is not None for item in monomials)
+    monomial_candidates = tuple(
+        _monomial_inner(component) for component in inner.components
+    )
+    monomials = tuple(value for value in monomial_candidates if value is not None)
+    use_monomial_path = bool(monomials) and len(monomials) == len(inner.components)
     guards: list[RationalPolynomial] = []
-    prepared: list[_PreparedComposition] = []
 
     # Inner denominators are construction guards, including denominators that
     # happen not to occur in a particular outer coordinate.
@@ -808,7 +850,9 @@ def compose_maps(  # noqa: C901
             degree == 0 for degree in result_bound.denominator.degrees
         )
         result_terms = sum(
-            polynomial.terms if denominator_is_unit else _support_bound(polynomial)
+            polynomial.terms
+            if denominator_is_unit
+            else _total_degree_term_bound(polynomial)
             for polynomial in (result_bound.numerator, result_bound.denominator)
         )
         allocation.charge(result_terms, result_terms * 8 * digits)
@@ -825,10 +869,9 @@ def compose_maps(  # noqa: C901
                 ),
                 ledger,
             )
-            guard_terms = _support_bound(outer_denominator_bound.numerator)
+            guard_terms = _total_degree_term_bound(outer_denominator_bound.numerator)
             allocation.charge(guard_terms, guard_terms * 8 * guard_digits)
         if use_monomial_path:
-            monomial_values = tuple(item for item in monomials if item is not None)
             for polynomial in (
                 outer_component.numerator,
                 outer_component.denominator,
@@ -836,180 +879,43 @@ def compose_maps(  # noqa: C901
                 ledger.charge(
                     "multiplication",
                     len(polynomial.terms)
-                    * (len(monomial_values) + len(inner.source_variables) + 1),
+                    * (len(monomials) + len(inner.source_variables) + 1),
                 )
-            prepared.append(
-                _PreparedComposition(
-                    numerator=None,
-                    numerator_denominator=None,
-                    denominator=None,
-                    denominator_denominator=None,
-                )
-            )
-        else:
-            prepared.append(
-                _PreparedComposition(
-                    numerator=None,
-                    numerator_denominator=None,
-                    denominator=None,
-                    denominator_denominator=None,
-                )
-            )
-
     # #2880's source bounds are cached above; no caller-side canonical check is
     # performed until every substitution bound and retained allocation is known.
     # Every source, substitution bound, output bound and guard allocation has
     # been admitted. Only now construct backend polynomials and normalize.
-    require_canonical = tuple(
-        component for component in (*outer.components, *inner.components)
-    )
     recognized: set[bytes] = set()
     recognition_sources: list[RationalFunction] = []
-    for component in require_canonical:
+    for component in (*outer.components, *inner.components):
         identity = _component_identity(component)
         if identity in recognized:
             continue
         recognized.add(identity)
         recognition_sources.append(component)
     _recognize_composition_sources(tuple(recognition_sources), deadline=deadline)
-    outer_components = require_canonical[: len(outer.components)]
-    inner_components = require_canonical[len(outer.components) :]
-    if use_monomial_path:
-        monomial_values = tuple(item for item in monomials if item is not None)
-        prepared = [
-            _PreparedComposition(
-                numerator=_substitute_monomial(
-                    component.numerator, monomial_values, ledger, charge=False
-                ),
-                numerator_denominator=_substitute_monomial(
-                    SparseRationalPolynomial(
-                        terms=(
-                            RationalPolynomialTerm(
-                                coefficient=CanonicalRational(num=1, den=1),
-                                exponents=(0,) * len(outer.source_variables),
-                            ),
-                        )
-                    ),
-                    monomial_values,
-                    ledger,
-                    charge=False,
-                ),
-                denominator=_substitute_monomial(
-                    component.denominator, monomial_values, ledger, charge=False
-                ),
-                denominator_denominator=_substitute_monomial(
-                    SparseRationalPolynomial(
-                        terms=(
-                            RationalPolynomialTerm(
-                                coefficient=CanonicalRational(num=1, den=1),
-                                exponents=(0,) * len(outer.source_variables),
-                            ),
-                        )
-                    ),
-                    monomial_values,
-                    ledger,
-                    charge=False,
-                ),
-            )
-            for component in outer_components
-        ]
+    outer_components = outer.components
     xvars = inner.source_variables
-    inner_num = []
-    for component in inner_components:
-        request_checkpoint("before rational map composition inner numerator conversion")
-        inner_num.append(
-            sparse_rational_polynomial_to_sympy(component.numerator, xvars)
-        )
-    inner_den = []
-    for component in inner_components:
-        request_checkpoint(
-            "before rational map composition inner denominator conversion"
-        )
-        inner_den.append(
-            sparse_rational_polynomial_to_sympy(component.denominator, xvars)
-        )
+    substitute = (
+        _monomial_substitution(xvars, monomials)
+        if use_monomial_path
+        else _rational_substitution(xvars, inner.components)
+    )
 
-    def substitute(polynomial: SparseRationalPolynomial) -> tuple[Any, Any]:
-        from sympy import Poly
-
-        request_checkpoint("before rational map composition substitution")
-        xgens = symbols_for_variables(xvars)
-        if not polynomial.terms:
-            one = Poly(1, *xgens, domain="QQ")
-            return Poly(0, *xgens, domain="QQ"), one
-        powers = tuple(
-            max(term.exponents[axis] for term in polynomial.terms)
-            for axis in range(len(inner_components))
-        )
-        power_cache: dict[tuple[int, str, int], Any] = {}
-
-        def substitution_power(kind: str, axis: int, exponent: int) -> Any:
-            key = (axis, kind, exponent)
-            cached_power = power_cache.get(key)
-            if cached_power is None:
-                source = inner_num[axis] if kind == "numerator" else inner_den[axis]
-                cached_power = source**exponent
-                power_cache[key] = cached_power
-            return cached_power
-
-        common_denominator = Poly(1, *xgens, domain="QQ")
-        for axis, exponent in enumerate(powers):
-            common_denominator *= substitution_power("denominator", axis, exponent)
-        numerator = Poly(0, *xgens, domain="QQ")
-        for term in polynomial.terms:
-            request_checkpoint("during rational map composition substitution term")
-            value = Poly(term.coefficient.as_fraction(), *xgens, domain="QQ")
-            for axis, (exponent, max_exponent) in enumerate(
-                zip(term.exponents, powers, strict=True)
-            ):
-                value *= substitution_power("numerator", axis, exponent) * (
-                    substitution_power("denominator", axis, max_exponent - exponent)
-                )
-            numerator += value
-        return numerator, common_denominator
-
-    composites: list[RationalFunction] = []
     composite_rows: dict[bytes, RationalFunction] = {}
     for chunk_start in range(0, len(outer_components), 8):
-        pending_identities: set[bytes] = set()
-        pending_rows: list[tuple[bytes, RationalFunction, Any, Any, Any, Any]] = []
+        pending_identities: dict[bytes, None] = {}
         normalization_pairs: list[tuple[Any, Any]] = []
-        for outer_component, prepared_component in zip(
-            outer_components[chunk_start : chunk_start + 8],
-            prepared[chunk_start : chunk_start + 8],
-            strict=True,
-        ):
+        for outer_component in outer_components[chunk_start : chunk_start + 8]:
             request_checkpoint("before rational map composition output row")
             identity = _component_identity(outer_component)
             if identity in composite_rows or identity in pending_identities:
                 continue
-            if use_monomial_path:
-                prepared_numerator = prepared_component.numerator
-                prepared_numerator_denominator = (
-                    prepared_component.numerator_denominator
-                )
-                prepared_denominator = prepared_component.denominator
-                prepared_denominator_denominator = (
-                    prepared_component.denominator_denominator
-                )
-                if (
-                    prepared_numerator is None
-                    or prepared_numerator_denominator is None
-                    or prepared_denominator is None
-                    or prepared_denominator_denominator is None
-                ):
-                    raise RuntimeError("monomial composition preparation is incomplete")
-                p_num = _prepared_poly_to_sympy(prepared_numerator, xvars)
-                p_den = _prepared_poly_to_sympy(prepared_numerator_denominator, xvars)
-                q_num = _prepared_poly_to_sympy(prepared_denominator, xvars)
-                q_den = _prepared_poly_to_sympy(prepared_denominator_denominator, xvars)
-            else:
-                p_num, p_den = substitute(outer_component.numerator)
-                q_num, q_den = substitute(outer_component.denominator)
+            p_num, p_den = substitute(outer_component.numerator)
+            q_num, q_den = substitute(outer_component.denominator)
             if q_num.is_zero:
                 _reject_undefined_outer_denominator()
-            pending_identities.add(identity)
-            pending_rows.append((identity, outer_component, p_num, p_den, q_num, q_den))
+            pending_identities[identity] = None
             normalization_pairs.extend(((q_num, q_den), (p_num * q_den, p_den * q_num)))
         if not normalization_pairs:
             continue
@@ -1023,7 +929,7 @@ def compose_maps(  # noqa: C901
                 _normalize_fraction(numerator, denominator, xvars)
                 for numerator, denominator in normalization_pairs
             )
-        for row_index, (identity, _component, *_polynomials) in enumerate(pending_rows):
+        for row_index, identity in enumerate(pending_identities):
             request_checkpoint("after rational map composition normalization row")
             denominator_value = normalized[2 * row_index]
             outer_guard = _monic_guard(denominator_value)

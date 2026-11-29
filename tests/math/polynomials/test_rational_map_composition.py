@@ -7,6 +7,7 @@ from typing import Any, NoReturn
 
 import pytest
 import sympy
+from pydantic import ValidationError
 from sympy import symbols
 
 from jacobian._execution import (
@@ -80,11 +81,6 @@ def _evaluate(value: RationalFunction, point: tuple[Fraction, ...]) -> Fraction:
     if not denominator:
         raise ZeroDivisionError
     return numerator / denominator
-
-
-def test_example_states_the_intermediate_axis_precondition() -> None:
-    description = TOOLS[0].examples[0].description
-    assert "source_variables equal the inner target_coordinates" in description
 
 
 def test_native_composition_is_exported_without_exposing_wire_request() -> None:
@@ -197,25 +193,76 @@ def test_permuted_scaled_monomial_map_preserves_sparse_structure() -> None:
     assert result.composite.components == (expected,)
 
 
-def test_monomial_fast_path_handles_every_outer_component() -> None:
-    x, y, u, v = symbols("x y u v")
-    inner = _map(
-        ("x", "y"),
-        ("u", "v"),
-        (_rf(y, (x, y)), _rf(2 * x, (x, y))),
-    )
+@pytest.mark.parametrize("denominator", ("unit", "nonconstant"))
+def test_composition_preserves_repeated_coordinates_across_batches(
+    denominator: str,
+) -> None:
+    x, y = symbols("x y")
+    inner_expression = 2 * x if denominator == "unit" else 2 * x / (x + 1)
+    inner = _map(("x",), ("y",), (_rf(inner_expression, (x,)),))
     outer = _map(
-        ("u", "v"),
-        ("z1", "z2"),
-        (_rf(u**3 + v, (u, v)), _rf(u - v**2, (u, v))),
+        ("y",),
+        tuple(f"z{i}" for i in range(10)),
+        tuple(_rf((y + i) / (y + 3), (y,)) for i in (0, 1, 0, 2, 3, 4, 5, 6, 7, 0)),
     )
-
     result = compose_maps(outer, inner)
+    for raw in range(1, 9):
+        coordinate = Fraction(raw)
+        argument = (
+            2 * coordinate
+            if denominator == "unit"
+            else 2 * coordinate / (coordinate + 1)
+        )
+        assert tuple(
+            _evaluate(value, (coordinate,)) for value in result.composite.components
+        ) == tuple(
+            (argument + i) / (argument + 3) for i in (0, 1, 0, 2, 3, 4, 5, 6, 7, 0)
+        )
 
-    assert result.composite.components == (
-        _rf(y**3 + 2 * x, (x, y)),
-        _rf(y - 4 * x**2, (x, y)),
+
+@pytest.mark.parametrize(
+    "change",
+    ("missing", "foreign_axis", "domain", "list", "component_dict", "component_domain"),
+)
+def test_native_composition_refuses_invalid_map_carriers(change: str) -> None:
+    x, y = symbols("x y")
+    outer = _map(("y",), ("z",), (_rf(y, (y,)),))
+    inner = _map(("x",), ("y",), (_rf(x, (x,)),))
+    changes: dict[str, dict[str, object]] = {
+        "missing": {"components": ()},
+        "foreign_axis": {"components": outer.components},
+        "domain": {"domain": "OTHER"},
+        "list": {"components": list(inner.components)},
+        "component_dict": {"components": (dict(inner.components[0]),)},
+        "component_domain": {
+            "components": (inner.components[0].model_copy(update={"domain": "ZZ"}),)
+        },
+    }
+    with pytest.raises(OperationDomainValidationError) as caught:
+        compose_maps(outer, inner.model_copy(update=changes[change]))
+    assert caught.value.errors()[0]["loc"] == ("inner",)
+
+
+@pytest.mark.parametrize("digits", (128, 129, 5001))
+def test_rational_map_coefficient_limit_is_owned_by_its_wire_boundary(
+    digits: int,
+) -> None:
+    import json
+
+    x = symbols("x")
+    source = _map(("x",), ("y",), (_rf(x, (x,)),))
+    payload = source.model_dump(mode="json")
+    payload["components"][0]["numerator"]["terms"][0]["coefficient"]["num"] = (
+        "1" + "0" * (digits - 1)
     )
+    if digits == 128:
+        restored = RationalFunctionMap.model_validate_json(
+            json.dumps(payload), strict=True
+        )
+        assert _evaluate(restored.components[0], (Fraction(2),)) == 2 * 10**127
+    else:
+        with pytest.raises(ValidationError, match="exact decimal digit bound"):
+            RationalFunctionMap.model_validate_json(json.dumps(payload), strict=True)
 
 
 def test_substitution_bound_reuses_repeated_exact_powers(

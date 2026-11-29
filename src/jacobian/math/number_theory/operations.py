@@ -9,10 +9,6 @@ from itertools import product
 from typing import Literal, SupportsIndex, cast
 
 from jacobian._exact import CanonicalRational
-from jacobian._execution import (
-    BackendFailureReason,
-    OperationBackendError,
-)
 from jacobian.canonical import format_canonical_integer
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.graphs.values import SimpleUndirectedGraph
@@ -24,6 +20,7 @@ from jacobian.math.number_theory._binomial_valuation_models import (
     BinomialValuationProfileRow,
     _base_digit_count,
 )
+from jacobian.math.number_theory._congruences import solve_compatible_congruences
 from jacobian.math.number_theory._contiguous_sum_admission import (
     require_contiguous_sum_profile_admission,
 )
@@ -528,7 +525,7 @@ def quadratic_residues(modulus: SupportsIndex) -> QuadraticResiduesResult:
     )
 
 
-def _require_crt_admission(residues: tuple[int, ...], moduli: tuple[int, ...]) -> None:
+def _require_crt_admission(residues: tuple[int, ...], moduli: tuple[int, ...]) -> int:
     if not 1 <= len(residues) <= MAX_CRT_SIZE or not 1 <= len(moduli) <= MAX_CRT_SIZE:
         raise OperationDomainValidationError(
             location=("residues",),
@@ -576,42 +573,7 @@ def _require_crt_admission(residues: tuple[int, ...], moduli: tuple[int, ...]) -
                     code="number_theory.congruence_system_is_inconsistent",
                     message="congruence system is inconsistent",
                 )
-
-
-def _convert_crt_result(
-    result: object,
-    residues: tuple[int, ...],
-    moduli: tuple[int, ...],
-) -> tuple[int, int]:
-    """Admit the generalized CRT backend result against the source system."""
-    try:
-        if type(result) is not tuple or len(result) != 2:
-            raise ValueError("CRT backend returned a malformed result")
-        residue, modulus = result
-        if not (
-            type(residue) is int
-            or getattr(residue, "is_Integer", None) is True
-            or callable(getattr(residue, "__index__", None))
-        ) or not (
-            type(modulus) is int
-            or getattr(modulus, "is_Integer", None) is True
-            or callable(getattr(modulus, "__index__", None))
-        ):
-            raise ValueError("CRT result must contain exact integers")
-        residue, modulus = int(residue), int(modulus)
-        expected_modulus = math.lcm(*moduli)
-        if modulus != expected_modulus or not 0 <= residue < modulus:
-            raise ValueError("CRT result has the wrong canonical modulus or residue")
-        if any(
-            residue % input_modulus != input_residue
-            for input_residue, input_modulus in zip(residues, moduli, strict=True)
-        ):
-            raise ValueError("CRT result does not satisfy every input congruence")
-        return residue, modulus
-    except OperationBackendError:
-        raise
-    except (ArithmeticError, AttributeError, TypeError, ValueError) as exc:
-        raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT) from exc
+    return combined
 
 
 def chinese_remainder(
@@ -626,18 +588,10 @@ def chinese_remainder(
         raise TypeError("residues must be a tuple of integers")
     if not isinstance(moduli, tuple) or not all(type(item) is int for item in moduli):
         raise TypeError("moduli must be a tuple of integers")
-    _require_crt_admission(residues, moduli)
-    try:
-        from sympy.ntheory.modular import solve_congruence
-    except (ImportError, ModuleNotFoundError) as exc:
-        raise OperationBackendError(BackendFailureReason.INITIALIZATION) from exc
-    try:
-        result = solve_congruence(*zip(residues, moduli, strict=True), check=True)
-    except OperationBackendError:
-        raise
-    except (ArithmeticError, AttributeError, TypeError, ValueError) as exc:
-        raise OperationBackendError(BackendFailureReason.INVALID_OUTPUT) from exc
-    residue, modulus = _convert_crt_result(result, residues, moduli)
+    combined_modulus = _require_crt_admission(residues, moduli)
+    residue, modulus = solve_compatible_congruences(
+        tuple(zip(residues, moduli, strict=True)), combined_modulus
+    )
     return ChineseRemainderResult(residue=residue, modulus=modulus)
 
 

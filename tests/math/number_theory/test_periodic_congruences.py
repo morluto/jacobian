@@ -13,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 from tests.math.number_theory._validation import expect_validation
 
+from jacobian._execution import BackendFailureReason, OperationBackendError
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.number_theory._periodic import (
@@ -842,3 +843,24 @@ def test_non_coprime_generalized_crt_replays_scaled_union() -> None:
     complement = _measure({**payload, "complement": True})
     assert complement.common_period == (large_multiple)
     assert complement.occupied_count == ((12 - len(base_residues)) * scale)
+
+
+@pytest.mark.parametrize("residue", [False, True])
+def test_periodic_intersection_rejects_boolean_backend_residue(
+    monkeypatch: pytest.MonkeyPatch, residue: bool
+) -> None:
+    request = PeriodicCongruenceUnionRequest.model_validate(
+        {
+            "subsets": [
+                {"modulus": 2, "residues": [int(residue)]},
+                {"modulus": 3, "residues": [int(residue)]},
+                {"modulus": 6 * (MAX_PERIOD_SCAN + 1), "residues": []},
+            ]
+        }
+    )
+    monkeypatch.setattr(
+        "sympy.ntheory.modular.solve_congruence", lambda *_, **__: (residue, 6)
+    )
+    with pytest.raises(OperationBackendError) as caught:
+        compute_periodic_congruence_union_measure(request)
+    assert caught.value.reason is BackendFailureReason.INVALID_OUTPUT

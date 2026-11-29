@@ -22,14 +22,19 @@ def _require_reconstruction(
 ) -> None:
     """Authenticate the exact row-lattice change before checking its normal form."""
     request_checkpoint("before row transformation replay")
-    # The product of row L1 norms bounds the minors. Reserve two such
-    # factors and a subtraction. Bound multiplication's dense output by
-    # the largest transformation row norm times a source entry bound.
+    # The product of row L1 norms bounds the minors. For HNF's wider row
+    # envelope, reserve two such factors and a subtraction. LLL's 32 rows
+    # and the canonical scalar cap already bound its determinant operands.
+    # The largest transformation row norm times a source entry bound
+    # controls multiplication's dense output.
     transform_heights = tuple(_row_height(row) for row in transformation.entries)
     source_height = max(_row_height(row) for row in source.entries)
     product_height = max(transform_heights) + source_height
     if (
-        2 * sum(transform_heights) + 1 > _MAX_REPLAY_INTERMEDIATE_BITS
+        (
+            operation == "hnf"
+            and 2 * sum(transform_heights) + 1 > _MAX_REPLAY_INTERMEDIATE_BITS
+        )
         or target.row_count * target.column_count * product_height
         > _MAX_REPLAY_PRODUCT_BITS
     ):

@@ -507,6 +507,37 @@ def test_single_row_lll_retains_the_generator_and_its_rank() -> None:
             assert reduced.rank == int(any(row))
 
 
+def test_lll_accepts_large_inverse_of_unit_bidiagonal_basis() -> None:
+    size = MAX_MATRIX_DIMENSION
+    coefficient = 10**255
+    source = IntegerMatrix(
+        entries=tuple(
+            tuple(
+                coefficient * (column == row + 1) + (column == row)
+                for column in range(size)
+            )
+            for row in range(size)
+        )
+    )
+    result = reduce_lattice_basis(LatticeReductionRequest(basis=source))
+    assert result.rank == size
+    assert {tuple(map(abs, row)) for row in result.reduced_basis.entries} == {
+        tuple(int(column == row) for column in range(size)) for row in range(size)
+    }
+    # The inverse is the finite geometric series of the nilpotent shift.
+    # Reordering or changing the signs of the reduced unit rows applies
+    # those same operations to the inverse.
+    for output, transform in zip(
+        result.reduced_basis.entries, result.transformation.entries, strict=True
+    ):
+        row = next(index for index, entry in enumerate(output) if entry)
+        expected = tuple(
+            output[row] * (-coefficient) ** (column - row) if column >= row else 0
+            for column in range(size)
+        )
+        assert transform == expected
+
+
 @pytest.mark.parametrize(
     "delta, eta, field",
     [

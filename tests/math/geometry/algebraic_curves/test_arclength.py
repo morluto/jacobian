@@ -139,16 +139,21 @@ def test_circle_clips_enclose_their_exact_angular_lengths(
         assert len(outcome.segments) == quarters
 
 
-@pytest.mark.parametrize(("left", "right"), ((2, 3), (16, 32), (-3, -2), (-32, -16)))
-def test_reciprocal_arc_keeps_its_global_bounds_and_angle(
-    left: int, right: int
+@pytest.mark.parametrize(
+    ("left", "right", "a", "b"),
+    ((2, 3, 1, 1), (16, 32, 1, 3), (-3, -2, 3, 1), (-32, -16, 1, 1)),
+)
+def test_reciprocal_arc_keeps_its_global_bounds_and_length(
+    left: int, right: int, a: int, b: int
 ) -> None:
-    from flint import arb, ctx, fmpq
+    from flint import acb, arb, ctx, fmpq
 
-    circle = _polynomial((1, (2, 0)), (1, (0, 2)), (-1, (0, 0)))
-    lo, hi = sorted(Fraction(1 - t * t, 1 + t * t) for t in (left, right))
-    y0, y1 = (0, 2) if left > 0 else (-2, 0)
-    outcome = enclose_arclength(_request(circle, _box(lo, hi, y0, y1))).outcome
+    ellipse = _polynomial((b * b, (2, 0)), (a * a, (0, 2)), (-((a * b) ** 2), (0, 0)))
+    lo, hi = sorted(a * Fraction(1 - t * t, 1 + t * t) for t in (left, right))
+    y0, y1 = (0, b + 1) if left > 0 else (-b - 1, 0)
+    outcome = enclose_arclength(
+        _request(ellipse, _box(lo, hi, y0, y1), Fraction(1, 100))
+    ).outcome
     assert isinstance(outcome, ArclengthEnclosed)
     (segment,) = outcome.segments
     assert segment.lower is not None and segment.upper is not None
@@ -158,7 +163,15 @@ def test_reciprocal_arc_keeps_its_global_bounds_and_angle(
     )
     lower, upper = outcome.lower.as_fraction(), outcome.upper.as_fraction()
     with ctx.workprec(160):
-        length = 2 * (arb(right).atan() - arb(left).atan())
+        # In the physical angle the speed is b sqrt(1 - m sin(theta)^2).
+        m = 1 - fmpq(a * a, b * b)
+        length = (
+            b
+            * (
+                acb.elliptic_e_inc(2 * arb(right).atan(), m)
+                - acb.elliptic_e_inc(2 * arb(left).atan(), m)
+            ).real
+        )
         assert arb(fmpq(lower.numerator, lower.denominator)) < length
         assert length < arb(fmpq(upper.numerator, upper.denominator))
 

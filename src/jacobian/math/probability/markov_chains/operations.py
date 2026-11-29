@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
@@ -53,11 +54,17 @@ def _admit_supplied_stationary(
     stationary: tuple[Fraction, ...],
 ) -> None:
     dimension = len(matrix)
-    if len(stationary) != dimension:
+    if not isinstance(stationary, Sequence) or len(stationary) != dimension:
         _reject(
             ("stationary",),
             "mixing_stationary_length_mismatch",
             "supplied stationary vector must have one entry per state",
+        )
+    if any(type(value) not in (int, Fraction) for value in stationary):
+        _reject(
+            ("stationary",),
+            "mixing_stationary_not_exact",
+            "supplied stationary probabilities must be exact rationals",
         )
     if any(value < 0 for value in stationary) or sum(stationary) != 1:
         _reject(
@@ -80,7 +87,7 @@ def _admit_supplied_stationary(
             )
 
 
-def _mixing_time(
+def _search_mixing_steps(
     matrix: _TransitionMatrix,
     stationary: tuple[Fraction, ...],
     epsilon: Fraction,
@@ -89,16 +96,6 @@ def _mixing_time(
     transition: Any | None = None,
 ) -> MixingTimeSearchResult:
     """Return the first exact worst-case epsilon-mixing step within the bound."""
-    _admit_transition_matrix(matrix)
-    _admit_mixing(matrix, epsilon, max_steps)
-    _admit_supplied_stationary(matrix, stationary)
-    irreducible, aperiodic = _ergodic_properties(matrix)
-    if not (irreducible and aperiodic):
-        _reject(
-            ("matrix",),
-            "mixing_not_ergodic",
-            "mixing time requires an irreducible aperiodic chain",
-        )
     from jacobian.math.probability.markov_chains._flint import mixing_time_search
 
     mixing_time, steps_examined, distance = mixing_time_search(
@@ -119,7 +116,19 @@ def mixing_time(
 ) -> MixingTimeSearchResult:
     """Return the first exact worst-case mixing step for a canonical matrix."""
 
-    return _mixing_time(as_transition_matrix(matrix), stationary, epsilon, max_steps)
+    native = as_transition_matrix(matrix)
+    _admit_transition_matrix(native)
+    _admit_mixing_inputs(native, epsilon, max_steps)
+    _admit_supplied_stationary(native, stationary)
+    irreducible, aperiodic = _ergodic_properties(native)
+    if not (irreducible and aperiodic):
+        _reject(
+            ("matrix",),
+            "mixing_not_ergodic",
+            "mixing time requires an irreducible aperiodic chain",
+        )
+    _admit_mixing_height(native, max_steps)
+    return _search_mixing_steps(native, stationary, epsilon, max_steps)
 
 
 def _closed_communicating_classes(
@@ -271,7 +280,7 @@ def _admit_stationary(matrix: _TransitionMatrix) -> tuple[tuple[int, ...], ...]:
     return closed_classes
 
 
-def _admit_mixing(
+def _admit_mixing_inputs(
     matrix: _TransitionMatrix,
     epsilon: Fraction,
     max_steps: int,
@@ -281,6 +290,12 @@ def _admit_mixing(
             ("max_steps",),
             "mixing_steps_out_of_range",
             f"max_steps must be an integer between 1 and {MAX_MIXING_STEPS}",
+        )
+    if type(epsilon) not in (int, Fraction):
+        _reject(
+            ("epsilon",),
+            "mixing_epsilon_not_exact",
+            "epsilon must be an exact rational",
         )
     if not 0 < epsilon <= 1:
         _reject(
@@ -300,6 +315,9 @@ def _admit_mixing(
             "mixing-time rational components support at most "
             f"{_MAX_MIXING_COMPONENT_DIGITS} digits",
         )
+
+
+def _admit_mixing_height(matrix: _TransitionMatrix, max_steps: int) -> None:
     matrix_digits = max(
         max(_decimal_digits(value.numerator), _decimal_digits(value.denominator))
         for row in matrix
@@ -358,7 +376,7 @@ def mixing_time_result(
 
     native = as_transition_matrix(matrix)
     _admit_transition_matrix(native)
-    _admit_mixing(native, epsilon, max_steps)
+    _admit_mixing_inputs(native, epsilon, max_steps)
     irreducible, aperiodic = _ergodic_properties(native)
     if not (irreducible and aperiodic):
         return MixingTimeResult(
@@ -367,18 +385,18 @@ def mixing_time_result(
             max_steps=max_steps,
             steps_examined=0,
         )
+    _admit_mixing_height(native, max_steps)
     from jacobian.math.probability.markov_chains._flint import (
+        solve_stationary_class,
         transition_matrix_to_flint,
     )
 
     transition = transition_matrix_to_flint(native)
-    extremes = _stationary_distribution_extremes(
-        native,
-        _closed_communicating_classes(native),
-        transition=transition,
+    # Irreducibility gives a single closed class containing every state.
+    stationary = solve_stationary_class(
+        native, tuple(range(len(native))), transition=transition
     )
-    stationary = extremes[0][1]
-    outcome = _mixing_time(
+    outcome = _search_mixing_steps(
         native,
         stationary,
         epsilon,

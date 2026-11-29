@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import json
 from fractions import Fraction
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from pydantic import ValidationError
 
 from jacobian.catalog.models import OperationDomainValidationError
-from jacobian.math.probability.markov_chains._models import MixingTimeRequest
+from jacobian.math.matrices.values import rational_matrix_from_fractions
+from jacobian.math.probability.markov_chains import mixing_time, mixing_time_result
+from jacobian.math.probability.markov_chains._models import (
+    MixingTimeRequest,
+    MixingTimeResult,
+)
 from jacobian.math.probability.markov_chains._tools import compute_mixing_time
 
 
@@ -36,14 +42,55 @@ def _request(
     )
 
 
-def test_exact_two_state_mixing_time_and_distance() -> None:
-    result = compute_mixing_time(_request())
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        (Fraction(1, 2), Fraction(1, 4)),
+        (Fraction(3, 4), Fraction(2, 3)),
+        (Fraction(1, 4), Fraction(3, 4)),
+    ],
+)
+def test_two_state_mixing_obeys_the_closed_form_threshold(
+    a: Fraction, b: Fraction
+) -> None:
+    # The stationary mass at state zero is b/(a+b). Each row's deviation
+    # from that mass is multiplied by 1-a-b on every transition.
+    def wire(value: Fraction) -> dict[str, str]:
+        return _r(value.numerator, value.denominator)
 
-    assert result.status == "FOUND"
-    assert result.mixing_time == 4
-    assert result.max_total_variation_distance is not None
-    assert result.max_total_variation_distance.as_fraction() == Fraction(1, 384)
-    assert result.steps_examined == 5
+    matrix = _wire_matrix([[wire(1 - a), wire(a)], [wire(b), wire(1 - b)]])
+    rho = abs(1 - a - b)
+    initial = max(a, b) / (a + b)
+    distances = [initial * rho**step for step in range(6)]
+    for bound in (1, 3, 5):
+        for epsilon in {Fraction(1), Fraction(1, 100), *(d for d in distances if d)}:
+            request = MixingTimeRequest.model_validate_json(
+                json.dumps(
+                    {
+                        "matrix": matrix,
+                        "epsilon": wire(epsilon),
+                        "max_steps": bound,
+                    }
+                )
+            )
+            result = compute_mixing_time(request)
+            first = next(
+                (
+                    i
+                    for i, distance in enumerate(distances[: bound + 1])
+                    if distance <= epsilon
+                ),
+                None,
+            )
+            last = bound if first is None else first
+            assert result.status == ("BOUND_EXCEEDED" if first is None else "FOUND")
+            assert result.mixing_time == first
+            assert result.steps_examined == last + 1
+            assert result.max_total_variation_distance is not None
+            assert result.max_total_variation_distance.as_fraction() == distances[last]
+            assert (
+                MixingTimeResult.model_validate_json(result.model_dump_json()) == result
+            )
 
 
 def test_mixing_reuses_one_request_local_flint_transition(
@@ -109,32 +156,81 @@ def test_three_state_lazy_complete_chain_matches_closed_form_distances() -> None
     assert result.max_total_variation_distance.as_fraction() == Fraction(1, 24)
 
 
-def test_search_checks_time_zero_and_boundary_equality() -> None:
-    time_zero = compute_mixing_time(_request(epsilon=(1, 1)))
-    assert time_zero.mixing_time == 0
-    assert time_zero.steps_examined == 1
-    equality = compute_mixing_time(_request(epsilon=(1, 6)))
-    assert equality.mixing_time == 1
-    assert equality.max_total_variation_distance is not None
-    assert equality.max_total_variation_distance.as_fraction() == Fraction(1, 6)
-    assert equality.steps_examined == 2
+@pytest.mark.parametrize(
+    "status,time,steps,distance,epsilon,code",
+    [
+        ("FOUND", 2, 3, (1, 4), (1, 2), "mixing_found_payload_invalid"),
+        ("FOUND", 1, 2, (1, 4), (1, 1), "mixing_found_payload_invalid"),
+        ("FOUND", 0, 1, (1, 4), (3, 2), "mixing_epsilon_out_of_range"),
+        ("BOUND_EXCEEDED", None, 2, (3, 4), (0, 1), "mixing_epsilon_out_of_range"),
+        ("NOT_ERGODIC", None, 0, None, (-1, 2), "mixing_epsilon_out_of_range"),
+        ("BOUND_EXCEEDED", None, 2, (1, 1), (1, 2), "mixing_distance_out_of_range"),
+    ],
+)
+def test_decoded_mixing_states_require_reachable_bounds(
+    status: str,
+    time: int | None,
+    steps: int,
+    distance: tuple[int, int] | None,
+    epsilon: tuple[int, int],
+    code: str,
+) -> None:
+    payload = {
+        "status": status,
+        "max_steps": 1,
+        "steps_examined": steps,
+        "mixing_time": time,
+        "epsilon": _r(*epsilon),
+        "max_total_variation_distance": _r(*distance) if distance else None,
+    }
+    with pytest.raises(ValidationError) as exc:
+        MixingTimeResult.model_validate_json(json.dumps(payload))
+    assert exc.value.errors()[0]["type"] == "markov_chain." + code
 
 
-def test_bound_exceeded_returns_terminal_exact_distance() -> None:
-    result = compute_mixing_time(_request(max_steps=3))
-    assert result.status == "BOUND_EXCEEDED"
-    assert result.max_total_variation_distance is not None
-    assert result.max_total_variation_distance.as_fraction() == Fraction(1, 96)
-    assert result.steps_examined == 4
+@pytest.mark.parametrize("p", (Fraction(1, 4), Fraction(1, 2), Fraction(3, 4)))
+def test_supplied_stationary_target_is_the_common_transition_row(p: Fraction) -> None:
+    row = (p, 1 - p)
+    matrix = rational_matrix_from_fractions((row, row))
+    found = mixing_time(matrix, row, Fraction(1, 10), 1)
+    assert found.mixing_time == 1 and found.max_total_variation_distance == 0
+    for other, reason in (
+        ((Fraction(1),), "mixing_stationary_length_mismatch"),
+        ((p, p + 1), "mixing_stationary_not_probability"),
+        ((Fraction(0), Fraction(1)), "mixing_stationary_not_invariant"),
+    ):
+        with pytest.raises(OperationDomainValidationError) as exc:
+            mixing_time(matrix, other, Fraction(1, 10), 1)
+        assert exc.value.errors()[0]["type"] == "markov_chain." + reason
 
 
-def test_found_mixing_time_is_the_first_satisfactory_step() -> None:
-    result = compute_mixing_time(_request())
-    assert result.mixing_time is not None and result.mixing_time > 0
-    previous = compute_mixing_time(_request(max_steps=result.mixing_time - 1))
-    assert previous.status == "BOUND_EXCEEDED"
-    assert previous.max_total_variation_distance is not None
-    assert previous.max_total_variation_distance.as_fraction() > Fraction(1, 100)
+@pytest.mark.parametrize("bad", [True, 0.5])
+def test_native_mixing_rejects_inexact_inputs_before_arithmetic(bad: object) -> None:
+    matrix = _request().matrix
+    with pytest.raises(OperationDomainValidationError) as exc:
+        mixing_time_result(matrix, cast(Any, bad), 1)
+    assert exc.value.errors()[0]["type"] == "markov_chain.mixing_epsilon_not_exact"
+    with pytest.raises(OperationDomainValidationError) as exc:
+        mixing_time(matrix, (cast(Any, bad), Fraction(1, 2)), Fraction(1, 2), 1)
+    assert exc.value.errors()[0]["type"] == "markov_chain.mixing_stationary_not_exact"
+
+
+def test_closed_singletons_skip_unused_power_growth_admission() -> None:
+    size = 32
+    request = MixingTimeRequest.model_validate_json(
+        json.dumps(
+            {
+                "matrix": _wire_matrix(
+                    [[_r(int(i == j)) for j in range(size)] for i in range(size)]
+                ),
+                "epsilon": _r(1, 2),
+                "max_steps": 256,
+            }
+        )
+    )
+    result = compute_mixing_time(request)
+    assert result.status == "NOT_ERGODIC"
+    assert result.steps_examined == 0
 
 
 @pytest.mark.parametrize(

@@ -13,13 +13,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from itertools import islice
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
-from jacobian.math.logic.relational_structures._models import RelationalPolymorphism
 from jacobian.math.logic.relational_structures.values import (
     MAX_PP_DEFINED_TUPLES,
     MAX_PP_EVALUATION_ASSIGNMENTS,
@@ -41,6 +40,10 @@ from jacobian.math.logic.relational_structures.values import (
     PrimitivePositiveFormula,
     RelationalHomomorphism,
 )
+
+if TYPE_CHECKING:
+    from jacobian.math.logic.relational_structures._models import RelationalPolymorphism
+
 
 # Exhaustive homomorphism search work: every candidate carrier map is
 # replayed over every source tuple. The candidate cap bounds enumeration

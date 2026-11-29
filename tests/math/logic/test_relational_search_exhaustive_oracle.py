@@ -79,6 +79,53 @@ def test_all_binary_relations_on_carriers_up_to_two_match_independent_oracle() -
                     assert result.candidates_examined == len(maps)
 
 
+def test_decoded_carrier_claims_preserve_unary_and_nullary_relations() -> None:
+    from jacobian.math.logic.relational_structures.operations import (
+        enumerate_homomorphisms,
+        induced_substructure,
+    )
+
+    symbol = FiniteRelationSymbol(symbol_id="R", arity=1)
+    truth = FiniteRelationSymbol(symbol_id="T", arity=0)
+    source = FiniteRelationalStructure(
+        carrier_size=3, signature=(symbol, truth), relation_tables=(((0,), (2,)), ((),))
+    )
+    for inclusion in ((0, 1), (2, 0), ()):
+        result = induced_substructure(source, inclusion)
+        wire = result.model_dump(mode="json")
+        assert type(result).model_validate_json(json.dumps(wire), strict=True) == result
+        wire["substructure"]["relation_tables"][1] = []
+        with pytest.raises(ValidationError, match="restricted"):
+            type(result).model_validate_json(json.dumps(wire), strict=True)
+
+    maps = enumerate_homomorphisms(source, source)
+    wire = maps.model_dump(mode="json")
+    wire["carrier_maps"] = [[1, 1, 1]]
+    with pytest.raises(ValidationError, match="must preserve"):
+        type(maps).model_validate_json(json.dumps(wire), strict=True)
+
+    count = count_homomorphisms(source, source)
+    wire = count.model_dump(mode="json")
+    wire["target"]["signature"][0]["symbol_id"] = "Q"
+    with pytest.raises(ValidationError, match="share a signature"):
+        type(count).model_validate_json(json.dumps(wire), strict=True)
+
+    domain = FiniteRelationalStructure(
+        carrier_size=3,
+        signature=(FiniteRelationSymbol(symbol_id="B", arity=1), symbol),
+        relation_tables=(((1,),), ((0,), (2,))),
+    )
+    core = compute_core(domain)
+    for field in ("core", "retraction"):
+        wire = core.model_dump(mode="json")
+        if field == "core":
+            wire["core"]["relation_tables"][0] = []
+        else:
+            wire["retraction"][2] = 1
+        with pytest.raises(ValidationError, match=r"induced|must preserve"):
+            type(core).model_validate_json(json.dumps(wire), strict=True)
+
+
 def test_search_receipts_reject_other_in_range_ordinals() -> None:
     source = _structures(2)[0]
     for search in (search_homomorphism, search_embedding):

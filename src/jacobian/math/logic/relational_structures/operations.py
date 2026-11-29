@@ -75,6 +75,7 @@ from jacobian.math.logic.relational_structures.values import (
     PPRelationAtom,
     PrimitivePositiveFormula,
     RelationalHomomorphism,
+    _induced_tables,
 )
 
 
@@ -107,30 +108,8 @@ def induced_substructure(
 
     source = _admit_structure(source, "source")
     inclusion, _work = admit_induced_substructure(source, inclusion)
-    # Use the admitted immutable snapshot; never iterate caller data twice.
-    source_to_induced = {
-        source_label: induced_label
-        for induced_label, source_label in enumerate(inclusion)
-    }
-    tables: list[tuple[tuple[int, ...], ...]] = []
-    rows_seen = 0
-    for table in source.relation_tables:
-        induced_rows = []
-        for row in table:
-            rows_seen += 1
-            if rows_seen % 4_096 == 0:
-                request_checkpoint(
-                    "during induced relational substructure construction"
-                )
-            if all(label in source_to_induced for label in row):
-                induced_rows.append(tuple(source_to_induced[label] for label in row))
-        tables.append(tuple(induced_rows))
-    substructure = FiniteRelationalStructure(
-        carrier_size=len(inclusion),
-        signature=source.signature,
-        relation_tables=tuple(tables),
-    )
-    return InducedSubstructureResult(
+    substructure = _induced_substructure(source, inclusion)
+    return InducedSubstructureResult.model_construct(
         source=source,
         substructure=substructure,
         inclusion=inclusion,
@@ -1144,27 +1123,11 @@ def enumerate_homomorphisms(
 def _induced_substructure(
     structure: FiniteRelationalStructure, image: tuple[int, ...]
 ) -> FiniteRelationalStructure:
-    """Restrict to the sorted image labels with canonical relabeling.
-
-    Core label ``c`` denotes image label ``image[c]``; a table tuple
-    survives exactly when every coordinate lies in the image, relabeled
-    by rank. Tables stay canonical: filtering and relabeling preserve
-    strictly increasing unique rows.
-    """
-
-    rank = {label: position for position, label in enumerate(image)}
-    tables = tuple(
-        tuple(
-            tuple(rank[coordinate] for coordinate in row)
-            for row in table
-            if all(coordinate in rank for coordinate in row)
-        )
-        for table in structure.relation_tables
-    )
-    return FiniteRelationalStructure(
+    """Construct from an admitted inclusion and the induced canonical tables."""
+    return FiniteRelationalStructure.model_construct(
         carrier_size=len(image),
         signature=structure.signature,
-        relation_tables=tables,
+        relation_tables=_induced_tables(structure, image),
     )
 
 

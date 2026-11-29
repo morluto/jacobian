@@ -9,7 +9,12 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, StrictInt, model_validator
 from pydantic_core import PydanticCustomError
 
+from jacobian._execution import request_checkpoint
 from jacobian._models import StrictModel
+from jacobian.math.logic.relational_structures._admission import (
+    admit_homomorphism_enumeration,
+    candidate_space,
+)
 from jacobian.math.logic.relational_structures.values import (
     MAX_RELATIONAL_ARITY,
     MAX_RELATIONAL_CARRIER,
@@ -23,6 +28,8 @@ from jacobian.math.logic.relational_structures.values import (
     PrimitivePositiveFormula,
     RelationalHomomorphism,
     RelationSymbolId,
+    _induced_tables,
+    _preserves_relations,
 )
 
 MAX_CSP_CONSTRAINTS = 4_096
@@ -104,6 +111,13 @@ class InducedSubstructureResult(StrictModel):
             raise _validation_error(
                 "induced_inclusion_range",
                 "every inclusion label must belong to the exact source carrier",
+            )
+        if self.substructure.relation_tables != _induced_tables(
+            self.source, self.inclusion
+        ):
+            raise _validation_error(
+                "induced_tables",
+                "the tables must equal the source relations restricted to the inclusion",
             )
         return self
 
@@ -944,12 +958,12 @@ class HomomorphismCountResult(StrictModel):
 
     @model_validator(mode="after")
     def require_count_consistency(self) -> Self:
-        source_size = self.source.carrier_size
-        target_size = self.target.carrier_size
-        expected_total = (
-            1
-            if source_size == 0
-            else (0 if target_size == 0 else target_size**source_size)
+        if self.source.signature != self.target.signature:
+            raise _validation_error(
+                "signature_mismatch", "structures must share a signature"
+            )
+        expected_total = candidate_space(
+            self.source.carrier_size, self.target.carrier_size
         )
         if self.total_candidates != expected_total:
             raise _validation_error(
@@ -1006,22 +1020,17 @@ class HomomorphismEnumerationResult(StrictModel):
             raise _validation_error(
                 "signature_mismatch", "structures must share a signature"
             )
-        expected = (
-            1
-            if self.source.carrier_size == 0
-            else (
-                0
-                if self.target.carrier_size == 0
-                else self.target.carrier_size**self.source.carrier_size
-            )
-        )
+        expected, _ = admit_homomorphism_enumeration(self.source, self.target)
         if self.total_candidates != expected:
             raise _validation_error(
                 "enumeration_receipt",
                 "total_candidates must be the complete map-space size",
             )
         previous = None
-        for carrier_map in self.carrier_maps:
+        target_tables = tuple(set(table) for table in self.target.relation_tables)
+        for index, carrier_map in enumerate(self.carrier_maps):
+            if index % 4096 == 0:
+                request_checkpoint("while checking enumerated homomorphisms")
             if len(carrier_map) != self.source.carrier_size or any(
                 not 0 <= image < self.target.carrier_size for image in carrier_map
             ):
@@ -1032,6 +1041,10 @@ class HomomorphismEnumerationResult(StrictModel):
                 raise _validation_error(
                     "ordering",
                     "carrier maps must be unique and lexicographically ordered",
+                )
+            if not _preserves_relations(self.source, target_tables, carrier_map):
+                raise _validation_error(
+                    "preservation", "each listed map must preserve the source relations"
                 )
             previous = carrier_map
         return self
@@ -1373,6 +1386,19 @@ class HomomorphismCoreResult(StrictModel):
             raise _validation_error(
                 "section_identity",
                 "the retraction must fix its inclusion image pointwise",
+            )
+        if self.core.relation_tables != _induced_tables(self.source, self.inclusion):
+            raise _validation_error(
+                "induced_tables",
+                "the core must retain the induced relations on its inclusion",
+            )
+        if not _preserves_relations(
+            self.source,
+            tuple(set(t) for t in self.core.relation_tables),
+            self.retraction,
+        ):
+            raise _validation_error(
+                "core_retraction", "the retraction must preserve the source relations"
             )
         return self
 

@@ -43,7 +43,6 @@ from jacobian.math.logic.relational_structures._models import (
     HomomorphismCountResult,
     HomomorphismEnumerationResult,
     HomomorphismSearchResult,
-    HomomorphismSearchStatus,
     HomomorphismStatus,
     HomomorphismViolationWitness,
     InducedEmbeddingCheckResult,
@@ -920,43 +919,16 @@ def search_homomorphism(
     source = _admit_structure(source, "source")
     target = _admit_structure(target, "target")
     total_candidates, _transport_tuples = admit_homomorphism_search(source, target)
-    found = _first_homomorphism(
-        source, target, total_candidates, require_injective=False
-    )
-    if found is not None:
-        check, examined = found
-        return HomomorphismSearchResult._from_kernel(
-            status=HomomorphismSearchStatus.FOUND,
-            source=source,
-            target=target,
-            check=check,
-            candidates_examined=examined,
-            total_candidates=total_candidates,
-        )
-    return HomomorphismSearchResult._from_kernel(
-        status=HomomorphismSearchStatus.EXHAUSTED,
-        source=source,
-        target=target,
-        check=None,
-        candidates_examined=total_candidates,
-        total_candidates=total_candidates,
-    )
+    found = _first_homomorphism(source, target, total_candidates)
+    return HomomorphismSearchResult._from_scan(source, target, total_candidates, found)
 
 
 def _first_homomorphism(
     source: FiniteRelationalStructure,
     target: FiniteRelationalStructure,
     total_candidates: int,
-    *,
-    require_injective: bool,
 ) -> tuple[HomomorphismCheckResult, int] | None:
-    """Scan carrier maps in lexicographic order for the first replay that
-    transports, optionally requiring distinct images.
-
-    Returns the winning check with its one-based examination count, or
-    ``None`` after a complete scan. Shared by homomorphism and embedding
-    search so both see identical order and receipts.
-    """
+    """Return the first transporting map and its ordinal, or exhaust the scan."""
 
     target_tables = tuple(set(table) for table in target.relation_tables)
     examined = 0
@@ -964,8 +936,6 @@ def _first_homomorphism(
         examined += 1
         if examined % 4_096 == 0:
             request_checkpoint("during homomorphism search enumeration")
-        if require_injective and len(set(candidate)) != source.carrier_size:
-            continue
         check = _check_homomorphism_admitted(source, target, candidate, target_tables)
         if check.status is HomomorphismStatus.HOMOMORPHISM:
             return check, examined
@@ -1073,24 +1043,7 @@ def search_embedding(
         source, target
     )
     found = _first_embedding(source, target, total_candidates)
-    if found is not None:
-        check, examined = found
-        return EmbeddingSearchResult._from_kernel(
-            status=HomomorphismSearchStatus.FOUND,
-            source=source,
-            target=target,
-            check=check,
-            candidates_examined=examined,
-            total_candidates=total_candidates,
-        )
-    return EmbeddingSearchResult._from_kernel(
-        status=HomomorphismSearchStatus.EXHAUSTED,
-        source=source,
-        target=target,
-        check=None,
-        candidates_examined=total_candidates,
-        total_candidates=total_candidates,
-    )
+    return EmbeddingSearchResult._from_scan(source, target, total_candidates, found)
 
 
 def _first_embedding(

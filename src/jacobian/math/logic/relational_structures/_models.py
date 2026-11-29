@@ -833,29 +833,23 @@ class HomomorphismSearchResult(StrictModel):
         return self
 
     @classmethod
-    def _from_kernel(
+    def _from_scan(
         cls,
-        *,
-        status: HomomorphismSearchStatus,
         source: FiniteRelationalStructure,
         target: FiniteRelationalStructure,
-        check: HomomorphismCheckResult | None,
-        candidates_examined: int,
         total_candidates: int,
+        found: tuple[HomomorphismCheckResult, int] | None,
     ) -> Self:
-        """Build the result after the admitted kernel scanned its receipt.
-
-        A found map was established by the reused homomorphism replay;
-        an exhausted scan visited every carrier map. Result construction
-        replays nothing.
-        """
-
+        """A completed scan either found a witness or exhausted the candidate space."""
+        check, examined = found if found is not None else (None, total_candidates)
         return cls.model_construct(
-            status=status,
+            status=HomomorphismSearchStatus.FOUND
+            if found is not None
+            else HomomorphismSearchStatus.EXHAUSTED,
             source=source,
             target=target,
             check=check,
-            candidates_examined=candidates_examined,
+            candidates_examined=examined,
             total_candidates=total_candidates,
         )
 
@@ -1458,29 +1452,23 @@ class EmbeddingSearchResult(StrictModel):
         return self
 
     @classmethod
-    def _from_kernel(
+    def _from_scan(
         cls,
-        *,
-        status: HomomorphismSearchStatus,
         source: FiniteRelationalStructure,
         target: FiniteRelationalStructure,
-        check: InducedEmbeddingCheckResult | None,
-        candidates_examined: int,
         total_candidates: int,
+        found: tuple[InducedEmbeddingCheckResult, int] | None,
     ) -> Self:
-        """Build the result after the admitted kernel scanned its receipt.
-
-        A found embedding was established by the reused homomorphism
-        replay on a distinct-image map; an exhausted scan visited every
-        carrier map. Result construction replays nothing.
-        """
-
+        """A completed scan either found a witness or exhausted the candidate space."""
+        check, examined = found if found is not None else (None, total_candidates)
         return cls.model_construct(
-            status=status,
+            status=HomomorphismSearchStatus.FOUND
+            if found is not None
+            else HomomorphismSearchStatus.EXHAUSTED,
             source=source,
             target=target,
             check=check,
-            candidates_examined=candidates_examined,
+            candidates_examined=examined,
             total_candidates=total_candidates,
         )
 

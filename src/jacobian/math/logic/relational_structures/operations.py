@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from itertools import product
-from math import lcm
 from typing import Literal, NoReturn
 
 from jacobian._execution import request_checkpoint
@@ -44,7 +43,6 @@ from jacobian.math.logic.relational_structures._models import (
     HomomorphismCountResult,
     HomomorphismEnumerationResult,
     HomomorphismSearchResult,
-    HomomorphismSearchStatus,
     HomomorphismStatus,
     HomomorphismViolationWitness,
     InducedEmbeddingCheckResult,
@@ -921,43 +919,16 @@ def search_homomorphism(
     source = _admit_structure(source, "source")
     target = _admit_structure(target, "target")
     total_candidates, _transport_tuples = admit_homomorphism_search(source, target)
-    found = _first_homomorphism(
-        source, target, total_candidates, require_injective=False
-    )
-    if found is not None:
-        check, examined = found
-        return HomomorphismSearchResult._from_kernel(
-            status=HomomorphismSearchStatus.FOUND,
-            source=source,
-            target=target,
-            check=check,
-            candidates_examined=examined,
-            total_candidates=total_candidates,
-        )
-    return HomomorphismSearchResult._from_kernel(
-        status=HomomorphismSearchStatus.EXHAUSTED,
-        source=source,
-        target=target,
-        check=None,
-        candidates_examined=total_candidates,
-        total_candidates=total_candidates,
-    )
+    found = _first_homomorphism(source, target, total_candidates)
+    return HomomorphismSearchResult._from_scan(source, target, total_candidates, found)
 
 
 def _first_homomorphism(
     source: FiniteRelationalStructure,
     target: FiniteRelationalStructure,
     total_candidates: int,
-    *,
-    require_injective: bool,
 ) -> tuple[HomomorphismCheckResult, int] | None:
-    """Scan carrier maps in lexicographic order for the first replay that
-    transports, optionally requiring distinct images.
-
-    Returns the winning check with its one-based examination count, or
-    ``None`` after a complete scan. Shared by homomorphism and embedding
-    search so both see identical order and receipts.
-    """
+    """Return the first transporting map and its ordinal, or exhaust the scan."""
 
     target_tables = tuple(set(table) for table in target.relation_tables)
     examined = 0
@@ -965,8 +936,6 @@ def _first_homomorphism(
         examined += 1
         if examined % 4_096 == 0:
             request_checkpoint("during homomorphism search enumeration")
-        if require_injective and len(set(candidate)) != source.carrier_size:
-            continue
         check = _check_homomorphism_admitted(source, target, candidate, target_tables)
         if check.status is HomomorphismStatus.HOMOMORPHISM:
             return check, examined
@@ -1074,24 +1043,7 @@ def search_embedding(
         source, target
     )
     found = _first_embedding(source, target, total_candidates)
-    if found is not None:
-        check, examined = found
-        return EmbeddingSearchResult._from_kernel(
-            status=HomomorphismSearchStatus.FOUND,
-            source=source,
-            target=target,
-            check=check,
-            candidates_examined=examined,
-            total_candidates=total_candidates,
-        )
-    return EmbeddingSearchResult._from_kernel(
-        status=HomomorphismSearchStatus.EXHAUSTED,
-        source=source,
-        target=target,
-        check=None,
-        candidates_examined=total_candidates,
-        total_candidates=total_candidates,
-    )
+    return EmbeddingSearchResult._from_scan(source, target, total_candidates, found)
 
 
 def _first_embedding(
@@ -1219,46 +1171,17 @@ def _induced_substructure(
 def _idempotent_retraction(
     composed: tuple[int, ...],
     inclusion: tuple[int, ...],
-    source_size: int,
 ) -> tuple[int, ...]:
-    """Return the core-label retraction induced by an endomorphism onto the core.
+    """Invert the induced permutation on the core to fix its image pointwise.
 
-    ``composed`` is an endomorphism of the source whose image is exactly the
-    strictly increasing ``inclusion`` image. On that image it is a bijection,
-    so a power of it acts as the identity there while keeping the same image;
-    that power is an idempotent endomorphism, and reading its values as core
-    labels gives the retraction with ``retraction[inclusion[c]] == c``.
+    The restriction of the endomorphism to the core permutes its labels.
+    Following the endomorphism by this inverse gives the retraction.
     """
-
-    if not inclusion:
-        return ()
-    position = {label: index for index, label in enumerate(inclusion)}
-    permutation = tuple(position[composed[label]] for label in inclusion)
-    seen = [False] * len(inclusion)
-    order = 1
-    for start in range(len(inclusion)):
-        if seen[start]:
-            continue
-        length = 0
-        node = start
-        while not seen[node]:
-            seen[node] = True
-            node = permutation[node]
-            length += 1
-        order = lcm(order, length)
-
-    def compose(first: tuple[int, ...], second: tuple[int, ...]) -> tuple[int, ...]:
-        return tuple(first[second[label]] for label in range(source_size))
-
-    power = tuple(range(source_size))
-    base = composed
-    exponent = order
-    while exponent:
-        if exponent & 1:
-            power = compose(power, base)
-        base = compose(base, base)
-        exponent >>= 1
-    return tuple(position[power[label]] for label in range(source_size))
+    inverse = {
+        composed[source_label]: core_label
+        for core_label, source_label in enumerate(inclusion)
+    }
+    return tuple(inverse[image] for image in composed)
 
 
 def compute_core(
@@ -1310,7 +1233,7 @@ def compute_core(
         raise RuntimeError("composed core retraction is not an endomorphism")
     if tuple(sorted(set(composed))) != inclusion:
         raise RuntimeError("composed core retraction has the wrong image")
-    retraction = _idempotent_retraction(composed, inclusion, source.carrier_size)
+    retraction = _idempotent_retraction(composed, inclusion)
     if not all(
         retraction[inclusion[core_label]] == core_label
         for core_label in range(len(inclusion))

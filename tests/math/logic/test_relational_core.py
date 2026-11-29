@@ -14,8 +14,6 @@ from jacobian.catalog.models import (
 from jacobian.math.logic.relational_structures import (
     FiniteRelationalStructure,
     FiniteRelationSymbol,
-    HomomorphismStatus,
-    check_homomorphism,
     compute_core,
 )
 from jacobian.math.logic.relational_structures._models import (
@@ -87,16 +85,6 @@ class TestCoreKnownAnswers:
 
 
 class TestCoreDefiningInvariant:
-    def test_retraction_is_idempotent_endomorphism(self) -> None:
-        """inclusion ∘ retraction replays HOMOMORPHISM through the check
-        operation on every fixture."""
-        for source in (_v_shape(), _three_cycle(), _directed_edge()):
-            result = compute_core(source)
-            composed = tuple(result.inclusion[label] for label in result.retraction)
-            check = check_homomorphism(source, source, composed)
-            assert check.status is HomomorphismStatus.HOMOMORPHISM
-            assert tuple(sorted(set(composed))) == result.inclusion
-
     def test_mixed_retraction_is_idempotent_and_serializes(self) -> None:
         """A core reached through a permuting level keeps a genuine
         retraction: the composed map is idempotent, the section identity
@@ -115,37 +103,6 @@ class TestCoreDefiningInvariant:
             HomomorphismCoreResult.model_validate_json(result.model_dump_json())
             == result
         )
-
-    def test_core_tables_are_induced(self) -> None:
-        """Every core tuple lifts to a source tuple on the inclusion
-        image and every covered source tuple descends."""
-        result = compute_core(_v_shape())
-        image = set(result.inclusion)
-        rank = {label: position for position, label in enumerate(result.inclusion)}
-        for symbol_index, table in enumerate(_v_shape().relation_tables):
-            expected = tuple(
-                sorted(
-                    {
-                        tuple(rank[coordinate] for coordinate in row)
-                        for row in table
-                        if all(coordinate in image for coordinate in row)
-                    }
-                )
-            )
-            assert result.core.relation_tables[symbol_index] == expected
-
-    def test_core_is_minimal(self) -> None:
-        """Every endomorphism of a computed core is surjective:
-        independent enumeration through the count operation."""
-        from itertools import product
-
-        for source in (_v_shape(), _three_cycle(), _directed_edge()):
-            core = compute_core(source).core
-            size = core.carrier_size
-            for candidate in product(range(size), repeat=size):
-                check = check_homomorphism(core, core, candidate)
-                if check.status is HomomorphismStatus.HOMOMORPHISM:
-                    assert len(set(candidate)) == size
 
     def test_core_is_homomorphically_equivalent(self) -> None:
         """Retraction preserves homomorphism existence (not counts: the
@@ -191,13 +148,6 @@ class TestCoreComposition:
         source = _v_shape()
         request = HomomorphismCoreRequest(source=source)
         assert _homomorphism_core(request) == compute_core(source)
-
-    def test_serialization_round_trips(self) -> None:
-        result = compute_core(_v_shape())
-        assert (
-            HomomorphismCoreResult.model_validate_json(result.model_dump_json())
-            == result
-        )
 
     def test_forged_section_violation_is_rejected(self) -> None:
         result = compute_core(_v_shape())

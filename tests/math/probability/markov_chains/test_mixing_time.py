@@ -215,6 +215,24 @@ def test_native_mixing_rejects_inexact_inputs_before_arithmetic(bad: object) -> 
     assert exc.value.errors()[0]["type"] == "markov_chain.mixing_stationary_not_exact"
 
 
+@pytest.mark.parametrize("digits", [18, 25, 29])
+def test_supplied_stationary_height_follows_the_chain(digits: int) -> None:
+    scale = 10**digits
+    a, b = Fraction(1, scale), Fraction(scale, scale + 1)
+    matrix = rational_matrix_from_fractions(((1 - a, a), (b, 1 - b)))
+    first = b / (a + b)
+    assert first.denominator > 10**32
+    assert mixing_time(matrix, (first, 1 - first), Fraction(1), 1).mixing_time == 0
+
+    impossible = Fraction(1, 2**1000)
+    with pytest.raises(OperationDomainValidationError) as caught:
+        mixing_time(matrix, (impossible, 1 - impossible), Fraction(1), 1)
+    assert (
+        caught.value.errors()[0]["type"]
+        == "markov_chain.mixing_stationary_height_inconsistent"
+    )
+
+
 def test_closed_singletons_skip_unused_power_growth_admission() -> None:
     size = 32
     request = MixingTimeRequest.model_validate_json(

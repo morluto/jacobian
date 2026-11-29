@@ -66,7 +66,19 @@ def _admit_supplied_stationary(
             "mixing_stationary_not_exact",
             "supplied stationary probabilities must be exact rationals",
         )
-    if any(value < 0 for value in stationary) or sum(stationary) != 1:
+    # Clearing all transition denominators makes every rooted-tree weight an
+    # integer. Their total bounds every reduced stationary denominator. There
+    # are at most n**n rooted directed trees and each weight is at most one.
+    denominator_bits = dimension * dimension.bit_length() + sum(
+        value.denominator.bit_length() for row in matrix for value in row
+    )
+    if any(value.denominator.bit_length() > denominator_bits for value in stationary):
+        _reject(
+            ("stationary",),
+            "mixing_stationary_height_inconsistent",
+            "supplied denominator exceeds the ergodic chain's stationary bound",
+        )
+    if any(not 0 <= value <= 1 for value in stationary) or sum(stationary) != 1:
         _reject(
             ("stationary",),
             "mixing_stationary_not_probability",
@@ -119,7 +131,6 @@ def mixing_time(
     native = as_transition_matrix(matrix)
     _admit_transition_matrix(native)
     _admit_mixing_inputs(native, epsilon, max_steps)
-    _admit_supplied_stationary(native, stationary)
     irreducible, aperiodic = _ergodic_properties(native)
     if not (irreducible and aperiodic):
         _reject(
@@ -127,6 +138,7 @@ def mixing_time(
             "mixing_not_ergodic",
             "mixing time requires an irreducible aperiodic chain",
         )
+    _admit_supplied_stationary(native, stationary)
     _admit_mixing_height(native, max_steps)
     return _search_mixing_steps(native, stationary, epsilon, max_steps)
 

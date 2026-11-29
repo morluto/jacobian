@@ -163,6 +163,23 @@ def test_chart_accepts_the_representable_output_of_normalization() -> None:
     assert chart_transition(point, 0, 1).transition == (_r(1, n * n),)
 
 
+def test_chart_cancels_large_shared_factors_before_multiplication() -> None:
+    n = 10**20_000
+    for pivot, value in (
+        (_r(n, n + 1), _r(n - 1, n + 1)),
+        (_r(n + 1, n), _r(n + 1, n - 1)),
+    ):
+        point = _point(pivot, value)
+        ratio = value.as_fraction() / pivot.as_fraction()
+        assert standard_chart(point, 0).affine_point[0].as_fraction() == ratio
+        assert (
+            rational_projective_point(point.coordinates)
+            .point.coordinates[1]
+            .as_fraction()
+            == ratio
+        )
+
+
 @pytest.mark.parametrize(
     ("source", "target", "values"), [(0, 0, None), (0, 1, (_r(0),)), (1, 0, (_r(0),))]
 )

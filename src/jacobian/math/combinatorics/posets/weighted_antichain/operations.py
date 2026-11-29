@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from fractions import Fraction
 from math import lcm as _lcm
 from typing import Any
 
 import networkx as nx
+from pydantic import ValidationError
 
 from jacobian._exact import (
     CanonicalRational,
@@ -25,14 +25,9 @@ from jacobian.math.combinatorics.posets.weighted_antichain._models import (
 __all__ = ["compute_maximum_weight_antichain"]
 
 
-@dataclass(frozen=True, slots=True)
-class _MaximumWeightAntichainAdmission:
-    weights: tuple[Fraction, ...]
-
-
 def _admit_maximum_weight_antichain(
     poset: FinitePoset, weights: tuple[CanonicalRational, ...]
-) -> _MaximumWeightAntichainAdmission:
+) -> tuple[Fraction, ...]:
     if not isinstance(poset, FinitePoset):
         raise OperationDomainValidationError(
             location=("poset",),
@@ -59,7 +54,17 @@ def _admit_maximum_weight_antichain(
             code="weighted_antichain.invalid_weight",
             message="weights must be CanonicalRational values",
         )
-    weight_fracs = tuple(weight.as_fraction() for weight in weights)
+    try:
+        weight_fracs = tuple(
+            CanonicalRational(num=weight.num, den=weight.den).as_fraction()
+            for weight in weights
+        )
+    except ValidationError as exc:
+        raise OperationDomainValidationError(
+            location=("weights",),
+            code="weighted_antichain.invalid_weight",
+            message="weights must be canonical reduced rationals",
+        ) from exc
     if any(weight < 0 for weight in weight_fracs):
         raise OperationDomainValidationError(
             location=("weights",),
@@ -105,7 +110,7 @@ def _admit_maximum_weight_antichain(
             code="weighted_antichain.result_growth_exceeded",
             message="maximum-weight rational growth exceeds the canonical digit envelope",
         )
-    return _MaximumWeightAntichainAdmission(weights=weight_fracs)
+    return weight_fracs
 
 
 def compute_maximum_weight_antichain(
@@ -119,10 +124,9 @@ def compute_maximum_weight_antichain(
     weight minus the minimum weight vertex cover of the bipartite graph
     induced by the order relation.
     """
-    admission = _admit_maximum_weight_antichain(poset, weights)
+    weight_fracs = _admit_maximum_weight_antichain(poset, weights)
     elements = list(poset.elements)
     n = len(elements)
-    weight_fracs = admission.weights
 
     if n == 0:
         return MaximumWeightAntichainResult(

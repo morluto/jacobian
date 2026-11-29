@@ -6,6 +6,7 @@ import argparse
 import re
 import shlex
 import sys
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,7 +16,7 @@ if str(ROOT) not in sys.path:
 
 from tools.makefile_catalog import (  # noqa: E402
     MakefileCatalogError,
-    discover_makefiles,
+    read_makefile,
 )
 
 DEFAULT_DOCUMENTS = (
@@ -39,106 +40,82 @@ class CommandExample:
     in_fence: bool
 
 
-def make_targets(root: Path) -> set[str]:
-    """Return concrete targets declared by a Makefile."""
-
-    target_names: set[str] = set()
-    for line in discover_makefiles(root).text().splitlines():
-        if line[:1].isspace():
-            continue
-        name, separator, _ = line.partition(":")
-        if separator and MAKE_TARGET.fullmatch(name):
-            target_names.add(name)
-    return target_names
-
-
 _REQUIRED_VAR = re.compile(r'@?test\s+-n\s+"\$\((\w+)\)"')
 _CHAINED_REQUIRED = re.compile(r'-a\s+-n\s+"\$\((\w+)\)"')
 
 
-def required_variables(root: Path) -> dict[str, set[str]]:
-    """Return targets mapped to their unconditionally required variables.
+def _make_requirements(root: Path) -> dict[str, set[str]]:
+    """Read literal targets once and propagate their leading recipe guards."""
 
-    A variable is required when the recipe begins with one or more
-    ``test -n "$(VAR)"`` guards (without ``-o`` alternatives) before any
-    conditional ``if`` block or non-test command.  Variables that appear
-    inside ``if/else`` branches or have ``-o`` fallbacks are excluded.
-    Guards chained with ``-a`` (AND) are all required.
-    """
-
-    direct = _direct_required_variables(root)
-    dependencies = _target_dependencies(root)
-    return _inherited_required_variables(direct, dependencies)
-
-
-def _direct_required_variables(root: Path) -> dict[str, set[str]]:
-    """Return variables guarded directly by each target's recipe."""
-
-    result: dict[str, set[str]] = {}
-    current_target: str | None = None
-    recipe_lines: list[str] = []
-    for line in discover_makefiles(root).text().splitlines():
-        if line[:1].isspace():
-            if current_target is not None:
-                recipe_lines.append(line)
+    dependents: dict[str, set[str]] = defaultdict(set)
+    rules: dict[str, list[tuple[bool, list[str]]]] = defaultdict(list)
+    targets: tuple[str, ...] = ()
+    recipe: list[str] = []
+    physical_lines = iter(read_makefile(root).splitlines())
+    for line in physical_lines:
+        if line.startswith("\t"):
+            if targets:
+                recipe.append(line)
             continue
-        if current_target is not None:
-            required = _leading_required_vars(recipe_lines)
-            if required:
-                result[current_target] = required
-        name, separator, _ = line.partition(":")
-        if separator and MAKE_TARGET.fullmatch(name):
-            current_target = name
-            recipe_lines = []
-        else:
-            current_target = None
-            recipe_lines = []
-    if current_target is not None:
-        required = _leading_required_vars(recipe_lines)
-        if required:
-            result[current_target] = required
-    return result
-
-
-def _target_dependencies(root: Path) -> dict[str, set[str]]:
-    """Return concrete Make prerequisites for each target."""
-
-    dependencies: dict[str, set[str]] = {}
-    for line in discover_makefiles(root).text().splitlines():
-        if line[:1].isspace():
+        while line.endswith("\\"):
+            line = line[:-1] + " " + next(physical_lines, "").lstrip()
+        declaration = line.partition("#")[0].strip()
+        if not declaration:
             continue
-        name, separator, prerequisites = line.partition(":")
-        if not separator or not MAKE_TARGET.fullmatch(name):
+        targets = ()
+        names, colon, rest = declaration.partition(":")
+        names_in_rule = names.split()
+        if (
+            not colon
+            or not names_in_rule
+            or not all(MAKE_TARGET.fullmatch(n) for n in names_in_rule)
+        ):
             continue
-        dependencies[name] = {
-            token
-            for token in prerequisites.split("##", 1)[0].split()
-            if MAKE_TARGET.fullmatch(token)
-        }
-    return dependencies
+        independent = rest.startswith(":")
+        if independent:
+            rest = rest[1:]
+        if rest.startswith("="):
+            continue
+        targets = tuple(names_in_rule)
+        recipe = []
+        prerequisites, separator, inline_recipe = rest.partition(";")
+        if separator:
+            recipe.append(inline_recipe)
+        for name in targets:
+            rules[name].append((independent, recipe))
+        for prerequisite in prerequisites.split():
+            if MAKE_TARGET.fullmatch(prerequisite):
+                dependents[prerequisite].update(targets)
+
+    required = {
+        name: _rule_guards(declarations) for name, declarations in rules.items()
+    }
+    _propagate_guards(required, dependents)
+    return required
 
 
-def _inherited_required_variables(
-    direct: dict[str, set[str]], dependencies: dict[str, set[str]]
-) -> dict[str, set[str]]:
-    """Propagate recipe requirements through the prerequisite graph."""
+def _rule_guards(declarations: list[tuple[bool, list[str]]]) -> set[str]:
+    """Single-colon recipes replace earlier ones. Double-colon recipes all run."""
+    guards: set[str] = set()
+    for independent, lines in declarations:
+        if lines:
+            if not independent:
+                guards.clear()
+            guards.update(_leading_required_vars(lines))
+    return guards
 
-    result: dict[str, set[str]] = {}
 
-    def inherited(target: str, visiting: frozenset[str] = frozenset()) -> set[str]:
-        if target in result:
-            return result[target]
-        if target in visiting:
-            return set()
-        required = set(direct.get(target, set()))
-        for prerequisite in dependencies.get(target, set()):
-            required.update(inherited(prerequisite, visiting | {target}))
-        result[target] = required
-        return required
-
-    for target in direct.keys() | dependencies.keys():
-        inherited(target)
-    return result
+def _propagate_guards(
+    required: dict[str, set[str]], dependents: dict[str, set[str]]
+) -> None:
+    # Each guard travels to every dependent that can reach it, including cycles.
+    pending = deque(name for name, guards in required.items() if guards)
+    while pending:
+        name = pending.popleft()
+        for target in dependents.get(name, ()):
+            if not required[name] <= required[target]:
+                required[target].update(required[name])
+                pending.append(target)
 
 
 def _leading_required_vars(recipe_lines: list[str]) -> set[str]:
@@ -147,6 +124,8 @@ def _leading_required_vars(recipe_lines: list[str]) -> set[str]:
     required: set[str] = set()
     for line in recipe_lines:
         stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
         if stripped.startswith(("@if ", "if ")):
             break
         match = _REQUIRED_VAR.match(stripped)
@@ -255,7 +234,6 @@ def _variable_names(tokens: list[str]) -> set[str]:
 def _check_example(
     example: CommandExample,
     tokens: list[str],
-    targets: set[str],
     required_vars: dict[str, set[str]],
     root: Path,
     document: Path,
@@ -265,7 +243,7 @@ def _check_example(
     failures: list[str] = []
     command_targets = _commands(tokens)
     for target in command_targets:
-        if target not in targets:
+        if target not in required_vars:
             failures.append(f"{document}:{example.line}: unknown Make target: {target}")
     if example.in_fence:
         provided_vars = _variable_names(tokens)
@@ -295,8 +273,7 @@ def validate_documents(
     """Return stable diagnostics for invalid Make targets, TESTS paths, or missing required variables."""
 
     try:
-        targets = make_targets(root)
-        required_vars = required_variables(root)
+        required_vars = _make_requirements(root)
     except MakefileCatalogError as exc:
         return [str(exc)]
     failures: list[str] = []
@@ -318,7 +295,7 @@ def validate_documents(
                 )
                 continue
             failures.extend(
-                _check_example(example, tokens, targets, required_vars, root, document)
+                _check_example(example, tokens, required_vars, root, document)
             )
     return failures
 

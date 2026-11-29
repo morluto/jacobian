@@ -7,12 +7,18 @@ from typing import Literal
 
 
 @dataclass(frozen=True, slots=True)
-class SequencingKernelResult:
-    """Unbound search outcome used by the trusted result factory."""
+class FoundOrdering:
+    ordering_indices: tuple[int, ...]
+    states_explored: int
 
-    status: Literal["FOUND", "EXHAUSTED", "UNKNOWN"]
-    ordering_indices: tuple[int, ...] = ()
-    states_explored: int = 0
+
+@dataclass(frozen=True, slots=True)
+class SearchStopped:
+    status: Literal["EXHAUSTED", "UNKNOWN"]
+    states_explored: int
+
+
+type SequencingKernelResult = FoundOrdering | SearchStopped
 
 
 def search_forbidden_prefix_sequencing(
@@ -33,10 +39,6 @@ def search_forbidden_prefix_sequencing(
     """
 
     element_count = len(elements)
-    if element_count == 0:
-        return SequencingKernelResult(
-            status="FOUND", ordering_indices=(), states_explored=1
-        )
     if first_index is None:
         initial_indices = tuple(range(element_count))
     else:
@@ -59,14 +61,13 @@ def search_forbidden_prefix_sequencing(
     ) -> SequencingKernelResult:
         nonlocal visited
         if visited >= search_node_limit:
-            return SequencingKernelResult(status="UNKNOWN", states_explored=visited)
+            return SearchStopped(status="UNKNOWN", states_explored=visited)
         visited += 1
 
         if len(ordering) == element_count:
             # A terminal sum is not a proper prefix sum. In particular, a
             # zero-sum source returns to zero without a collision.
-            return SequencingKernelResult(
-                status="FOUND",
+            return FoundOrdering(
                 ordering_indices=tuple(ordering),
                 states_explored=visited,
             )
@@ -90,11 +91,16 @@ def search_forbidden_prefix_sequencing(
             if remaining > 0:
                 seen_prefixes.remove(next_sum)
             ordering.pop()
-            if result.status != "EXHAUSTED":
+            if isinstance(result, FoundOrdering) or result.status == "UNKNOWN":
                 return result
-        return SequencingKernelResult(status="EXHAUSTED", states_explored=visited)
+        return SearchStopped(status="EXHAUSTED", states_explored=visited)
 
     return visit(zero, 0)
 
 
-__all__ = ["SequencingKernelResult", "search_forbidden_prefix_sequencing"]
+__all__ = [
+    "FoundOrdering",
+    "SearchStopped",
+    "SequencingKernelResult",
+    "search_forbidden_prefix_sequencing",
+]

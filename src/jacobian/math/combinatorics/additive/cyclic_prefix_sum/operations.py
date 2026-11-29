@@ -20,6 +20,7 @@ from jacobian.math.combinatorics.additive.cyclic_prefix_sum._models import (
     SequencingPrefixSum,
 )
 from jacobian.math.combinatorics.additive.cyclic_prefix_sum._sequencing_kernel import (
+    SearchStopped,
     SequencingKernelResult,
     search_forbidden_prefix_sequencing,
 )
@@ -297,7 +298,7 @@ def _build_sequencing_result(
 ) -> ForbiddenPrefixSequencingResult:
     """Build the trusted public result without replaying search semantics."""
 
-    if search.status != "FOUND":
+    if isinstance(search, SearchStopped):
         return ForbiddenPrefixSequencingResult.model_construct(
             source=source,
             first_element=first_element,

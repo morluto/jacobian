@@ -722,18 +722,27 @@ def _cycle_labels(order: int, prefix: str) -> tuple[str, ...]:
     return tuple(labels[i] for i in range(order))
 
 
-@pytest.mark.parametrize(("order", "joined"), [(17, False), (125, False), (17, True)])
+@pytest.mark.parametrize(
+    ("order", "structure"),
+    [(17, "cycle"), (125, "cycle"), (17, "joined_cycles"), (17, "mixed_cores")],
+)
 def test_worker_checks_cycle_components_after_leaf_reduction(
-    order: int, joined: bool, monkeypatch: pytest.MonkeyPatch
+    order: int, structure: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cycles = [_cycle_labels(order, "a")]
-    if joined:
+    if structure != "cycle":
         cycles.append(_cycle_labels(order, "b"))
     vertices = tuple(vertex for cycle in cycles for vertex in cycle)
     edges = [edge for cycle in cycles for edge in pairwise((*cycle, cycle[0]))]
     claimed = tuple(vertex for cycle in cycles for vertex in cycle[::3])
     expected = len(cycles) * (order // 2)
-    if joined:
+    if structure == "mixed_cores":
+        cycle, chorded = cycles
+        edges.append((chorded[1], chorded[4]))
+        # The chord preserves this alternate witness of optimum size. Its
+        # unresolved component must contribute to the reduced lower bound.
+        claimed = (*cycle[::3], *chorded[:-1:2])
+    if structure != "cycle":
         vertices += ("hub", "leaf")
         edges.extend((("leaf", "hub"), *((cycle[1], "hub") for cycle in cycles)))
         claimed += ("leaf",)

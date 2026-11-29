@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import anyio
@@ -25,6 +27,7 @@ from mcp.types import (
 
 from jacobian.catalog.catalog import Catalog
 from jacobian.dispatch import invoke_operation
+from jacobian.mcp import delivery as delivery_module
 from jacobian.mcp.delivery import (
     DeliveredFindResult,
     DeliveredRunResult,
@@ -150,29 +153,23 @@ def test_encoding_yields_to_other_calls_and_cancelled_preparation_never_publishe
 ) -> None:
     async def scenario() -> None:
         delivery = ResultDelivery(4096)
-        prepared = threading.Event()
+        encoded = threading.Event()
         release = threading.Event()
         exited = threading.Event()
-        prepare = delivery._prepare
 
-        def gated(
-            result: CallToolResult,
-            version: str | None,
-            serialized: dict[str, Any] | None,
-        ) -> tuple[CallToolResult, tuple[str, Any] | None]:
-            candidate = prepare(result, version, serialized)
-            if (result.structured_content or {}).get("operation_id") == PROFILE:
-                prepared.set()
-                try:
-                    if not release.wait(10):
-                        raise RuntimeError("test failed to release prepared result")
-                finally:
-                    exited.set()
-            return candidate
+        def allocate_token(byte_count: int) -> str:
+            encoded.set()
+            try:
+                if not release.wait(10):
+                    raise RuntimeError("test failed to release reference allocation")
+                return secrets.token_hex(byte_count)
+            finally:
+                exited.set()
 
-        # Pause only after real native computation and real JSON preparation.
-        # The assertions prove event-loop progress and cancellation-before-publication.
-        monkeypatch.setattr(delivery, "_prepare", gated)
+        # The host allocates a reference after encoding the complete result.
+        monkeypatch.setattr(
+            delivery_module, "secrets", SimpleNamespace(token_hex=allocate_token)
+        )
         async with Client(create_server(result_delivery=delivery)) as client:
             pending = asyncio.create_task(
                 client.call_tool(
@@ -180,14 +177,14 @@ def test_encoding_yields_to_other_calls_and_cancelled_preparation_never_publishe
                 )
             )
             try:
-                assert await asyncio.to_thread(prepared.wait, 10)
+                assert await asyncio.to_thread(encoded.wait, 10)
                 await _assert_gcd(client)
                 pending.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await pending
             finally:
                 release.set()
-                await asyncio.to_thread(exited.wait, 10)
+                assert await asyncio.to_thread(exited.wait, 10)
             assert delivery.retained_count == delivery.retained_bytes == 0
             await _assert_gcd(client)
 
@@ -590,17 +587,21 @@ def test_concurrent_publications_enforce_aggregate_quotas(*, byte_quota: bool) -
             expected = 1 if byte_quota else 2
             assert sum(not result.is_error for result in results) == expected
             assert delivery.retained_count == expected
-            assert delivery.retained_bytes <= delivery.max_retained_bytes
+            retained_bytes = 0
             for result in results:
                 assert _size(result) <= 4096
                 if not result.is_error:
                     resource = await client.read_resource(
                         result.structured_content["uri"]
                     )
-                    assert (
-                        len(json.loads(_resource_text(resource))["output"]["rows"])
-                        == 9001
-                    )
+                    text = _resource_text(resource)
+                    byte_count = len(text.encode("utf-8"))
+                    assert result.structured_content["byte_count"] == byte_count
+                    assert len(json.loads(text)["output"]["rows"]) == 9001
+                    retained_bytes += byte_count
+            assert (
+                delivery.retained_bytes == retained_bytes <= delivery.max_retained_bytes
+            )
             await _assert_gcd(client)
         assert delivery.retained_count == delivery.retained_bytes == 0
 

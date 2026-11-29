@@ -261,7 +261,7 @@ def test_rational_map_coefficient_limit_is_owned_by_its_wire_boundary(
         )
         assert _evaluate(restored.components[0], (Fraction(2),)) == 2 * 10**127
     else:
-        with pytest.raises(ValidationError, match="exact decimal digit bound"):
+        with pytest.raises(ValidationError, match="128-digit bound"):
             RationalFunctionMap.model_validate_json(json.dumps(payload), strict=True)
 
 

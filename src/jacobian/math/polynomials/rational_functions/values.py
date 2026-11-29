@@ -4,6 +4,7 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
+from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS
 from jacobian._models import StrictModel, canonicalize_json_containers
 from jacobian.canonical import parse_canonical_integer
 from jacobian.math.polynomials._retained_fields import sparse_fields
@@ -28,12 +29,11 @@ def _raw_coefficient_bits(coefficient: object) -> int:
         for key in ("num", "den"):
             component = coefficient.get(key)
             if isinstance(component, str):
-                if (
-                    len(component.removeprefix("-"))
-                    > MAX_RATIONAL_FUNCTION_COEFFICIENT_DIGITS
-                ):
+                # Aggregate admission precedes validation of each fraction.
+                # The shared codec can price decimals beyond the host's int limit.
+                if len(component.removeprefix("-")) > MAX_CANONICAL_RATIONAL_DIGITS:
                     raise ValueError(
-                        "rational-map coefficient exceeds the exact decimal digit bound"
+                        "rational-map coefficient exceeds the exact scalar codec"
                     )
                 bits += abs(parse_canonical_integer(component)).bit_length() or 1
             elif type(component) is int:

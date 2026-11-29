@@ -53,7 +53,7 @@ def _run_factorization(
 POLYNOMIAL_INVARIANT_OPERATIONS = (
     MathTool(
         operation_id="polynomial.compute.gcd",
-        title="Compute a polynomial GCD and Bézout identity",
+        title="Compute a univariate polynomial GCD (greatest common divisor) and Bézout identity",
         description="Compute the monic GCD of two bounded univariate polynomials over QQ.",
         request_type=PolynomialGcdRequest,
         result_type=PolynomialGcdResult,

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections import deque
 
+import pytest
+from pydantic import ValidationError
+
 from jacobian.math.logic.automata.petri_nets import (
     Marking,
     PetriNet,
@@ -184,3 +187,35 @@ def test_witness_longer_than_replay_bound_is_incomplete() -> None:
     assert result.sequence is None
     assert result.incomplete_reasons == ("SEQUENCE_LIMIT",)
     assert result.explored_state_count == 1201
+
+
+@pytest.mark.parametrize("tokens", [(1, 0), (0, 1)])
+def test_decoded_reachability_obeys_identity_and_state_cut_laws(
+    tokens: tuple[int, int],
+) -> None:
+    net = _cycle_net()
+    source = Marking(tokens=tokens, net=net)
+    other = Marking(tokens=tokens[::-1])
+    identity = marking_reachability(net, source, Marking(tokens=tokens), max_states=4)
+    moved = marking_reachability(net, source, other, max_states=4)
+    assert identity.sequence is not None
+    for result, changes, code in (
+        (
+            identity,
+            {"sequence": None, "status": "UNREACHABLE"},
+            "reachability_identity",
+        ),
+        (moved, {"sequence": identity.sequence}, "reachability_empty_witness"),
+        (
+            moved,
+            {
+                "sequence": None,
+                "status": "INCOMPLETE",
+                "incomplete_reasons": ("STATE_LIMIT",),
+            },
+            "reachability_state_limit",
+        ),
+    ):
+        with pytest.raises(ValidationError) as caught:
+            type(result).model_validate(result.model_dump() | changes)
+        assert caught.value.errors()[0]["type"].endswith(code)

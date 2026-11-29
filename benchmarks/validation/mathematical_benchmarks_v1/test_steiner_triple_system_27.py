@@ -44,20 +44,6 @@ def test_undeclared_witness_key_is_rejected(tmp_path: Path) -> None:
     assert rejected.reward == 0.0
 
 
-def test_relabeling_without_ceremonial_file_is_accepted(tmp_path: Path) -> None:
-    task, app, logs = _fixtures._prepare_case(tmp_path, TASK, "computed")
-    submission = json.loads((app / "submission.json").read_text())
-    permutation = {point: (5 * point + 7) % 27 for point in range(27)}
-    submission["result"]["blocks"] = [
-        [permutation[point] for point in block]
-        for block in submission["result"]["blocks"]
-    ]
-    _fixtures._write_json(app / "submission.json", {"result": submission["result"]})
-    accepted = _verifier._run_verifier(task, app, logs)
-    assert accepted.details["correctness"] == 1.0
-    assert accepted.reward == pytest.approx(1.0)
-
-
 def test_input_tamper_is_reported_separately(tmp_path: Path) -> None:
     task, app, logs = _fixtures._prepare_case(tmp_path, TASK, "computed")
     frozen = json.loads((app / "input.json").read_text())

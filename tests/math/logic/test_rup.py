@@ -47,3 +47,18 @@ def test_three_literal_clauses_remain_correct_across_proof_steps() -> None:
                     formula, 3, proof, work_limit=1000, checkpoint=lambda: None
                 )
     require_rup_refutation(clauses, 3, proof, work_limit=1000, checkpoint=lambda: None)
+
+
+def test_complete_assignment_refutation_fits_the_replay_budget() -> None:
+    axis = tuple((-index, index) for index in range(1, 9))
+    source = tuple(product(*axis))
+    # Each clause rules out one assignment. Two clauses that differ only in
+    # their final sign resolve to their common prefix, down to the empty clause.
+    proof = "\n".join(
+        " ".join(map(str, (*prefix, 0)))
+        for width in reversed(range(len(axis)))
+        for prefix in product(*axis[:width])
+    )
+    require_rup_refutation(
+        source, len(axis), proof, work_limit=150_000, checkpoint=lambda: None
+    )

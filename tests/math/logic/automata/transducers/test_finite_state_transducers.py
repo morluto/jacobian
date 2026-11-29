@@ -373,19 +373,58 @@ class TestSubsequentialRun:
         assert result.cumulative_outputs == ((), (), (1, 0))
         assert result.final_output == (0,)
 
-    def test_run_result_size_bound_is_checked_before_trace_expansion(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        import jacobian.math.logic.automata.transducers.operations as kernels
-
-        monkeypatch.setattr(kernels, "MAX_FST_RUN_RESULT_SIZE", 1)
-        monkeypatch.setattr(
-            kernels,
-            "_transition_map",
-            lambda _transducer: pytest.fail("trace expansion began before admission"),
+    def test_run_admission_depends_on_the_traversed_path(self) -> None:
+        transducer = SubsequentialTransducer(
+            state_count=1,
+            input_alphabet_size=2,
+            output_alphabet_size=1,
+            initial_state=0,
+            transitions=(
+                SubseqTransition(source=0, target=0, input_symbol=0),
+                SubseqTransition(source=0, target=0, input_symbol=1, output=(0,) * 512),
+            ),
+            final_outputs=(SubseqFinalOutput(state=0),),
         )
+        for repetitions in (0, 1, 8, 9):
+            silent = run_subsequential(transducer, (0,) * repetitions)
+            assert silent.output == () and verify_subsequential_run(silent)
+            word = (1,) * repetitions
+            if repetitions <= 8:
+                active = run_subsequential(transducer, word)
+                assert active.output == (0,) * (512 * repetitions)
+            else:
+                with pytest.raises(
+                    OperationResourceAdmissionError, match="result word bound"
+                ):
+                    run_subsequential(transducer, word)
+                with pytest.raises(
+                    OperationResourceAdmissionError, match="result word bound"
+                ):
+                    verify_subsequential_run(silent.model_copy(update={"word": word}))
+
+    def test_run_bounds_retained_prefixes_on_a_word_with_admitted_output(self) -> None:
+        expansion = (31,) * 512
+        transducer = SubsequentialTransducer(
+            state_count=64,
+            input_alphabet_size=32,
+            output_alphabet_size=32,
+            initial_state=0,
+            transitions=tuple(
+                SubseqTransition(
+                    source=state,
+                    target=state,
+                    input_symbol=symbol,
+                    output=() if (state, symbol) == (0, 1) else expansion,
+                )
+                for state in range(64)
+                for symbol in range(32)
+            ),
+            final_outputs=(SubseqFinalOutput(state=0),),
+        )
+        # The output is exactly 4096 symbols. Repeating that prefix 505 times
+        # alongside the retained source exceeds the independent result-size budget.
         with pytest.raises(OperationResourceAdmissionError) as error:
-            run_subsequential(_flip(), (0,))
+            run_subsequential(transducer, (0,) * 8 + (1,) * 504)
         assert (
             error.value.errors()[0]["type"]
             == "finite_state_transducer.run_result_bytes_exceeded"

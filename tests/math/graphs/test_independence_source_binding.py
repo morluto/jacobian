@@ -709,30 +709,84 @@ def test_worker_rejects_suboptimal_claim_on_a_graph_with_leaves(
         solve_independence_number(request)
 
 
+def _cycle_labels(order: int, prefix: str) -> tuple[str, ...]:
+    # Place the earliest labels three apart to make a maximal set smaller
+    # than the alternating independent set on the cycle.
+    vertices = tuple(f"{prefix}{i:03}" for i in range(order))
+    early_positions = tuple(range(0, order, 3))
+    positions = (
+        *early_positions,
+        *(i for i in range(order) if i not in early_positions),
+    )
+    labels = dict(zip(positions, vertices, strict=True))
+    return tuple(labels[i] for i in range(order))
+
+
+@pytest.mark.parametrize(("order", "joined"), [(17, False), (125, False), (17, True)])
+def test_worker_checks_cycle_components_after_leaf_reduction(
+    order: int, joined: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cycles = [_cycle_labels(order, "a")]
+    if joined:
+        cycles.append(_cycle_labels(order, "b"))
+    vertices = tuple(vertex for cycle in cycles for vertex in cycle)
+    edges = [edge for cycle in cycles for edge in pairwise((*cycle, cycle[0]))]
+    claimed = tuple(vertex for cycle in cycles for vertex in cycle[::3])
+    expected = len(cycles) * (order // 2)
+    if joined:
+        vertices += ("hub", "leaf")
+        edges.extend((("leaf", "hub"), *((cycle[1], "hub") for cycle in cycles)))
+        claimed += ("leaf",)
+        expected += 1
+
+    graph = _graph(
+        tuple(sorted(vertices)), tuple(sorted((min(x, y), max(x, y)) for x, y in edges))
+    )
+    request = IndependenceNumberRequest(graph=graph)
+    genuine = solve_independence_number(request)
+    assert genuine.optimum_value == expected
+    assert verify_independence_number(genuine)
+    assert len(claimed) < expected
+    assert all(not set(edge).issubset(claimed) for edge in graph.edges)
+
+    payload = genuine.model_dump(mode="json", exclude={"graph"})
+    payload.update(
+        optimum_value=len(claimed),
+        incumbent_value=len(claimed),
+        lower_bound=len(claimed),
+        upper_bound=len(claimed),
+        witness_vertices=sorted(claimed),
+    )
+    monkeypatch.setattr(
+        z3_backend,
+        "run_bounded_process",
+        lambda *_args, **_kwargs: _completed(
+            stdout=encode_worker_result_frame(payload)
+        ),
+    )
+    with pytest.raises(OperationBackendError):
+        solve_independence_number(request)
+
+
 def test_explicit_verifier_proves_and_refutes_large_nonbipartite_optima(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    vertices = tuple(f"v{i:02}" for i in range(17))
-    # Place the first six labels three apart, so greedy selection leaves a
-    # maximal witness of size six. An odd cycle of order 17 has optimum eight.
-    greedy_positions = tuple(range(0, len(vertices), 3))
-    positions = (
-        *greedy_positions,
-        *(i for i in range(17) if i not in greedy_positions),
+    cycle = _cycle_labels(17, "v")
+    # A chord leaves the alternating witness feasible and forces a general
+    # nonbipartite check beyond the component and degree-two bounds.
+    edges = (*pairwise((*cycle, cycle[0])), (cycle[1], cycle[4]))
+    graph = _graph(
+        tuple(sorted(cycle)), tuple(sorted((min(x, y), max(x, y)) for x, y in edges))
     )
-    labels = dict(zip(positions, vertices, strict=True))
-    traversal = (*(labels[i] for i in range(17)), labels[0])
-    edges = tuple(sorted((min(x, y), max(x, y)) for x, y in pairwise(traversal)))
-    graph = _graph(vertices, edges)
     genuine = solve_independence_number(IndependenceNumberRequest(graph=graph))
-    assert genuine.optimum_value == len(vertices) // 2
+    assert genuine.optimum_value == len(cycle) // 2
     payload = genuine.model_dump(mode="json")
     payload.update(
         optimum_value=6,
         incumbent_value=6,
         lower_bound=6,
         upper_bound=6,
-        witness_vertices=vertices[:6],
+        witness_vertices=sorted(cycle[::3]),
     )
     claim = IndependenceNumberResult.model_validate_json(json.dumps(payload))
     with ThreadPoolExecutor(max_workers=2) as pool:

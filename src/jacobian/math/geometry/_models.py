@@ -16,9 +16,14 @@ from jacobian._exact import (
     CanonicalRational,
     require_bounded_rational,
 )
+from jacobian._execution import request_checkpoint
 from jacobian._flint import flint_workprec
 from jacobian._models import StrictModel
 from jacobian.canonical import format_canonical_integer
+from jacobian.math.geometry._predicates import (
+    circumradius_squared,
+    position_dependencies,
+)
 from jacobian.math.geometry.exact._models import PointConfiguration
 
 
@@ -110,7 +115,13 @@ def _check_witness_sorted_distinct(
         raise _validation_error("index_out_range", "index out of range")
 
 
-def _validate_general_position_points(
+def _points_to_fractions(
+    points: tuple[RationalPoint2D, ...],
+) -> list[tuple[Fraction, Fraction]]:
+    return [(p.x.as_fraction(), p.y.as_fraction()) for p in points]
+
+
+def _validate_configuration_points(
     points: tuple[RationalPoint2D, ...], num_points: int
 ) -> None:
     keys = tuple((p.x.num, p.x.den, p.y.num, p.y.den) for p in points)
@@ -1326,7 +1337,7 @@ class GeneralPositionResult(StrictModel):
 
     @model_validator(mode="after")
     def require_canonical(self) -> Self:
-        _validate_general_position_points(self.points, self.num_points)
+        _validate_configuration_points(self.points, self.num_points)
         _validate_general_position_witnesses(
             self.collinear_triples,
             self.concyclic_quadruples,
@@ -1334,6 +1345,18 @@ class GeneralPositionResult(StrictModel):
             self.has_concyclic_quadruple,
             len(self.points),
         )
+        _require_bounded_configuration(self.points)
+        _require_general_position_work_bound(self.points)
+        collinear, concyclic = position_dependencies(_points_to_fractions(self.points))
+        if collinear != tuple(
+            witness.indices for witness in self.collinear_triples
+        ) or concyclic != tuple(
+            witness.indices for witness in self.concyclic_quadruples
+        ):
+            raise _validation_error(
+                "configuration_witness_mismatch",
+                "witnesses must match the exact configuration",
+            )
         return self
 
     @classmethod
@@ -1420,21 +1443,25 @@ class CircumradiusProfileResult(StrictModel):
 
     @model_validator(mode="after")
     def require_canonical(self) -> Self:
-        keys = tuple((p.x.num, p.x.den, p.y.num, p.y.den) for p in self.points)
-        if len(keys) != len(set(keys)):
-            raise _validation_error(
-                "point_set_coordinates_unique", "point-set coordinates must be unique"
-            )
+        _validate_configuration_points(self.points, self.num_points)
         n = len(self.points)
-        if self.num_points != n:
-            raise _validation_error(
-                "num_points_len_points", "num_points must equal len(points)"
-            )
         if len(self.entries) != n * (n - 1) * (n - 2) // 6:
             raise _validation_error(
                 "entries_cover_c_n_triples", "entries must cover exactly C(n,3) triples"
             )
         _validate_circumradius_entries_basic(self.entries, n)
+        _require_bounded_configuration(self.points)
+        pts = _points_to_fractions(self.points)
+        for entry in self.entries:
+            request_checkpoint("during circumradius profile validation")
+            i, j, k = entry.indices
+            radius = entry.radius_squared
+            claimed = radius.as_fraction() if radius is not None else None
+            if claimed != circumradius_squared(pts[i], pts[j], pts[k]):
+                raise _validation_error(
+                    "circumradius_mismatch",
+                    "circumradius entries must match the source geometry",
+                )
         return self
 
     @classmethod

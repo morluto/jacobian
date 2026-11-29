@@ -393,11 +393,10 @@ def _enclosure_width(enclosure: DyadicClosedInterval) -> Fraction:
 
 
 def _leaf_contribution(
-    interval: ClosedRationalInterval,
+    width: Fraction,
     range_enclosure: DyadicClosedInterval,
     precision_bits: int,
 ) -> DyadicClosedInterval:
-    width = _interval_width(interval)
     lower = width * _dyadic_fraction(range_enclosure.lower)
     upper = width * _dyadic_fraction(range_enclosure.upper)
     return DyadicClosedInterval(
@@ -581,9 +580,20 @@ def _bind_partition(
         raise _validation_error(
             "a degenerate source interval requires its exact zero-measure leaf"
         )
+    source_width = _interval_width(source)
     for leaf in leaves:
         if isinstance(leaf, DefiniteIntegralDomainUnprovenLeaf):
             _bind_domain_failure_to_expression(result.expression, leaf.domain_failure)
+        elif isinstance(leaf, DefiniteIntegralEnclosedLeaf):
+            # Every midpoint step halves the source width. The retained range
+            # can be checked against its integral contribution without Arb.
+            width = source_width / (1 << len(leaf.path))
+            if leaf.contribution != _leaf_contribution(
+                width, leaf.range_enclosure, result.precision_bits
+            ):
+                raise _validation_error(
+                    "integral leaf contribution must be the outward-rounded scaled range"
+                )
 
 
 class DefiniteIntegralEnclosureResult(DefiniteIntegralEnclosureRequest):
@@ -622,6 +632,17 @@ class DefiniteIntegralEnclosureResult(DefiniteIntegralEnclosureRequest):
             raise _validation_error(
                 "BUDGET_EXHAUSTED requires filling the requested leaf budget"
             )
+        if self.outcome.enclosure != _summed_enclosure(
+            tuple(leaf.contribution for leaf in self.outcome.leaves),
+            self.precision_bits,
+        ):
+            raise _validation_error(
+                "integral enclosure must be the outward-rounded sum of leaf contributions"
+            )
+        if isinstance(self.outcome, DefiniteIntegralTargetMet) != _target_met(
+            self.outcome.enclosure, self.target_width
+        ):
+            raise _validation_error("integral status must agree with the target width")
         return self
 
     @classmethod
@@ -832,7 +853,7 @@ def _evaluate_integral_leaf(
         interval=interval,
         range_enclosure=range_enclosure,
         contribution=_leaf_contribution(
-            interval, range_enclosure, request.precision_bits
+            _interval_width(interval), range_enclosure, request.precision_bits
         ),
     )
     _require_deadline(deadline, "after leaf contribution construction")

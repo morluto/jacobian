@@ -14,6 +14,8 @@ from jacobian._execution import current_request_execution
 from jacobian._models import StrictModel
 from jacobian.canonical import format_canonical_integer
 from jacobian.math.combinatorics.discrepancy._coloring import (
+    _coloring_scores,
+    _exact_scan_work,
     maximum_imbalance,
     signed_set_sums,
 )
@@ -533,8 +535,7 @@ class DiscrepancyOptimumResult(StrictModel):
             optimal_discrepancy=optimal_discrepancy,
         )
 
-    @model_validator(mode="after")
-    def bind_optimum_to_coloring(self) -> Self:
+    def _require_coloring_score(self) -> None:
         if len(self.optimal_coloring) != self.set_system.ground_set_size:
             raise _validation_error(
                 "optimal_coloring_length_mismatch",
@@ -551,6 +552,24 @@ class DiscrepancyOptimumResult(StrictModel):
             raise _validation_error(
                 "optimal_coloring_score",
                 "optimal discrepancy must equal the maximum absolute set imbalance of its coloring",
+            )
+
+    @model_validator(mode="after")
+    def bind_optimum_to_coloring(self) -> Self:
+        self._require_coloring_score()
+        system = self.set_system
+        if (
+            self.optimal_discrepancy
+            and _exact_scan_work(system.ground_set_size, system.sets)
+            <= MAX_OPTIMUM_EXACT_ENUMERATION_WORK
+            and any(
+                score < self.optimal_discrepancy
+                for _, score in _coloring_scores(system.ground_set_size, system.sets)
+            )
+        ):
+            raise _validation_error(
+                "suboptimal_coloring",
+                "a coloring with lower imbalance exists in the retained set system",
             )
         return self
 

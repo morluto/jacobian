@@ -53,7 +53,6 @@ from jacobian.math.polynomials._models import (
     PolynomialResultantResult,
     PolynomialScalarValue,
     PolynomialSquareFreeDecompositionResult,
-    PolynomialSquareFreeFactor,
     PolynomialValue,
     _degree,
     _irreducible_factor_sort_key,
@@ -66,15 +65,11 @@ from jacobian.math.polynomials.values import (
     MAX_POLYNOMIAL_TERMS,
     RationalFunction,
     RationalPolynomial,
-    RationalPolynomialTerm,
-    SparseRationalPolynomial,
     require_polynomial_budget,
 )
 
 if TYPE_CHECKING:
     from sympy import Poly
-
-    from jacobian.math.polynomials._square_free import Plan as SquareFreePlan
 
 __all__ = [
     "derivative",
@@ -423,31 +418,6 @@ def _discriminant_component_digit_bound(polynomial: RationalPolynomial) -> int:
     return max(1, numerator_digits, denominator_result_digits)
 
 
-def _admit_square_free(polynomial: RationalPolynomial) -> SquareFreePlan:
-    from jacobian.math.polynomials._square_free import admit
-
-    return admit(polynomial)
-
-
-def _lift_square_free_polynomial(
-    polynomial: RationalPolynomial, dilation: int
-) -> RationalPolynomial:
-    if dilation == 1:
-        return polynomial
-    return RationalPolynomial(
-        variables=polynomial.variables,
-        polynomial=SparseRationalPolynomial(
-            terms=tuple(
-                RationalPolynomialTerm(
-                    coefficient=term.coefficient,
-                    exponents=(term.exponents[0] * dilation,),
-                )
-                for term in polynomial.polynomial.terms
-            )
-        ),
-    )
-
-
 def _admit_factorization(polynomial: RationalPolynomial) -> None:
     if len(polynomial.variables) != 1:
         raise _validation_error("factorization currently supports one variable over QQ")
@@ -625,48 +595,9 @@ def polynomial_square_free_decomposition(
 ) -> PolynomialSquareFreeDecompositionResult:
     """Compute the canonical square-free decomposition of a polynomial."""
 
-    admission = _run_admission(lambda: _admit_square_free(polynomial))
-    if admission.kind != "compact":
-        from jacobian.math.polynomials._square_free import compute
+    from jacobian.math.polynomials._square_free import admit, compute
 
-        return compute(admission)
-    dilation = admission.dilation
-    backend_source = polynomial
-    if dilation != 1:
-        leading, constant = polynomial.polynomial.terms
-        backend_source = RationalPolynomial(
-            variables=polynomial.variables,
-            polynomial=SparseRationalPolynomial(
-                terms=(
-                    RationalPolynomialTerm(
-                        coefficient=leading.coefficient, exponents=(1,)
-                    ),
-                    constant,
-                )
-            ),
-        )
-    source = rational_polynomial_to_sympy(backend_source)
-    coefficient, canonical_factors, reconstructed = square_free_decomposition(source)
-    factors = tuple(
-        PolynomialSquareFreeFactor(
-            factor=_lift_square_free_polynomial(
-                _result_polynomial(factor, polynomial.variables), dilation
-            ),
-            multiplicity=multiplicity,
-        )
-        for factor, multiplicity in sorted(canonical_factors, key=lambda item: item[1])
-    )
-    lifted_reconstruction = _lift_square_free_polynomial(
-        _result_polynomial(reconstructed, polynomial.variables), dilation
-    )
-    if lifted_reconstruction != polynomial:
-        raise RuntimeError("square-free exponent lifting did not reconstruct input")
-    return PolynomialSquareFreeDecompositionResult._from_kernel(
-        polynomial=polynomial,
-        coefficient=rational_from_sympy(coefficient),
-        factors=factors,
-        reconstructed=lifted_reconstruction,
-    )
+    return compute(_run_admission(lambda: admit(polynomial)))
 
 
 def polynomial_factorization(
@@ -676,7 +607,7 @@ def polynomial_factorization(
 
     _run_admission(lambda: _admit_factorization(polynomial))
     source = rational_polynomial_to_sympy(polynomial)
-    coefficient, canonical_factors, reconstructed = factorization(source)
+    coefficient, canonical_factors, _ = factorization(source)
     factors = tuple(
         sorted(
             (
@@ -693,7 +624,6 @@ def polynomial_factorization(
         polynomial=polynomial,
         coefficient=rational_from_sympy(coefficient),
         factors=factors,
-        reconstructed=_result_polynomial(reconstructed, polynomial.variables),
     )
 
 
@@ -741,7 +671,10 @@ def verify_polynomial_square_free_decomposition(
 ) -> bool:
     """Verify square-free factors and reconstruction against their source."""
 
-    if not isinstance(claim, PolynomialSquareFreeDecompositionResult):
+    if (
+        not isinstance(claim, PolynomialSquareFreeDecompositionResult)
+        or claim.reconstructed != claim.polynomial
+    ):
         return False
     try:
         return polynomial_square_free_decomposition(claim.polynomial) == claim
@@ -754,7 +687,10 @@ def verify_polynomial_square_free_decomposition(
 def verify_polynomial_factorization(claim: PolynomialFactorizationResult) -> bool:
     """Verify factorization claims against their retained source polynomial."""
 
-    if not isinstance(claim, PolynomialFactorizationResult):
+    if (
+        not isinstance(claim, PolynomialFactorizationResult)
+        or claim.reconstructed != claim.polynomial
+    ):
         return False
     try:
         return polynomial_factorization(claim.polynomial) == claim

@@ -143,12 +143,10 @@ def test_factorization_decoder_rejects_reversed_canonical_records() -> None:
     assert error.value.errors()[0]["type"] == "polynomial.invariant"
 
 
-@pytest.mark.parametrize("field", ("polynomial", "reconstructed"))
-def test_factorization_verifier_rejects_changed_source_or_reconstruction(
-    field: str,
-) -> None:
+def test_factorization_verifier_rejects_records_for_a_different_source() -> None:
     result = polynomial_factorization(_polynomial((20, 12, 1)))
-    forged = result.model_copy(update={field: _polynomial((21, 12, 1))})
+    other = _polynomial((21, 12, 1))
+    forged = result.model_copy(update={"polynomial": other, "reconstructed": other})
     decoded = PolynomialFactorizationResult.model_validate_json(
         forged.model_dump_json()
     )

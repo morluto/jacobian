@@ -1,4 +1,4 @@
-"""Compact square-free sources use a degree-one maintained backend kernel."""
+"""Exact square-free decomposition at the sparse polynomial boundaries."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
-from jacobian.math.polynomials import _sympy
 from jacobian.math.polynomials._models import PolynomialSquareFreeDecompositionResult
 from jacobian.math.polynomials.operations import (
     polynomial_square_free_decomposition,
@@ -83,30 +82,6 @@ def test_sparse_binomial_has_the_independently_known_decomposition(
     assert verify_polynomial_square_free_decomposition(decoded)
 
 
-def test_compact_boundary_really_runs_only_the_degree_one_backend(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[int] = []
-    backend = _sympy.polynomial_square_free_decomposition
-
-    def record_backend(source: Any) -> Any:
-        calls.append(source.degree())
-        return backend(source)
-
-    monkeypatch.setattr(_sympy, "polynomial_square_free_decomposition", record_backend)
-    source = _polynomial({(MAX_POLYNOMIAL_EXPONENT,): 1, (0,): -2})
-    result = polynomial_square_free_decomposition(source)
-    assert calls == [1]
-    assert result.reconstructed == source
-    assert (
-        PolynomialSquareFreeDecompositionResult.model_validate_json(
-            result.model_dump_json(), strict=True
-        )
-        == result
-    )
-    assert calls == [1]  # Serialization and strict decoding are structural only.
-
-
 def test_binomial_coefficient_normalization_has_bounded_growth() -> None:
     large = 10**256 - 1
     source = _polynomial({(MAX_POLYNOMIAL_EXPONENT,): Fraction(1, large), (0,): large})
@@ -153,20 +128,10 @@ def test_existing_general_boundary_preserves_the_declared_axes(
     assert verify_polynomial_square_free_decomposition(result)
 
 
-def test_multiplicity_limit_is_separate_from_source_degree(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_multiplicity_limit_is_separate_from_source_degree() -> None:
     result = polynomial_square_free_decomposition(_polynomial({(64,): 1}))
     assert result.factors[0].multiplicity == 64
     assert result.factors[0].factor == _polynomial({(1,): 1})
-    calls: list[int] = []
-    backend = _sympy.polynomial_square_free_decomposition
-
-    def record_backend(source: Any) -> Any:
-        calls.append(source.degree())
-        return backend(source)
-
-    monkeypatch.setattr(_sympy, "polynomial_square_free_decomposition", record_backend)
     for source in (_polynomial({(65,): 1}), _polynomial({(1, 65): 1}, ("y", "x"))):
         with pytest.raises(OperationResourceAdmissionError) as exc_info:
             polynomial_square_free_decomposition(source)
@@ -174,7 +139,6 @@ def test_multiplicity_limit_is_separate_from_source_degree(
             exc_info.value.errors()[0]["type"]
             == "polynomial.square_free_multiplicity_budget"
         )
-    assert not calls  # Reject the unrepresentable multiplicity before the kernel.
 
 
 @pytest.mark.parametrize("terms", ({}, {(0,): Fraction(-2, 3)}))
@@ -186,19 +150,15 @@ def test_degenerate_sources_remain_canonical(terms: dict[tuple[int, ...], Any]) 
     assert verify_polynomial_square_free_decomposition(result)
 
 
-@pytest.mark.parametrize(
-    "field", ("polynomial", "factor", "reconstructed", "multiplicity")
-)
+@pytest.mark.parametrize("field", ("factor", "multiplicity"))
 def test_structural_decoding_does_not_accept_forged_mathematics(field: str) -> None:
     result = polynomial_square_free_decomposition(_polynomial({(256,): 1, (0,): 1}))
     payload = result.model_dump()
     changed = _polynomial({(256,): 1, (0,): 2}).model_dump()
     if field == "factor":
         payload["factors"][0]["factor"] = changed
-    elif field == "multiplicity":
-        payload["factors"][0]["multiplicity"] = 2
     else:
-        payload[field] = changed
+        payload["factors"][0]["multiplicity"] = 2
     forged = PolynomialSquareFreeDecompositionResult.model_validate(
         payload, strict=True
     )
@@ -216,7 +176,9 @@ def test_unrepresentable_multiplicity_stays_a_structural_decode_error() -> None:
 def test_verifier_preserves_multiplicity_resource_refusal() -> None:
     result = polynomial_square_free_decomposition(_polynomial({(65,): 1, (0,): 1}))
     payload = result.model_dump()
-    payload["polynomial"] = _polynomial({(65,): 1}).model_dump()
+    payload["polynomial"] = payload["reconstructed"] = _polynomial(
+        {(65,): 1}
+    ).model_dump()
     claim = PolynomialSquareFreeDecompositionResult.model_validate(payload, strict=True)
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         verify_polynomial_square_free_decomposition(claim)

@@ -7,7 +7,7 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 from pydantic_core import PydanticCustomError
 
-from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS, CanonicalRational
+from jacobian._exact import CanonicalRational
 from jacobian._models import StrictModel
 
 
@@ -18,7 +18,6 @@ def _validation_error(reason: str, message: str) -> PydanticCustomError:
 
 
 MAX_DIM = 16
-MAX_PROJECTIVE_COORDINATE_DIGITS = MAX_CANONICAL_RATIONAL_DIGITS // 2
 
 
 class RationalProjectivePoint(StrictModel):
@@ -28,39 +27,22 @@ class RationalProjectivePoint(StrictModel):
         min_length=1, max_length=MAX_DIM + 1
     )
 
-    @model_validator(mode="after")
-    def require_structural_coordinates(self) -> Self:
-        return self
-
 
 class RationalPointConstructRequest(StrictModel):
     coordinates: tuple[CanonicalRational, ...] = Field(
         min_length=1,
         max_length=MAX_DIM + 1,
-        description=(
-            "Homogeneous coordinates whose rational components are at most "
-            "16,384 digits so every normalization ratio remains representable."
-        ),
+        description="Homogeneous coordinates with representable reduced normalization ratios.",
     )
 
 
 class StandardChartRequest(StrictModel):
-    point: RationalProjectivePoint = Field(
-        description=(
-            "A rational projective point whose coordinate components are at most "
-            "16,384 digits so every chart ratio remains representable."
-        )
-    )
+    point: RationalProjectivePoint
     chart_index: int = Field(ge=0)
 
 
 class ChartTransitionRequest(StrictModel):
-    point: RationalProjectivePoint = Field(
-        description=(
-            "A rational projective point whose coordinate components are at most "
-            "16,384 digits so every target-chart ratio remains representable."
-        )
-    )
+    point: RationalProjectivePoint
     chart_i: int = Field(ge=0)
     chart_j: int = Field(ge=0)
 
@@ -72,10 +54,28 @@ class RationalPointConstructResult(StrictModel):
     point: RationalProjectivePoint
     scale: CanonicalRational
 
+    @model_validator(mode="after")
+    def require_normalization(self) -> Self:
+        first = next((c for c in self.point.coordinates if c.num), None)
+        if self.scale.num == 0 or first is None or first.num != first.den:
+            raise _validation_error(
+                "invalid_normalization",
+                "scale must be nonzero and the first nonzero coordinate must be one",
+            )
+        return self
+
 
 class StandardChartResult(StrictModel):
-    affine_point: tuple[CanonicalRational, ...]
+    affine_point: tuple[CanonicalRational, ...] = Field(max_length=MAX_DIM)
     chart_index: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def require_chart_axis(self) -> Self:
+        if self.chart_index > len(self.affine_point):
+            raise _validation_error(
+                "invalid_chart_axis", "chart index exceeds the projective dimension"
+            )
+        return self
 
 
 class ChartTransitionResult(StrictModel):
@@ -109,4 +109,17 @@ class ChartTransitionResult(StrictModel):
                 "defined_transition_contain_every_target_chart",
                 "defined transition must contain every target-chart coordinate",
             )
+        if self.transition is None:
+            if self.chart_i == self.chart_j:
+                raise _validation_error(
+                    "outside_source_chart",
+                    "a point in its source chart cannot be outside the same chart",
+                )
+        elif self.chart_i != self.chart_j:
+            source_axis = self.chart_i - int(self.chart_i > self.chart_j)
+            if self.transition[source_axis].num == 0:
+                raise _validation_error(
+                    "source_chart_coordinate_zero",
+                    "the source coordinate must remain nonzero in the target chart",
+                )
         return self

@@ -2,59 +2,51 @@
 
 from __future__ import annotations
 
-from fractions import Fraction
+from math import gcd
 from typing import NoReturn
 
-from pydantic_core import PydanticCustomError
-
-from jacobian._exact import CanonicalRational
-from jacobian.canonical import format_canonical_integer
+from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS, CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.geometry.projective.coordinates._models import (
-    MAX_PROJECTIVE_COORDINATE_DIGITS,
+    MAX_DIM,
     ChartTransitionResult,
     RationalPointConstructResult,
     RationalProjectivePoint,
     StandardChartResult,
 )
 
-
-def _validation_error(reason: str, message: str) -> PydanticCustomError:
-    return PydanticCustomError(f"geometry.{reason}", message)
+_MAX_COMPONENT = 10**MAX_CANONICAL_RATIONAL_DIGITS - 1
 
 
-def _require_ratio_result_budget(
-    coordinates: tuple[CanonicalRational, ...],
-) -> None:
-    if any(
-        len(format_canonical_integer(abs(component))) > MAX_PROJECTIVE_COORDINATE_DIGITS
-        for coordinate in coordinates
-        for component in (coordinate.num, coordinate.den)
-    ):
-        raise _validation_error(
-            "projective_coordinate_components_exceed_digit_ratio",
-            "projective coordinate components exceed the "
-            f"{MAX_PROJECTIVE_COORDINATE_DIGITS:,}-digit ratio budget",
+def _first_nonzero(coordinates: tuple[CanonicalRational, ...]) -> CanonicalRational:
+    if not 1 <= len(coordinates) <= MAX_DIM + 1:
+        _reject(
+            "projective_coordinate_count", "invalid coordinate count", ("coordinates",)
         )
-
-
-def _admit_coordinates(coordinates: tuple[CanonicalRational, ...]) -> None:
-    try:
-        _require_ratio_result_budget(coordinates)
-    except PydanticCustomError as exc:
-        raise OperationDomainValidationError(
-            location=("request",), code=exc.type, message=exc.message()
-        ) from exc
-
-
-def _admit_nonzero_point(coordinates: tuple[CanonicalRational, ...]) -> None:
-    _admit_coordinates(coordinates)
-    if all(coordinate.as_fraction() == 0 for coordinate in coordinates):
+    pivot = None
+    for c in coordinates:
+        if (
+            not isinstance(c, CanonicalRational)
+            or type(c.num) is not int
+            or type(c.den) is not int
+            or not 0 < c.den <= _MAX_COMPONENT
+            or abs(c.num) > _MAX_COMPONENT
+            or gcd(c.num, c.den) != 1
+        ):
+            _reject(
+                "projective_coordinate_invalid",
+                "expected a bounded reduced rational",
+                ("coordinates",),
+            )
+        if pivot is None and c.num:
+            pivot = c
+    if pivot is None:
         _reject(
             "projective_point_least_nonzero_coordinate",
             "projective point must have at least one nonzero coordinate",
             ("coordinates",),
         )
+    return pivot
 
 
 def _reject(reason: str, message: str, location: tuple[str, ...]) -> NoReturn:
@@ -63,10 +55,35 @@ def _reject(reason: str, message: str, location: tuple[str, ...]) -> NoReturn:
     )
 
 
-def _rational(frac: Fraction) -> CanonicalRational:
-    return CanonicalRational(
-        num=frac.numerator,
-        den=frac.denominator,
+def _product(left: int, right: int) -> int:
+    # A product with fewer bits than the cap fits immediately. Resolve the
+    # boundary case by division before allocating the product.
+    if (
+        left.bit_length() + right.bit_length() >= _MAX_COMPONENT.bit_length()
+        and abs(left) > _MAX_COMPONENT // right
+    ):
+        _reject(
+            "projective_coordinate_components_exceed_digit_ratio",
+            "normalized coordinate exceeds the exact rational digit budget",
+            ("coordinates",),
+        )
+    return left * right
+
+
+def _ratio(value: CanonicalRational, pivot: CanonicalRational) -> CanonicalRational:
+    # Divide two reduced rationals and cancel both cross factors before multiplication.
+    g = gcd(value.num, pivot.num)
+    h = gcd(value.den, pivot.den)
+    num = _product(value.num // g, pivot.den // h)
+    den = _product(value.den // h, abs(pivot.num) // g)
+    return CanonicalRational(num=num if pivot.num > 0 else -num, den=den)
+
+
+def _affine(
+    coordinates: tuple[CanonicalRational, ...], chart: int
+) -> tuple[CanonicalRational, ...]:
+    return tuple(
+        _ratio(c, coordinates[chart]) for i, c in enumerate(coordinates) if i != chart
     )
 
 
@@ -74,21 +91,14 @@ def rational_projective_point(
     coordinates: tuple[CanonicalRational, ...],
 ) -> RationalPointConstructResult:
     """Canonicalize by scaling so first nonzero coordinate is 1."""
-    _admit_nonzero_point(coordinates)
-    coords = coordinates
-    for _i, c in enumerate(coords):
-        if c.as_fraction() != 0:
-            inv = Fraction(1, 1) / c.as_fraction()
-            scale = _rational(inv)
-            canonical = tuple(_rational(v.as_fraction() * inv) for v in coords)
-            return RationalPointConstructResult(
-                point=RationalProjectivePoint(coordinates=canonical),
-                scale=scale,
-            )
-    _reject(
-        "projective_point_nonzero",
-        "projective coordinates must not all be zero",
-        ("coordinates",),
+    pivot = _first_nonzero(coordinates)
+    return RationalPointConstructResult(
+        point=RationalProjectivePoint(
+            coordinates=tuple(_ratio(c, pivot) for c in coordinates)
+        ),
+        scale=CanonicalRational(
+            num=pivot.den if pivot.num > 0 else -pivot.den, den=abs(pivot.num)
+        ),
     )
 
 
@@ -97,25 +107,17 @@ def standard_chart(
 ) -> StandardChartResult:
     """Dehomogenize at the given chart index (divide by that coordinate)."""
     coords = point.coordinates
-    _admit_nonzero_point(coords)
-    if chart_index < 0 or chart_index >= len(coords):
+    _first_nonzero(coords)
+    if type(chart_index) is not int or not 0 <= chart_index < len(coords):
         _reject("chart_index_out_range", "chart_index out of range", ("chart_index",))
-    if coords[chart_index].as_fraction() == 0:
+    if coords[chart_index].num == 0:
         _reject(
             "chart_coordinate_nonzero",
             "chart coordinate must be nonzero",
             ("chart_index",),
         )
-    chart = chart_index
-    inv = Fraction(1, 1) / coords[chart].as_fraction()
-    affine = tuple(
-        _rational(coords[i].as_fraction() * inv)
-        for i in range(len(coords))
-        if i != chart
-    )
     return StandardChartResult(
-        affine_point=affine,
-        chart_index=chart,
+        affine_point=_affine(coords, chart_index), chart_index=chart_index
     )
 
 
@@ -124,34 +126,21 @@ def chart_transition(
 ) -> ChartTransitionResult:
     """Return the complete target-chart coordinates for the projective point."""
     coords = point.coordinates
-    _admit_nonzero_point(coords)
-    if chart_i < 0 or chart_j < 0 or chart_i >= len(coords) or chart_j >= len(coords):
+    _first_nonzero(coords)
+    if any(type(i) is not int or not 0 <= i < len(coords) for i in (chart_i, chart_j)):
         _reject(
             "chart_index_out_range", "chart index out of range", ("chart_i", "chart_j")
         )
-    if coords[chart_i].as_fraction() == 0:
+    if not coords[chart_i].num:
         _reject(
             "chart_i_coordinate_nonzero",
             "chart_i coordinate must be nonzero",
             ("chart_i",),
         )
-    xj = coords[chart_j].as_fraction()
-    if xj == 0:
-        return ChartTransitionResult(
-            status="OUTSIDE_TARGET_CHART",
-            transition=None,
-            chart_i=chart_i,
-            chart_j=chart_j,
-            projective_dimension=len(coords) - 1,
-        )
-    ratios = tuple(
-        _rational(coords[i].as_fraction() / xj)
-        for i in range(len(coords))
-        if i != chart_j
-    )
+    target = _affine(coords, chart_j) if coords[chart_j].num else None
     return ChartTransitionResult(
-        status="DEFINED",
-        transition=ratios,
+        status="OUTSIDE_TARGET_CHART" if target is None else "DEFINED",
+        transition=target,
         chart_i=chart_i,
         chart_j=chart_j,
         projective_dimension=len(coords) - 1,

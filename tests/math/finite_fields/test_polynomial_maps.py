@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from itertools import product
 from typing import Any
 
 import pytest
@@ -65,6 +66,7 @@ def test_complete_table_and_fibers_reuse_exact_slice_a_field_identity() -> None:
     assert all(
         target.presentation is polynomial_map.codomain for _, target in table.entries
     )
+    assert partition.table is table and collision.table is table
     assert sorted(len(sources) for _, sources in partition.fibers) == [1, 3]
     assert collision.left != collision.right
     assert (
@@ -223,52 +225,84 @@ def test_slice_b_values_reject_wrong_parent_and_incomplete_table() -> None:
     )
 
 
-def test_fibers_and_collisions_preserve_the_table_defining_invariants() -> None:
-    table = finite_map_table(_map(3))
+def _check_map_decisions(table: FiniteMapTable) -> None:
+    expected_by_source = {x.coordinates: y.coordinates for x, y in table.entries}
     partition = fiber_partition(table)
     collision = analyze_collisions(table)
+    permutation = analyze_permutation(table)
 
-    assert all(
-        sources == tuple(source for source, target in table.entries if target == image)
+    expected_fibers = {
+        image: tuple(x for x, y in expected_by_source.items() if y == image)
+        for image in expected_by_source.values()
+    }
+    assert {
+        image.coordinates: tuple(x.coordinates for x in sources)
         for image, sources in partition.fibers
+    } == expected_fibers
+    assert len(partition.fibers) == len(expected_fibers)
+    injective = len(expected_fibers) == len(table.entries)
+    assert (collision.status == "INJECTIVE") == injective
+    assert (permutation.status == "PERMUTATION") == injective
+    if injective:
+        assert len(permutation.inverse_entries) == len(table.entries)
+        assert {
+            y.coordinates: x.coordinates for y, x in permutation.inverse_entries
+        } == {y: x for x, y in expected_by_source.items()}
+    else:
+        assert collision.left is not None and collision.right is not None
+        assert collision.left != collision.right and collision.image is not None
+        assert (
+            expected_by_source[collision.left.coordinates]
+            == collision.image.coordinates
+        )
+        assert (
+            expected_by_source[collision.right.coordinates]
+            == collision.image.coordinates
+        )
+
+
+def test_exhaustive_four_element_maps_and_single_row_substitutions() -> None:
+    field = finite_field(2, (1, 1, 1))
+    elements = tuple(
+        element(field, coordinates) for coordinates in product(range(2), repeat=2)
     )
-    assert collision.left is not None
-    assert collision.right is not None
-    assert collision.image is not None
-    assert all(
-        target == collision.image
-        for source, target in table.entries
-        if source in (collision.left, collision.right)
-    )
-    assert type(table).model_validate_json(table.model_dump_json()) == table
-    assert type(partition).model_validate_json(partition.model_dump_json()) == partition
-    assert type(collision).model_validate_json(collision.model_dump_json()) == collision
-
-
-def test_slice_b_reuses_one_table_for_fiber_and_certificate_handoff() -> None:
-    polynomial_map = _map(3)
-    table = finite_map_table(polynomial_map)
-    partition = fiber_partition(table)
-    collision = analyze_collisions(table)
-
-    assert partition.table is table
-    assert collision.table is table
+    images = set()
+    for coefficients in product(elements, repeat=4):
+        table = finite_map_table(
+            finite_polynomial_map(finite_polynomial(field, coefficients))
+        )
+        images.add(tuple(y.coordinates for _, y in table.entries))
+        _check_map_decisions(table)
+        for index, (x, y) in enumerate(table.entries):
+            for other in elements:
+                if other == y:
+                    continue
+                entries = list(table.entries)
+                entries[index] = (x, other)
+                changed = FiniteMapTable(map=table.map, entries=tuple(entries))
+                for consume in (
+                    fiber_partition,
+                    analyze_collisions,
+                    analyze_permutation,
+                ):
+                    with pytest.raises(OperationDomainValidationError) as error:
+                        consume(changed)
+                    assert (
+                        error_code(error.value)
+                        == "finite_field.finite_map_table_targets_match_bound_polynomial"
+                    )
+    assert len(images) == len(elements) ** len(elements)
 
 
 @pytest.mark.parametrize(
     "consumer", [fiber_partition, analyze_collisions, analyze_permutation]
 )
-@pytest.mark.parametrize("mutation", ["target", "polynomial"])
-def test_consumers_authenticate_the_supplied_polynomial_table(
+def test_consumers_reject_tables_bound_to_a_different_polynomial(
     consumer: Callable[[FiniteMapTable], object],
-    mutation: str,
 ) -> None:
     table = finite_map_table(_map(2))
     payload = table.model_dump(mode="json")
-    if mutation == "target":
-        payload["entries"][1][1] = payload["entries"][0][1]
-    else:
-        payload["map"]["polynomial"]["coefficients"] = [payload["entries"][0][0]]
+    payload["map"]["polynomial"]["coefficients"] = [payload["entries"][0][0]]
     candidate = FiniteMapTable.model_validate_json(json.dumps(payload))
 
     with pytest.raises(OperationDomainValidationError) as error:
@@ -303,6 +337,7 @@ def test_serialized_producer_tables_enter_every_consumer(
 ) -> None:
     table = finite_map_table(_map(*exponents))
     candidate = FiniteMapTable.model_validate_json(table.model_dump_json())
+    assert candidate == table
     for consumer in (fiber_partition, analyze_collisions, analyze_permutation):
         result = consumer(candidate)
         assert result == consumer(table)
@@ -312,6 +347,7 @@ def test_serialized_producer_tables_enter_every_consumer(
 def test_serialized_fiber_partition_is_explicitly_verifiable() -> None:
     partition = fiber_partition(finite_map_table(_map(3)))
     decoded = type(partition).model_validate_json(partition.model_dump_json())
+    assert decoded == partition
     assert verify_fiber_partition(decoded)
 
     forged = partition.model_dump(mode="json")
@@ -323,6 +359,7 @@ def test_serialized_fiber_partition_is_explicitly_verifiable() -> None:
 def test_serialized_collision_is_explicitly_verifiable() -> None:
     collision = analyze_collisions(finite_map_table(_map(3)))
     decoded = type(collision).model_validate_json(collision.model_dump_json())
+    assert decoded == collision
     assert verify_collisions(decoded)
 
     forged = collision.model_dump(mode="json")
@@ -334,6 +371,7 @@ def test_serialized_collision_is_explicitly_verifiable() -> None:
 def test_serialized_permutation_is_explicitly_verifiable() -> None:
     permutation = analyze_permutation(finite_map_table(_map(2)))
     decoded = type(permutation).model_validate_json(permutation.model_dump_json())
+    assert decoded == permutation
     assert verify_permutation(decoded)
 
     forged = permutation.model_dump(mode="json")

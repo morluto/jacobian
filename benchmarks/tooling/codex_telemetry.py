@@ -26,6 +26,8 @@ _PARAMETER_ERROR_CODES = frozenset(
 _RESOURCE_READ_TOOL_NAMES = frozenset(
     {"resources/read", "resources.read", "resources_read"}
 )
+_TERMINAL_FAILURE_STATUSES = frozenset({"CANCELLED", "ERROR", "TIMEOUT"})
+_CALL_FAILURE_STATUSES = _TERMINAL_FAILURE_STATUSES | {"error", "failed"}
 
 
 @dataclass
@@ -121,10 +123,7 @@ def _mcp_resource_read_failed(item: Mapping[str, Any]) -> bool:
     result = item.get("result")
     status = item.get("status")
     return bool(
-        (
-            isinstance(status, str)
-            and status in {"error", "failed", "CANCELLED", "ERROR", "TIMEOUT"}
-        )
+        (isinstance(status, str) and status in _CALL_FAILURE_STATUSES)
         or item.get("error")
         or (
             isinstance(result, Mapping)
@@ -353,7 +352,7 @@ def _record_describe_and_attempt(
             if (
                 successful
                 and response is not None
-                and response.get("kind") in {None, "operation"}
+                and response.get("kind") in (None, "operation")
                 and isinstance(requested_operation_id, str)
                 and isinstance(inspected_operation, Mapping)
                 and inspected_operation.get("operation_id") == requested_operation_id
@@ -517,11 +516,18 @@ def _mcp_call_failed(
     item: Mapping[str, Any],
     result: object,
     response: Mapping[str, Any] | None,
-    status: object,
 ) -> bool:
+    status = item.get("status")
     execution = response.get("execution") if isinstance(response, Mapping) else None
+    execution_status = (
+        execution.get("status") if isinstance(execution, Mapping) else None
+    )
     return bool(
-        (isinstance(status, str) and status in {"error", "failed"})
+        (isinstance(status, str) and status in _CALL_FAILURE_STATUSES)
+        or (
+            isinstance(execution_status, str)
+            and execution_status in _TERMINAL_FAILURE_STATUSES
+        )
         or item.get("error")
         or (
             isinstance(result, Mapping)
@@ -529,14 +535,6 @@ def _mcp_call_failed(
         )
         or (
             isinstance(response, Mapping) and isinstance(response.get("error"), Mapping)
-        )
-        or (
-            isinstance(execution, Mapping)
-            and execution.get("status") in {"CANCELLED", "ERROR", "TIMEOUT"}
-        )
-        or (
-            isinstance(item.get("status"), str)
-            and item["status"] in {"CANCELLED", "ERROR", "TIMEOUT"}
         )
     )
 
@@ -688,8 +686,7 @@ def _process_mcp_tool_call(
     telemetry.mcp_call_signatures[_mcp_call_signature(tool, arguments)] += 1
     result = item.get("result")
     response = structured_response or text_response
-    status = item.get("status")
-    failed = _mcp_call_failed(item, result, response, status)
+    failed = _mcp_call_failed(item, result, response)
     _record_describe_and_attempt(
         telemetry,
         tool,

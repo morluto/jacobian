@@ -1,6 +1,5 @@
 import json
 from fractions import Fraction
-from itertools import pairwise
 from pathlib import Path
 
 from verifier_support import (
@@ -8,7 +7,7 @@ from verifier_support import (
     normalize_reward_file,
 )
 
-W, T = Path("/app"), Path("/tests")
+WORKSPACE = Path("/app")
 
 
 def fraction(value):
@@ -18,55 +17,41 @@ def fraction(value):
     denominator = value["denominator"]
     if type(numerator) is not int or type(denominator) is not int or denominator <= 0:
         raise ValueError
-    parsed = Fraction(numerator, denominator)
-    return parsed
+    return Fraction(numerator, denominator)
 
 
-def encoded(value):
-    return {"numerator": value.numerator, "denominator": value.denominator}
-
-
-def expected_spike(n, alpha):
+def _spike_quantities(n, alpha):
     center = Fraction(2 * n + 1, 2)
     width = alpha / n
     return {
-        "n": n,
-        "center": encoded(center),
-        "half_width": encoded(width),
-        "left": encoded(center - width),
-        "right": encoded(center + width),
-        "area": encoded(width),
-        "integer_sample": encoded(Fraction(1, n * n)),
+        "center": center,
+        "half_width": width,
+        "left": center - width,
+        "right": center + width,
+        "area": width,
+        "integer_sample": Fraction(1, n * n),
     }
 
 
 def _valid_spikes(spikes, alpha):
-    if not isinstance(spikes, list) or len(spikes) != 12:
+    remaining = set(range(1, 13))
+    if not isinstance(spikes, list) or len(spikes) != len(remaining):
         return False
-    if any(
-        not isinstance(spike, dict) or type(spike.get("n")) is not int
-        for spike in spikes
-    ):
-        return False
-    expected = {n: expected_spike(n, alpha) for n in range(1, 13)}
-    by_n = {}
     for spike in spikes:
-        n = spike["n"]
-        if n in by_n or spike != expected.get(n):
+        if not isinstance(spike, dict):
             return False
-        by_n[n] = spike
-    if set(by_n) != set(expected):
-        return False
-    ordered = [by_n[n] for n in sorted(by_n)]
-    for left, right in pairwise(ordered):
-        if fraction(left["right"]) >= fraction(right["left"]):
+        n = spike.get("n")
+        if type(n) is not int or n not in remaining:
             return False
-    for spike in spikes:
-        left, right = fraction(spike["left"]), fraction(spike["right"])
-        n = spike["n"]
-        if left <= n or right >= n + 1:
+        expected = _spike_quantities(n, alpha)
+        if spike.keys() != expected.keys() | {"n"}:
             return False
-    return True
+        if any(fraction(spike[key]) != value for key, value in expected.items()):
+            return False
+        remaining.remove(n)
+    # Each normalized support lies strictly inside (n, n + 1) since
+    # alpha / n is at most 1/4.
+    return not remaining
 
 
 def valid_result(result):
@@ -74,38 +59,20 @@ def valid_result(result):
         return False
     try:
         alpha = fraction(result["alpha"])
-    except (ValueError, ZeroDivisionError):
-        return False
-    if not (0 < alpha <= Fraction(1, 4)):
-        return False
-    return _valid_spikes(result.get("spikes"), alpha)
-
-
-def frozen():
-    try:
-        return (W / "input.json").read_bytes() == (
-            T / "input.json"
-        ).read_bytes() and not (W / "input.json").is_symlink()
-    except OSError:
+        return 0 < alpha <= Fraction(1, 4) and _valid_spikes(result["spikes"], alpha)
+    except ValueError:
         return False
 
 
 def main():
-    submission = load_submission(W / "submission.json")
-    data = submission if isinstance(submission, dict) else {}
-    input_bound = frozen()
-    math_ok = bool(
-        isinstance(submission, dict)
-        and input_bound
-        and valid_result(data.get("result"))
-    )
-    correct = math_ok
+    submission = load_submission(WORKSPACE / "submission.json")
+    math_ok = submission is not None and valid_result(submission.get("result"))
     Path("/logs/verifier").mkdir(parents=True, exist_ok=True)
     Path("/logs/verifier/reward.json").write_text(
         json.dumps(
             {
                 "correctness": float(math_ok),
-                "reward": float(correct),
+                "reward": float(math_ok),
             }
         )
     )

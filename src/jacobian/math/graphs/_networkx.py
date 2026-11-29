@@ -180,13 +180,6 @@ def graph_from_graph6(encoded: str) -> nx.Graph[Any]:
     return graph
 
 
-def graph6_canonical_bytes(graph: nx.Graph[Any]) -> bytes:
-    """Return headerless graph6 bytes without NetworkX's trailing newline."""
-
-    encoded = bytes(nx.to_graph6_bytes(graph, header=False))
-    return encoded[:-1] if encoded.endswith(b"\n") else encoded
-
-
 def graph_value(graph: nx.Graph[Any]) -> SimpleUndirectedGraph:
     """Canonicalize a transient NetworkX graph as an immutable graph value."""
 

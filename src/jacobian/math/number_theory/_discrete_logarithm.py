@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Literal, Self
 
 from pydantic import Field, StrictInt, model_validator
@@ -62,12 +63,12 @@ class DiscreteLogarithmResult(StrictModel):
         return self
 
 
-def _least_exponent(base: int, target: int, modulus: int) -> int | None:
+def _power_orbit(base: int, modulus: int) -> Iterator[int]:
+    """Visit consecutive powers until every reachable residue has been seen."""
     value = checkpoint = 1
     next_checkpoint = 1
     for exponent in range(modulus):
-        if value == target:
-            return exponent
+        yield value
         value = value * base % modulus
         if value == checkpoint:
             # Multiplication is deterministic, so every later residue has
@@ -77,7 +78,6 @@ def _least_exponent(base: int, target: int, modulus: int) -> int | None:
             # Doubling the window eventually spans the entire periodic tail.
             checkpoint = value
             next_checkpoint = 2 * next_checkpoint + 1
-    return None
 
 
 def _compute(request: DiscreteLogarithmRequest) -> DiscreteLogarithmResult:
@@ -92,7 +92,14 @@ def _compute(request: DiscreteLogarithmRequest) -> DiscreteLogarithmResult:
             code="number_theory.base_and_target_must_be_less_than_the_modulus",
             message="base and target must be less than the modulus",
         )
-    exponent = _least_exponent(request.base, request.target, request.modulus)
+    exponent = next(
+        (
+            index
+            for index, value in enumerate(_power_orbit(request.base, request.modulus))
+            if value == request.target
+        ),
+        None,
+    )
     return DiscreteLogarithmResult(
         status="UNSOLVABLE" if exponent is None else "SOLVED",
         base=request.base,

@@ -1,5 +1,7 @@
 """Power orbits in finite multiplicative monoids, including nonunits."""
 
+from itertools import islice
+
 import pytest
 from pydantic import ValidationError
 
@@ -7,6 +9,7 @@ from jacobian.math.number_theory._discrete_logarithm import (
     DISCRETE_LOGARITHM_OPERATION,
     DiscreteLogarithmRequest,
     DiscreteLogarithmResult,
+    _power_orbit,
 )
 
 
@@ -49,3 +52,20 @@ def test_decoded_outcomes_bind_the_residue_axis_and_bounded_witness(
         "number_theory.discrete_logarithm_residue_range",
         "number_theory.discrete_logarithm_invalid_witness",
     }
+
+
+@pytest.mark.parametrize("base", [0, 1, 999_999, 500_000])
+def test_short_orbit_ends_within_its_preperiod_and_cycle_bound(base: int) -> None:
+    modulus = 1_000_000
+    first_visits = set()
+    value = 1
+    while value not in first_visits:
+        first_visits.add(value)
+        value = value * base % modulus
+    # A doubling window that starts in the cycle and spans a full period
+    # appears within four times the number of distinct residues.
+    limit = 4 * len(first_visits)
+    orbit = list(islice(_power_orbit(base, modulus), limit + 1))
+    assert len(orbit) <= limit
+    assert set(orbit) == first_visits
+    assert orbit == [pow(base, index, modulus) for index in range(len(orbit))]

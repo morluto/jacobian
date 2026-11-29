@@ -261,6 +261,40 @@ def test_shape_validation_and_zero_cone_has_no_proper_exposure() -> None:
     assert domain_error.value.errors()[0]["type"] == "matrix.shape_mismatch"
 
 
+def test_native_system_checks_equality_count_before_reading_its_entries() -> None:
+    zero = _q(0)
+    count = MAX_SEMIDEFINITE_EQUALITIES + 1
+    source = RationalSemidefiniteSystem(order=0, matrices=(), rhs=()).model_copy(
+        update={"matrices": (_matrix([]),) * count, "rhs": (zero,) * count}
+    )
+    with pytest.raises(ValidationError) as exc:
+        SemidefiniteFaceReductionRequest.model_validate(
+            {"system": source, "multipliers": ()}
+        )
+    assert exc.value.errors()[0]["type"] == "semidefinite.face_equality_envelope"
+
+
+@pytest.mark.parametrize("wrap", (list, tuple, iter))
+def test_full_equality_axis_is_admitted(
+    wrap: Callable[[Iterable[object]], object],
+) -> None:
+    count = MAX_SEMIDEFINITE_EQUALITIES
+    zero = _q(0)
+    req = SemidefiniteFaceReductionRequest.model_validate(
+        {
+            "system": {
+                "order": 0,
+                "matrices": wrap(repeat(_matrix([]), count)),
+                "rhs": wrap(repeat(zero, count)),
+            },
+            "multipliers": wrap(repeat(zero, count)),
+        }
+    )
+    assert (
+        len(req.system.matrices) == len(req.system.rhs) == len(req.multipliers) == count
+    )
+
+
 @pytest.mark.parametrize("wrap", (list, tuple, iter))
 @pytest.mark.parametrize("axis", ("matrices", "rhs", "multipliers"))
 def test_equality_count_has_the_same_bound_for_every_input_axis(
@@ -322,14 +356,20 @@ def test_raw_matrix_axes_are_bounded_before_nested_parsing(
     assert exc.value.errors()[0]["type"] == "semidefinite.face_cell_envelope"
 
 
+@pytest.mark.parametrize("native_matrices", (False, True))
 @pytest.mark.parametrize("wrap", (tuple, iter))
 def test_matrix_cells_are_counted_across_nested_sequences(
     wrap: Callable[[Iterable[object]], object],
+    native_matrices: bool,
 ) -> None:
     zero = _q(0)
-    matrices = wrap(
-        {"entries": wrap(wrap(repeat(zero, 128)) for _ in range(128))} for _ in range(9)
-    )
+    entries = ((zero,) * 128,) * 128
+    if native_matrices:
+        matrices = wrap(repeat(RationalMatrix(entries=entries), 9))
+    else:
+        matrices = wrap(
+            {"entries": wrap(wrap(row) for row in entries)} for _ in range(9)
+        )
     with pytest.raises(ValidationError) as exc:
         SemidefiniteFaceReductionRequest.model_validate(
             {"system": {"order": 1, "matrices": matrices, "rhs": ()}, "multipliers": ()}
@@ -337,19 +377,26 @@ def test_matrix_cells_are_counted_across_nested_sequences(
     assert exc.value.errors()[0]["type"] == "semidefinite.face_cell_envelope"
 
 
+@pytest.mark.parametrize("large_matrix_entry", (False, True))
 @pytest.mark.parametrize("typed_system", (False, True))
 def test_typed_and_mapping_sources_charge_the_same_rational_digits(
     typed_system: bool,
+    large_matrix_entry: bool,
 ) -> None:
+    huge, zero = _q(10**32000), _q(0)
+    entry, rhs = (huge, zero) if large_matrix_entry else (zero, huge)
+    matrix = RationalMatrix(entries=((entry,),))
     source = RationalSemidefiniteSystem(
-        order=0,
-        matrices=(_matrix([]),) * 250,
-        rhs=(_q(10**32000),) * 250,
+        order=1, matrices=(matrix,) * 250, rhs=(rhs,) * 250
     )
     raw = (
         source
         if typed_system
-        else {"order": 0, "matrices": source.matrices, "rhs": iter(source.rhs)}
+        else {
+            "order": 1,
+            "matrices": ({"entries": matrix.entries} for matrix in source.matrices),
+            "rhs": iter(source.rhs),
+        }
     )
     with pytest.raises(ValidationError) as exc:
         SemidefiniteFaceReductionRequest.model_validate(

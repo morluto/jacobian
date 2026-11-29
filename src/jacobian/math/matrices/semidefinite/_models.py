@@ -119,6 +119,8 @@ class _FaceInputBudget:
 
     def system(self, value: object) -> object:
         if isinstance(value, RationalSemidefiniteSystem):
+            if max(len(value.matrices), len(value.rhs)) > MAX_SEMIDEFINITE_EQUALITIES:
+                raise _equality_error()
             if len(value.matrices) * value.order**2 > self.cells:
                 raise _cell_error()
             for matrix in value.matrices:

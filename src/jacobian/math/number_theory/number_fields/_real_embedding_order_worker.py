@@ -3,23 +3,18 @@
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Any, Literal
 
-from jacobian._exact import CanonicalRational
 from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian.canonical import parse_canonical_integer
-from jacobian.math.number_theory.algebraic_numbers.real import RationalIsolatingInterval
 from jacobian.math.number_theory.number_fields._real_embedding_order_protocol import (
     SelectedImageWorkerComplete,
     SelectedImageWorkerError,
     SelectedImageWorkerRequest,
 )
-
-
-def _normalize_minimal_polynomial(polynomial: Any) -> Any:
-    _denominator, integral = polynomial.clear_denoms(convert=True)
-    _content, primitive = integral.primitive()
-    return -primitive if primitive.LC() < 0 else primitive
+from jacobian.math.number_theory.number_fields._selected_image import (
+    IsolationError,
+    isolate_selected_image,
+)
 
 
 def compute_selected_image_isolation(
@@ -40,124 +35,28 @@ def compute_selected_image_isolation(
         root_index=request.real_root_index,
     )
 
-    coefficients = [
-        sympy.Rational(Fraction(coefficient))
-        for coefficient in request.value_coefficients_descending
-    ]
-    while len(coefficients) > 1 and coefficients[-1] == 0:
-        coefficients.pop()
-    value = algebraic_field.new(coefficients)
-
-    if value == algebraic_field.zero:
-        return SelectedImageWorkerComplete(
-            kind="complete",
-            order="EQ",
-            isolating_interval=RationalIsolatingInterval(
-                lower=CanonicalRational(num=0, den=1),
-                upper=CanonicalRational(num=0, den=1),
-                interval_type="SINGLETON",
+    # In descending degree order, trailing zeros encode powers of the generator.
+    value = algebraic_field.new(
+        [
+            algebraic_field.dom.convert(Fraction(coefficient))
+            for coefficient in request.value_coefficients_descending
+        ]
+    )
+    try:
+        order, interval = isolate_selected_image(
+            algebraic_field,
+            value,
+            field_degree=field.degree,
+            height_bound=parse_canonical_integer(
+                request.minimal_polynomial_coefficient_bound
             ),
         )
-
-    descending = list(value.to_list())
-    if len(descending) == 1:
-        rational = Fraction(
-            int(descending[0].numerator), int(descending[0].denominator)
-        )
-        order: Literal["LT", "GT"] = "LT" if rational < 0 else "GT"
-        rational_interval = RationalIsolatingInterval(
-            lower=CanonicalRational(
-                num=rational.numerator,
-                den=rational.denominator,
-            ),
-            upper=CanonicalRational(
-                num=rational.numerator,
-                den=rational.denominator,
-            ),
-            interval_type="SINGLETON",
-        )
-        return SelectedImageWorkerComplete(
-            kind="complete",
-            order=order,
-            isolating_interval=rational_interval,
-        )
-
-    image = algebraic_field.to_sympy(value)
-    variable = sympy.Symbol("image")
-    minimal_polynomial = _normalize_minimal_polynomial(
-        sympy.minpoly(image, variable, polys=True)
-    )
-    if minimal_polynomial.degree() > field.degree:
+    except IsolationError as exc:
         return SelectedImageWorkerError(
-            kind="error",
-            reason="over_degree_polynomial",
-            message="SymPy returned an over-degree selected-image polynomial",
-        )
-    actual_height = max(
-        abs(int(coefficient)) for coefficient in minimal_polynomial.all_coeffs()
-    )
-    coefficient_bound = parse_canonical_integer(
-        request.minimal_polynomial_coefficient_bound
-    )
-    if actual_height > coefficient_bound:
-        return SelectedImageWorkerError(
-            kind="error",
-            reason="polynomial_height_exceeded",
-            message="selected-image polynomial exceeded its admitted height bound",
-        )
-
-    real_roots = minimal_polynomial.real_roots(radicals=False)
-    matches = tuple(
-        index
-        for index, root in enumerate(real_roots)
-        if minimal_polynomial.same_root(root, image)
-    )
-    if len(matches) != 1:
-        return SelectedImageWorkerError(
-            kind="error",
-            reason="isolation_not_unique",
-            message="exact selected-image isolation did not identify one real root",
-        )
-
-    constant = abs(int(minimal_polynomial.TC()))
-    if constant == 0:
-        return SelectedImageWorkerError(
-            kind="error",
-            reason="zero_root_polynomial",
-            message="a nonzero field element received a zero-root minimal polynomial",
-        )
-    height = max(
-        abs(int(coefficient)) for coefficient in minimal_polynomial.all_coeffs()
-    )
-    epsilon = sympy.Rational(constant, 2 * (constant + height))
-    intervals = minimal_polynomial.intervals(eps=epsilon)
-    (lower, upper), _multiplicity = intervals[matches[0]]
-    lower_fraction = Fraction(int(lower.p), int(lower.q))
-    upper_fraction = Fraction(int(upper.p), int(upper.q))
-    if upper_fraction < 0:
-        final_order: Literal["LT", "GT"] = "LT"
-    elif lower_fraction > 0:
-        final_order = "GT"
-    else:
-        return SelectedImageWorkerError(
-            kind="error",
-            reason="sign_not_established",
-            message="selected-image isolation did not establish a strict sign",
+            kind="error", reason=exc.reason, message=str(exc)
         )
     return SelectedImageWorkerComplete(
-        kind="complete",
-        order=final_order,
-        isolating_interval=RationalIsolatingInterval(
-            lower=CanonicalRational(
-                num=lower_fraction.numerator,
-                den=lower_fraction.denominator,
-            ),
-            upper=CanonicalRational(
-                num=upper_fraction.numerator,
-                den=upper_fraction.denominator,
-            ),
-            interval_type="SINGLETON" if lower_fraction == upper_fraction else "OPEN",
-        ),
+        kind="complete", order=order, isolating_interval=interval
     )
 
 

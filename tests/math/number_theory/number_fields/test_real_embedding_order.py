@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from fractions import Fraction
+from time import monotonic
 
 import pytest
 from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
+from jacobian._execution import request_execution
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.number_theory.number_fields import (
     SimpleNumberFieldElement,
@@ -70,27 +73,43 @@ def _binding(
     )
 
 
-def test_same_abstract_element_has_opposite_sign_at_two_real_embeddings(
-    sqrt_two_records: tuple[
-        RealNumberFieldEmbeddingRecord, RealNumberFieldEmbeddingRecord
-    ],
+@pytest.mark.parametrize("deadline_bound", (False, True))
+@pytest.mark.parametrize("degree, coefficient", ((2, -2), (2, 1), (4, Fraction(-3, 2))))
+def test_scaled_generator_power_is_isolated_at_each_real_root(
+    deadline_bound: bool, degree: int, coefficient: int | Fraction
 ) -> None:
-    negative, positive = sqrt_two_records
-    alpha = _element(negative.embedding.presentation, 0, 1)
-    zero = _element(negative.embedding.presentation, 0, 0)
-
-    negative_order = compare_real_embedding_elements(
-        _binding(alpha, negative), _binding(zero, negative)
-    )
-    positive_order = compare_real_embedding_elements(
-        _binding(alpha, positive), _binding(zero, positive)
-    )
-
-    assert negative_order.order == "LT"
-    assert negative_order.difference_enclosure.upper.as_fraction() < 0
-    assert positive_order.order == "GT"
-    assert positive_order.difference_enclosure.lower.as_fraction() > 0
-    assert negative_order.difference.element == positive_order.difference.element
+    field = _field("1", *(("0",) * (degree - 1)), "-2")
+    scaled = _element(field, *((0,) * (degree - 1)), coefficient)
+    zero = _element(field, *((0,) * degree))
+    real_records = [
+        record
+        for record in embeddings(field).records
+        if isinstance(record, RealNumberFieldEmbeddingRecord)
+    ]
+    assert [record.embedding.root.real_root_index for record in real_records] == [0, 1]
+    for record in real_records:
+        now = monotonic()
+        with (
+            request_execution(now, outer_deadline=now + 60)
+            if deadline_bound
+            else nullcontext()
+        ):
+            result = compare_real_embedding_elements(
+                _binding(scaled, record), _binding(zero, record)
+            )
+        low = result.difference_enclosure.lower.as_fraction()
+        high = result.difference_enclosure.upper.as_fraction()
+        assert result.difference.element == scaled
+        # For alpha**degree = 2, (c * alpha**(degree-1))**degree is rational.
+        power = coefficient**degree * 2 ** (degree - 1)
+        if (coefficient > 0) == (record.embedding.root.real_root_index == 1):
+            assert (
+                result.order == "GT" and low > 0 and low**degree < power < high**degree
+            )
+        else:
+            assert (
+                result.order == "LT" and high < 0 and high**degree < power < low**degree
+            )
 
 
 def test_exact_quotient_equality_does_not_depend_on_the_selected_embedding(

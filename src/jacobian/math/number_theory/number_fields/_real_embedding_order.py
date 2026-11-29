@@ -24,6 +24,10 @@ from jacobian.math.number_theory.number_fields._real_embedding_order_process imp
 from jacobian.math.number_theory.number_fields._real_embedding_order_protocol import (
     SelectedImageWorkerRequest,
 )
+from jacobian.math.number_theory.number_fields._selected_image import (
+    _rational_component_digits,
+    isolate_selected_image,
+)
 from jacobian.math.number_theory.number_fields.values import (
     MAX_NUMBER_FIELD_ISOLATOR_COMPONENT_DIGITS,
     MAX_SIMPLE_NUMBER_FIELD_ELEMENT_DIGITS,
@@ -112,10 +116,6 @@ def _decimal_digits_from_bits(bits: int) -> int:
     return (max(bits, 1) * 30_103) // 100_000 + 1
 
 
-def _canonical_rational(value: Fraction) -> CanonicalRational:
-    return CanonicalRational.from_integer_ratio(value.numerator, value.denominator)
-
-
 def _element_from_fractions(
     presentation: SimpleNumberFieldPresentation,
     coordinates: tuple[Fraction, ...],
@@ -123,15 +123,8 @@ def _element_from_fractions(
     return SimpleNumberFieldElement(
         presentation=presentation,
         coefficients_ascending=tuple(
-            _canonical_rational(coordinate) for coordinate in coordinates
+            CanonicalRational.from_fraction(coordinate) for coordinate in coordinates
         ),
-    )
-
-
-def _rational_component_digits(value: Fraction) -> int:
-    return max(
-        len(format_canonical_integer(abs(value.numerator))),
-        len(format_canonical_integer(abs(value.denominator))),
     )
 
 
@@ -424,84 +417,6 @@ def recognize_real_embedding_binding(
     return recognize_real_embedding_record(binding.embedding_record)
 
 
-def _normalize_minimal_polynomial(polynomial: Any) -> Any:
-    _denominator, integral = polynomial.clear_denoms(convert=True)
-    _content, primitive = integral.primitive()
-    return -primitive if primitive.LC() < 0 else primitive
-
-
-def _isolate_in_process(
-    context: RecognizedRealEmbeddingContext,
-    value: Any,
-    admission: RealEmbeddingDifferenceAdmission,
-) -> tuple[SimpleNumberFieldRealOrder, RationalIsolatingInterval]:
-    """In-process SymPy isolation (no deadline boundary)."""
-
-    import sympy
-
-    image = context.algebraic_field.to_sympy(value)
-    variable = sympy.Symbol("image")
-    minimal_polynomial = _normalize_minimal_polynomial(
-        sympy.minpoly(image, variable, polys=True)
-    )
-    if minimal_polynomial.degree() > context.presentation.degree:
-        raise RuntimeError("SymPy returned an over-degree selected-image polynomial")
-    actual_height = max(
-        abs(int(coefficient)) for coefficient in minimal_polynomial.all_coeffs()
-    )
-    if actual_height > admission.minimal_polynomial_coefficient_bound:
-        raise RuntimeError(
-            "selected-image polynomial exceeded its admitted height bound"
-        )
-
-    real_roots = minimal_polynomial.real_roots(radicals=False)
-    matches = tuple(
-        index
-        for index, root in enumerate(real_roots)
-        if minimal_polynomial.same_root(root, image)
-    )
-    if len(matches) != 1:
-        raise RuntimeError(
-            "exact selected-image isolation did not identify one real root"
-        )
-
-    constant = abs(int(minimal_polynomial.TC()))
-    if constant == 0:
-        raise RuntimeError(
-            "a nonzero field element received a zero-root minimal polynomial"
-        )
-    height = max(
-        abs(int(coefficient)) for coefficient in minimal_polynomial.all_coeffs()
-    )
-    epsilon = sympy.Rational(constant, 2 * (constant + height))
-    intervals = minimal_polynomial.intervals(eps=epsilon)
-    (lower, upper), _multiplicity = intervals[matches[0]]
-    lower_fraction = Fraction(int(lower.p), int(lower.q))
-    upper_fraction = Fraction(int(upper.p), int(upper.q))
-    if upper_fraction < 0:
-        order: SimpleNumberFieldRealOrder = "LT"
-    elif lower_fraction > 0:
-        order = "GT"
-    else:
-        raise RuntimeError("selected-image isolation did not establish a strict sign")
-    if any(
-        _rational_component_digits(endpoint)
-        > MAX_NUMBER_FIELD_ISOLATOR_COMPONENT_DIGITS
-        for endpoint in (lower_fraction, upper_fraction)
-    ):
-        raise RuntimeError(
-            "selected-image isolator exceeded its admitted component bound"
-        )
-    return (
-        order,
-        RationalIsolatingInterval(
-            lower=_canonical_rational(lower_fraction),
-            upper=_canonical_rational(upper_fraction),
-            interval_type="SINGLETON" if lower_fraction == upper_fraction else "OPEN",
-        ),
-    )
-
-
 def isolate_backend_real_value(
     context: RecognizedRealEmbeddingContext,
     value: Any,
@@ -515,36 +430,16 @@ def isolate_backend_real_value(
     runs in-process for direct callers and tests.
     """
 
-    if value == context.algebraic_field.zero:
-        zero = _canonical_rational(Fraction(0))
-        return (
-            "EQ",
-            RationalIsolatingInterval(
-                lower=zero,
-                upper=zero,
-                interval_type="SINGLETON",
-            ),
-        )
-
-    descending = list(value.to_list())
-    if len(descending) == 1:
-        rational = Fraction(
-            int(descending[0].numerator), int(descending[0].denominator)
-        )
-        canonical = _canonical_rational(rational)
-        return (
-            "LT" if rational < 0 else "GT",
-            RationalIsolatingInterval(
-                lower=canonical,
-                upper=canonical,
-                interval_type="SINGLETON",
-            ),
-        )
-
+    descending = value.to_list()
     execution = current_request_execution()
     deadline = execution.deadline if execution is not None else None
-    if deadline is None:
-        return _isolate_in_process(context, value, admission)
+    if len(descending) <= 1 or deadline is None:
+        return isolate_selected_image(
+            context.algebraic_field,
+            value,
+            field_degree=context.presentation.degree,
+            height_bound=admission.minimal_polynomial_coefficient_bound,
+        )
 
     value_coefficients_descending = tuple(
         f"{int(coefficient.numerator)}/{int(coefficient.denominator)}"
@@ -557,12 +452,7 @@ def isolate_backend_real_value(
         value_coefficients_descending=value_coefficients_descending,
         minimal_polynomial_coefficient_bound=coefficient_bound,
     )
-    from jacobian.math.number_theory.number_fields._real_embedding_order_protocol import (
-        SELECTED_IMAGE_WORKER_RESPONSE_ADAPTER,
-    )
-
-    raw = run_selected_image_worker(request, deadline=deadline)
-    response = SELECTED_IMAGE_WORKER_RESPONSE_ADAPTER.validate_python(raw, strict=True)
+    response = run_selected_image_worker(request, deadline=deadline)
     if response.kind == "error":
         raise RuntimeError(response.message)
     return response.order, response.isolating_interval

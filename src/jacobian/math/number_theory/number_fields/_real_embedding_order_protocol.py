@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, StrictInt, TypeAdapter
 
@@ -44,7 +44,9 @@ class SelectedImageWorkerError(StrictModel):
     message: str
 
 
-SelectedImageWorkerResponse = SelectedImageWorkerComplete | SelectedImageWorkerError
+SelectedImageWorkerResponse = Annotated[
+    SelectedImageWorkerComplete | SelectedImageWorkerError, Field(discriminator="kind")
+]
 
 SELECTED_IMAGE_WORKER_RESPONSE_ADAPTER: TypeAdapter[SelectedImageWorkerResponse] = (
     TypeAdapter(SelectedImageWorkerResponse)

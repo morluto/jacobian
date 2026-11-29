@@ -354,6 +354,8 @@ _MeasurementOutcome = Annotated[Literal[-1, 1], _MeasurementInteger]
 class StabilizerMeasurementBranch(StrictModel):
     """One exact binary measurement branch and its compact post-state."""
 
+    model_config = ConfigDict(revalidate_instances="always")
+
     outcome: _MeasurementOutcome
     probability_numerator: Annotated[Literal[1], _MeasurementInteger]
     probability_denominator: Annotated[Literal[2], _MeasurementInteger]

@@ -214,3 +214,47 @@ def test_measurement_rejects_nonhermitian_observable() -> None:
             _state(_pauli(register, (0,), (1,))),
             _pauli(register, (1,), (0,), phase=1),
         )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("probability_denominator", 3), ("probability_numerator", True), ("outcome", 1.0)],
+)
+def test_outer_result_admits_only_exact_native_branch_values(
+    field: str, value: object
+) -> None:
+    register = QubitRegister(qubit_ids=("q",))
+    result = stabilizer_state_measure_pauli(
+        _state(_pauli(register, (0,), (1,))), _pauli(register, (1,), (0,))
+    )
+    assert result.positive_branch is not None
+    branch = result.positive_branch.model_copy(update={field: value})
+    with pytest.raises(ValidationError):
+        StabilizerStatePauliMeasurementResult(
+            status="UNIFORM_BINARY",
+            source_state=result.source_state,
+            observable=result.observable,
+            positive_branch=branch,
+            negative_branch=result.negative_branch,
+        )
+
+
+def test_branch_inherits_the_signed_product_of_two_anticommuting_rows() -> None:
+    register = QubitRegister(qubit_ids=("q0", "q1"))
+    z0 = _pauli(register, (0, 0), (1, 0))
+    z1 = _pauli(register, (0, 0), (0, 1), 2)
+    xx = _pauli(register, (1, 1), (0, 0))
+    source = _state(z0, z1)
+    result = stabilizer_state_measure_pauli(source, xx)
+    decoded = StabilizerStatePauliMeasurementResult.model_validate_json(
+        result.model_dump_json()
+    )
+    _assert_branch_projectors(decoded, source)
+    payload = result.model_dump(mode="json")
+    # Both source rows anticommute with XX. Their product -ZZ survives.
+    payload["positive_branch"]["state"] = _state(
+        xx, _pauli(register, (0, 0), (1, 1))
+    ).model_dump(mode="json")
+    with pytest.raises(ValidationError) as exc:
+        StabilizerStatePauliMeasurementResult.model_validate_json(json.dumps(payload))
+    assert exc.value.errors()[0]["type"] == "stabilizer.measurement_uniform_projection"

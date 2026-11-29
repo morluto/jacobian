@@ -1,11 +1,9 @@
 """Tests for polynomial support geometry operations."""
 
 import json
-import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from fractions import Fraction
-from types import SimpleNamespace
 from typing import TypedDict
 
 import pytest
@@ -46,19 +44,20 @@ def test_malformed_convex_membership_is_typed_backend_failure() -> None:
     assert caught.value.reason is BackendFailureReason.INVALID_OUTPUT
 
 
-def test_impossible_flint_rank_is_typed_backend_failure(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("rank", [-1, 3, False, True, 1.75, "1"])
+def test_newton_polytope_rejects_inexact_backend_rank(
+    monkeypatch: pytest.MonkeyPatch, rank: object
 ) -> None:
+    source = _polynomial((_term(1, [1, 0]), _term(1, [0, 1]), _term(1, [0, 0])), VARS)
+    assert newton_polytope(source).affine_dimension == 2
+
     class FakeMatrix:
-        def __init__(self, _matrix: object) -> None:
-            pass
+        def rank(self) -> object:
+            return rank
 
-        def rank(self) -> int:
-            return -1
-
-    monkeypatch.setitem(sys.modules, "flint", SimpleNamespace(fmpz_mat=FakeMatrix))
+    monkeypatch.setattr("flint.fmpz_mat", lambda _: FakeMatrix())
     with pytest.raises(OperationBackendError) as caught:
-        support_operations._matrix_rank([[1]])
+        newton_polytope(source)
     assert caught.value.reason is BackendFailureReason.INVALID_OUTPUT
 
 

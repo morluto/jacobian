@@ -438,12 +438,9 @@ def _matrix_rank(matrix: list[list[int]]) -> int:
     except (ImportError, ModuleNotFoundError) as exc:
         raise OperationBackendError(BackendFailureReason.INITIALIZATION) from exc
     try:
-        raw_rank = fmpz_mat(matrix).rank()
-        if type(raw_rank) is not int:
-            raw_rank = int(raw_rank)
-        rank = raw_rank
-        if not 0 <= rank <= min(len(matrix), len(matrix[0])):
-            raise ValueError("FLINT returned an impossible matrix rank")
+        rank = fmpz_mat(matrix).rank()
+        if type(rank) is not int or not 0 <= rank <= min(len(matrix), len(matrix[0])):
+            raise ValueError("FLINT returned an invalid exact matrix rank")
         return rank
     except OperationBackendError:
         raise

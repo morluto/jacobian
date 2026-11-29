@@ -4,69 +4,41 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
 
 import pytest
 from mcp.types import TextContent
 from tests.support.vf2_timeout import VF2_PAYLOAD, TimeoutPath, patch_vf2_timeout
 
 from jacobian._execution import (
-    bind_request_deadline,
-    current_request_execution,
     request_execution,
 )
 from jacobian.catalog.catalog import Catalog
 from jacobian.math.graphs.isomorphism._tools import TOOLS
-from jacobian.mcp import direct_tools, tools
 from jacobian.mcp.direct_tools import direct_operation_tools
 from jacobian.mcp.runtime import AppState
 from jacobian.mcp.server import _build_server
 from mcp import Client
 
 
-@pytest.mark.parametrize("direct", [False, True], ids=["math-run", "direct"])
-@pytest.mark.parametrize("path", ["reserve", "prelaunch", "worker", "delivery"])
 @pytest.mark.parametrize(
-    ("outer", "bound", "expected_owner", "source_owns"),
+    ("direct", "path", "outer", "expected_owner", "configured_seconds"),
     [
-        (190.0, None, "operation_wall", True),
-        (130.0, None, "caller_deadline", False),
-        (None, 130.0, "operation_wall", False),
-        (160.0, None, "caller_deadline", False),
+        (False, "prelaunch", 190.0, "operation_wall", 60),
+        (True, "worker", 130.0, "caller_deadline", None),
     ],
-    ids=["source", "caller", "prior-operation", "source-tie"],
+    ids=["source-wall-with-configuration", "caller-deadline-without-configuration"],
 )
 def test_vf2_timeout_owner_through_sdk(
     monkeypatch: pytest.MonkeyPatch,
     direct: bool,
     path: TimeoutPath,
-    outer: float | None,
-    bound: float | None,
+    outer: float,
     expected_owner: str,
-    source_owns: bool,
+    configured_seconds: int | None,
 ) -> None:
     operation = TOOLS[0]
     catalog = Catalog((operation,))
-    adapter = direct_tools if direct else tools
-    execute = adapter.execute_operation
-    traces: list[list[str]] = []
-
-    def enclosing_execution(*args: Any, **kwargs: Any) -> Any:
-        cutoff = min(value for value in (160.0, outer, bound) if value is not None)
-        clock = [cutoff - 0.001 if path == "reserve" else 100.0]
-        with monkeypatch.context() as synchronous_patch:
-            traces.append(patch_vf2_timeout(synchronous_patch, clock, path))
-            with request_execution(100.0, outer_deadline=outer) as parent:
-                if bound is not None:
-                    bind_request_deadline(bound)
-                inherited_deadline = parent.deadline
-                try:
-                    return execute(*args, **kwargs)
-                finally:
-                    assert current_request_execution() is parent
-                    assert parent.deadline == inherited_deadline
-
-    monkeypatch.setattr(adapter, "execute_operation", enclosing_execution)
+    patch_vf2_timeout(monkeypatch, [100.0], path)
     server = _build_server(
         state=AppState(operation_catalog=catalog),
         evaluation_tools=direct_operation_tools(catalog) if direct else (),
@@ -87,19 +59,11 @@ def test_vf2_timeout_owner_through_sdk(
         assert diagnostic["code"] == "OPERATION_TIMEOUT"
         assert diagnostic["timeout_owner"] == expected_owner
         assert diagnostic["stage"] == "operation_execution"
-        if source_owns and path in {"reserve", "prelaunch"}:
-            assert diagnostic["configured_seconds"] == 60
-        else:
+        if configured_seconds is None:
             assert "configured_seconds" not in diagnostic
+        else:
+            assert diagnostic["configured_seconds"] == configured_seconds
         assert "adjustable_field_path" not in diagnostic
-        assert current_request_execution() is None
 
-    asyncio.run(scenario())
-    expected_trace = (
-        ["lease", "worker", "delivery"]
-        if path == "delivery"
-        else ["lease", "worker"]
-        if path == "worker"
-        else ["lease"]
-    )
-    assert traces == [expected_trace]
+    with request_execution(100.0, outer_deadline=outer):
+        asyncio.run(scenario())

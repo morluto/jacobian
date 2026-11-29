@@ -101,6 +101,9 @@ distinguishes structured-output validation from mathematical correctness.
 MCP does not require certificates. Return exact values directly; include a
 source-bound witness only when it serves the operation's mathematical purpose.
 
+Progress reports from a worker can be coalesced while the transport is busy.
+[Progress bridge states and invariants](../explanation/mcp-progress.md)
+
 ## Execution deadlines
 
 Exact mathematical operations may legitimately run for minutes or longer.

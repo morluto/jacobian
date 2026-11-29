@@ -11,18 +11,12 @@ from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase, FuncMetad
 from mcp.shared.tool_name_validation import validate_tool_name
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
+from jacobian._models import StrictModel
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.catalog import Catalog
 from jacobian.catalog.models import MathTool
-from jacobian.dispatch import (
-    execute_operation,
-)
-from jacobian.mcp.runtime import AppState, _authorize
-from jacobian.mcp.tools import (
-    _operation_error_boundary,
-    _request_cancellation,
-    run_with_mcp_progress,
-)
+from jacobian.mcp.invocation import run_mcp_operation
+from jacobian.mcp.runtime import AppState
 
 _FIXED_TOOL_NAMES = frozenset({"math.find", "math.run"})
 
@@ -64,31 +58,9 @@ def _direct_operation_tool(
         *,
         ctx: Context[AppState, Any],
     ) -> CallToolResult:
-        _authorize(ctx)
-        cancellation = _request_cancellation(ctx)
-        with _operation_error_boundary(operation_id):
-
-            def project(
-                _operation_id: str, result: Any, _started: float
-            ) -> CallToolResult:
-                structured_content = result.model_dump(mode="json", by_alias=True)
-                content = encode_strict_json(structured_content).decode("utf-8")
-                return CallToolResult(
-                    content=[TextContent(type="text", text=content)],
-                    structured_content=structured_content,
-                )
-
-            return await run_with_mcp_progress(
-                lambda progress_sink: execute_operation(
-                    operation_id,
-                    payload,
-                    catalog,
-                    projector=project,
-                    cancellation_signal=cancellation,
-                    progress_sink=progress_sink,
-                ),
-                ctx,
-            )
+        return await run_mcp_operation(
+            operation_id, payload, ctx, projector=_direct_result, catalog=catalog
+        )
 
     metadata = FuncMetadata(
         arg_model=_direct_argument_model(operation),
@@ -111,6 +83,17 @@ def _direct_operation_tool(
             idempotent_hint=True,
             open_world_hint=False,
         ),
+    )
+
+
+def _direct_result(
+    _operation_id: str, result: StrictModel, _started: float
+) -> CallToolResult:
+    structured_content = result.model_dump(mode="json", by_alias=True)
+    content = encode_strict_json(structured_content).decode("utf-8")
+    return CallToolResult(
+        content=[TextContent(type="text", text=content)],
+        structured_content=structured_content,
     )
 
 

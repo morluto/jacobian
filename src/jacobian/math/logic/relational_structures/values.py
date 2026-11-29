@@ -18,6 +18,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, StrictInt, StringConstraints, model_validator
 from pydantic_core import PydanticCustomError
 
+from jacobian._execution import request_checkpoint
 from jacobian._models import StrictModel, canonicalize_json_containers
 
 MAX_RELATIONAL_CARRIER = 64
@@ -177,6 +178,37 @@ class FiniteRelationalStructure(StrictModel):
                         "label 0..carrier_size-1",
                     )
         return self
+
+
+def _induced_tables(
+    source: FiniteRelationalStructure, inclusion: tuple[int, ...]
+) -> tuple[tuple[tuple[int, ...], ...], ...]:
+    """Restrict the relations and canonically relabel them in the selected order."""
+    labels = {label: position for position, label in enumerate(inclusion)}
+    tables = []
+    for table in source.relation_tables:
+        rows = []
+        for index, row in enumerate(table):
+            if index % 4096 == 0:
+                request_checkpoint(
+                    "during induced relational substructure construction"
+                )
+            if all(value in labels for value in row):
+                rows.append(tuple(labels[value] for value in row))
+        tables.append(tuple(sorted(rows)))
+    return tuple(tables)
+
+
+def _preserves_relations(
+    source: FiniteRelationalStructure,
+    target_tables: tuple[set[tuple[int, ...]], ...],
+    mapping: tuple[int, ...],
+) -> bool:
+    return all(
+        tuple(mapping[value] for value in row) in images
+        for table, images in zip(source.relation_tables, target_tables, strict=True)
+        for row in table
+    )
 
 
 class RelationalCarrierMap(StrictModel):

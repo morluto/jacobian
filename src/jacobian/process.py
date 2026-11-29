@@ -17,9 +17,11 @@ conversion to a typed mathematical result.
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -27,7 +29,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -755,29 +757,53 @@ def _resource_limited_command(
     return [prlimit, *options, "--", *command], True
 
 
-def _kill_process_tree(
-    process: subprocess.Popen[bytes],
-    platform_tools: ProcessPlatformTools | None = None,
-) -> None:
-    """Best-effort termination of a worker and every descendant it created."""
+class _WorkerProcessTree:
+    """Own the worker's process group across the coordinator and pipe readers."""
 
-    if os.name == "posix":
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        return
+    def __init__(
+        self, process: subprocess.Popen[bytes], tools: ProcessPlatformTools | None
+    ) -> None:
+        self._process = process
+        self._tools = tools
+        self._group_id: int | None = process.pid
+        self._lock = threading.Lock()
 
-    taskkill = (
-        platform_tools.taskkill_executable if platform_tools is not None else None
-    )
-    if taskkill is not None:  # pragma: no cover - exercised in cross-platform CI
-        subprocess.run(
-            [taskkill, "/PID", str(process.pid), "/T", "/F"],
-            check=False,
-            capture_output=True,
-        )
-        return
+    def kill(self) -> None:
+        if os.name == "posix":
+            with self._lock:
+                if self._group_id is None or self._process.returncode is not None:
+                    return
+                try:
+                    os.killpg(self._group_id, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # Darwin reports EPERM for a group containing only its
+                    # zombie leader. Reap it and probe for any remaining group.
+                    if sys.platform != "darwin":
+                        raise
+                    try:
+                        os.getpgid(self._process.pid)
+                    except ProcessLookupError:
+                        # NOTE_EXIT can precede a successful nonblocking wait.
+                        self._process.wait()
+                    else:
+                        raise
+                    with suppress(ProcessLookupError):
+                        os.killpg(self._group_id, 0)
+                        raise
+                self._group_id = None
+            return
 
-    process.kill()  # pragma: no cover - defensive fallback
+        taskkill = self._tools.taskkill_executable if self._tools is not None else None
+        if taskkill is not None:  # pragma: no cover - exercised in cross-platform CI
+            subprocess.run(
+                [taskkill, "/PID", str(self._process.pid), "/T", "/F"],
+                check=False,
+                capture_output=True,
+            )
+        else:
+            self._process.kill()  # pragma: no cover - defensive fallback
 
 
 def _require_process_pipe(
@@ -803,10 +829,9 @@ def _capture_stream(
     stream: BinaryIO,
     *,
     limit: int,
-    process: subprocess.Popen[bytes],
+    tree: _WorkerProcessTree,
     captured: bytearray,
     exceeded: threading.Event,
-    platform_tools: ProcessPlatformTools | None = None,
 ) -> None:
     total = 0
     read_chunk = getattr(stream, "read1", stream.read)
@@ -817,7 +842,7 @@ def _capture_stream(
             captured.extend(chunk[:remaining])
             if total > limit:
                 exceeded.set()
-                _kill_process_tree(process, platform_tools)
+                tree.kill()
                 return
     except (OSError, ValueError):
         # The coordinator may close the pipe after killing descendants that
@@ -831,7 +856,6 @@ def _apply_post_start_limits(
     process: subprocess.Popen[bytes],
     resource_limits: ProcessResourceLimits | None,
     limits_applied_before_exec: bool,
-    platform_tools: ProcessPlatformTools | None,
 ) -> None:
     """Apply resource limits after exec when prlimit wrapping was not used."""
 
@@ -841,12 +865,53 @@ def _apply_post_start_limits(
         or limits_applied_before_exec
     ):
         return
+    _apply_resource_limits(process, resource_limits)
+
+
+class _MonitorOutcome(StrEnum):
+    EXITED = "EXITED"
+    TIMED_OUT = "TIMED_OUT"
+    CANCELLED = "CANCELLED"
+
+
+def _worker_exited(process: subprocess.Popen[bytes], timeout: float) -> bool:
+    """Observe exit while the leader's PID still reserves the process-group ID."""
+    if process.returncode is not None:
+        return True
+    if hasattr(os, "waitid"):
+        # WNOWAIT leaves the exit status for the coordinator after group cleanup.
+        if os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+            return True
+        time.sleep(min(timeout, 0.01))
+        return False
+    if (
+        sys.platform != "linux"
+        and sys.platform != "win32"
+        and hasattr(select, "kqueue")
+    ):
+        with closing(select.kqueue()) as events:
+            watch = select.kevent(
+                process.pid,
+                filter=select.KQ_FILTER_PROC,
+                flags=select.KQ_EV_ADD,
+                fflags=select.KQ_NOTE_EXIT,
+            )
+            notices = events.control([watch], 1, timeout)
+        if notices and notices[0].flags & select.KQ_EV_ERROR:
+            # An already exited, unreaped child may be absent from kqueue.
+            error = notices[0].data
+            if error != errno.ESRCH:
+                raise OSError(error, os.strerror(error))
+        return bool(notices)
+    if os.name == "posix":
+        raise RuntimeError("POSIX worker needs non-reaping child exit observation")
+    # Windows has no reaping: Popen keeps its process handle open until the
+    # Popen object is collected, so the PID stays reserved for the tree kill.
     try:
-        _apply_resource_limits(process, resource_limits)
-    except (OSError, ValueError):
-        _kill_process_tree(process, platform_tools)
-        process.wait()
-        raise
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
 
 
 def _monitor_bounded_process(
@@ -854,52 +919,22 @@ def _monitor_bounded_process(
     *,
     deadline: float,
     cancellation_event: RequestCancellationSignal | None,
-    platform_tools: ProcessPlatformTools | None,
-) -> tuple[bool, bool]:
-    """Poll the child until exit, timeout, or cancellation.
-
-    Returns ``(timed_out, cancelled)``.
-    """
+) -> _MonitorOutcome:
+    """Poll the child until exit, timeout, or cancellation."""
 
     # Setup may consume the execution allowance or observe cancellation before
     # monitoring starts. Check controls in their documented order even when
     # the child has already exited.
-    timed_out = False
-    cancelled = False
+    exited = False
     while True:
         if cancellation_event is not None and cancellation_event.is_set():
-            cancelled = True
-            _kill_process_tree(process, platform_tools)
-            process.wait()
-            break
+            return _MonitorOutcome.CANCELLED
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            timed_out = True
-            _kill_process_tree(process, platform_tools)
-            process.wait()
-            break
-        if process.poll() is not None:
-            break
-        try:
-            process.wait(timeout=min(0.1, remaining))
-        except subprocess.TimeoutExpired:
-            continue
-    return timed_out, cancelled
-
-
-def _drain_reader_threads(
-    process: subprocess.Popen[bytes],
-    readers: tuple[threading.Thread, ...],
-    platform_tools: ProcessPlatformTools | None,
-    *,
-    cleanup_deadline: float,
-) -> bool:
-    """Kill the tree, drain readers, and return ``True`` if any survived."""
-
-    _kill_process_tree(process, platform_tools)
-    for reader in readers:
-        reader.join(timeout=max(0.0, cleanup_deadline - time.monotonic()))
-    return any(reader.is_alive() for reader in readers)
+            return _MonitorOutcome.TIMED_OUT
+        if exited:
+            return _MonitorOutcome.EXITED
+        exited = _worker_exited(process, min(0.1, remaining))
 
 
 def run_bounded_process(
@@ -1021,16 +1056,17 @@ def run_bounded_process(
             start_new_session=start_new_session,
             creationflags=creationflags,
         )
+        tree = _WorkerProcessTree(process, platform_tools)
         try:
             _apply_post_start_limits(
-                process, resource_limits, limits_applied_before_exec, platform_tools
+                process, resource_limits, limits_applied_before_exec
             )
             process_stdout = _require_process_pipe(process, "stdout")
             process_stderr = _require_process_pipe(process, "stderr")
         except BaseException:
             # A malformed process handle or post-start limit failure must not
             # leave the child or any pipe descriptors behind.
-            _kill_process_tree(process, platform_tools)
+            tree.kill()
             with suppress(Exception):
                 process.wait()
             for stream in (process.stdout, process.stderr):
@@ -1044,10 +1080,9 @@ def run_bounded_process(
                 kwargs={
                     "stream": process_stdout,
                     "limit": stdout_limit,
-                    "process": process,
+                    "tree": tree,
                     "captured": stdout,
                     "exceeded": stdout_exceeded,
-                    "platform_tools": platform_tools,
                 },
                 daemon=True,
             ),
@@ -1056,10 +1091,9 @@ def run_bounded_process(
                 kwargs={
                     "stream": process_stderr,
                     "limit": stderr_limit,
-                    "process": process,
+                    "tree": tree,
                     "captured": stderr,
                     "exceeded": stderr_exceeded,
-                    "platform_tools": platform_tools,
                 },
                 daemon=True,
             ),
@@ -1067,41 +1101,25 @@ def run_bounded_process(
         for reader in readers:
             reader.start()
 
-        timed_out = False
-        cancelled = False
         try:
-            timed_out, cancelled = _monitor_bounded_process(
+            outcome = _monitor_bounded_process(
                 process,
                 deadline=execution_deadline,
                 cancellation_event=cancellation_event,
-                platform_tools=platform_tools,
             )
         finally:
             # A clean worker may leave descendants holding inherited pipe
             # handles. Terminate the process group before draining so those
             # handles cannot turn successful completion into a false timeout.
-            if _drain_reader_threads(
-                process,
-                readers,
-                platform_tools,
-                cleanup_deadline=absolute_deadline,
-            ) and not (stdout_exceeded.is_set() or stderr_exceeded.is_set()):
-                # A descendant may have escaped the worker process group while
-                # retaining a pipe. Fail closed instead of returning partial
-                # output as a successful worker completion.  Do not override
-                # an existing output-limit-exceeded signal with timed_out.
-                timed_out = True
-            for reader, stream in zip(
-                readers, (process_stdout, process_stderr), strict=True
-            ):
-                if not reader.is_alive():
-                    stream.close()
-                # A buffered reader can hold its stream lock inside read1 while
-                # an escaped descendant retains the write end. In that case
-                # the daemon reader owns eventual close; the coordinator must
-                # not block past the request deadline trying to acquire the
-                # same lock.
+            tree.kill()
+            process.wait()
+            # Each reader owns its buffered stream and closes it on exit. A
+            # detached descendant can retain a pipe past the request deadline.
+            for reader in readers:
                 reader.join(timeout=max(0.0, absolute_deadline - time.monotonic()))
+            drain_timed_out = any(reader.is_alive() for reader in readers) and not (
+                stdout_exceeded.is_set() or stderr_exceeded.is_set()
+            )
 
     return BoundedProcessResult(
         returncode=process.returncode,
@@ -1109,8 +1127,8 @@ def run_bounded_process(
         stderr=bytes(stderr),
         stdout_exceeded=stdout_exceeded.is_set(),
         stderr_exceeded=stderr_exceeded.is_set(),
-        timed_out=timed_out,
-        cancelled=cancelled,
+        timed_out=outcome is _MonitorOutcome.TIMED_OUT or drain_timed_out,
+        cancelled=outcome is _MonitorOutcome.CANCELLED,
     )
 
 

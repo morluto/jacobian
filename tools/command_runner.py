@@ -14,6 +14,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -308,8 +309,24 @@ def _launch_tool_process(
 
 def _kill_tool_process_tree(process: subprocess.Popen[bytes]) -> None:
     if os.name == "posix":
-        with suppress(ProcessLookupError):
+        try:
             os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # Darwin reports EPERM for a group containing only a zombie.
+            if sys.platform != "darwin":
+                raise
+            try:
+                os.getpgid(process.pid)
+            except ProcessLookupError:
+                # NOTE_EXIT can precede a successful nonblocking wait.
+                process.wait()
+            else:
+                raise
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, 0)
+                raise
     else:  # pragma: no cover - exercised in remote Windows validation
         if _TASKKILL is not None:
             cleanup = subprocess.Popen(
@@ -334,8 +351,11 @@ def _poll_tool_status(
     stderr_overflow: threading.Event,
     sink_failure: queue.Queue[tuple[str, str]],
     deadline: float,
+    readers: tuple[threading.Thread, threading.Thread],
 ) -> ToolCommandStatus:
-    while process.poll() is None:
+    # Until readers finish, a descendant may still hold a pipe. Keep the
+    # leader unreaped so its PID cannot be reused before group cleanup.
+    while any(reader.is_alive() for reader in readers) or process.poll() is None:
         if (
             request.cancellation_event is not None
             and request.cancellation_event.is_set()
@@ -395,6 +415,7 @@ def run_tool_command(
             stderr_overflow,
             sink_failure,
             execution_deadline,
+            readers,
         )
     )
     return _finish_tool_process(
@@ -526,8 +547,11 @@ def _finish_tool_process(
     for reader in readers:
         reader.join(timeout=max(0.0, reader_deadline - time.monotonic()))
     if any(reader.is_alive() for reader in readers):
+        if os.name != "posix":
+            # Popen still holds the process handle, so Windows cannot reuse the
+            # leader PID; taskkill /T can still reach descendants holding pipes.
+            _kill_tool_process_tree(process)
         status = ToolCommandStatus.TIMED_OUT
-        _kill_tool_process_tree(process)
         for reader in readers:
             reader.join(timeout=max(0.0, cleanup_deadline - time.monotonic()))
     if status is ToolCommandStatus.EXITED:

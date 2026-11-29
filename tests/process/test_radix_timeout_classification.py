@@ -23,7 +23,7 @@ from jacobian.math.number_theory.algebraic_numbers import (
 )
 from jacobian.math.number_theory.algebraic_numbers import radix_prefix
 from jacobian.math.number_theory.algebraic_numbers.real import RealAlgebraicValue
-from jacobian.process import ProcessPlatformTools, ProcessResourceLimits
+from jacobian.process import ProcessResourceLimits
 
 
 @pytest.mark.parametrize("phase", ["supervisor", "decode"])
@@ -54,9 +54,8 @@ def test_native_radix_worker_timeout_is_not_a_startup_failure(
             child: subprocess.Popen[bytes],
             limits: ProcessResourceLimits | None,
             applied_before_exec: bool,
-            tools: ProcessPlatformTools | None,
         ) -> None:
-            apply_limits(child, limits, applied_before_exec, tools)
+            apply_limits(child, limits, applied_before_exec)
             children.append(child)
             # Consume the execution portion during real process setup while
             # retaining its finite cleanup allowance. No worker is replaced.

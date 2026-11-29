@@ -206,35 +206,38 @@ def test_load_submission_rejects_nonfinite_json(
     assert _VS.load_submission(submission, require_input_binding=False) is None
 
 
-@pytest.mark.parametrize(
-    ("number", "expected"),
-    [
-        ("2.0", 2),
-        ("2e0", 2),
-        ("9007199254740993.0", 9007199254740993),
-        ("1e999", 10**999),
-    ],
-)
-def test_submission_normalizes_exact_integral_tokens(
+def test_integer_submission_preserves_equivalent_spellings_and_rejects_nearby_fractions(
     tmp_path: Path,
     contract_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    number: str,
-    expected: int,
 ) -> None:
+    # The public count schema admits nonnegative integers. Exercise zero, both
+    # sides of binary64's exact-integer boundary, and integers beyond its range.
+    contract = json.loads(contract_path.read_text())
+    monkeypatch.setattr(_VS, "_load_public_contract", lambda: contract)
     path = tmp_path / "submission.json"
-    path.write_text(f'{{"result": {{"count": {number}, "labels": []}}}}')
-    monkeypatch.setattr(
-        _VS, "_load_public_contract", lambda: json.loads(contract_path.read_text())
-    )
-    loaded = _VS.load_submission(path, require_input_binding=False)
-    assert loaded["result"]["count"] == expected
-    assert type(loaded["result"]["count"]) is int
+
+    def load_count(token: str) -> object:
+        path.write_text(f'{{"result": {{"count": {token}, "labels": []}}}}')
+        loaded = _VS.load_submission(path, require_input_binding=False)
+        return None if loaded is None else loaded["result"]["count"]
+
+    for coefficient in (0, 1, 2, 2**53 - 1, 2**53, 2**53 + 1):
+        for exponent in (0, 3, 999):
+            expected = coefficient * 10**exponent
+            for places in (1, 17):
+                for token in (
+                    f"{coefficient}.{'0' * places}e+{exponent}",
+                    f"{expected * 10**places}e-{places}",
+                ):
+                    count = load_count(token)
+                    assert type(count) is int and count == expected, token
+                # A one-unit change in the mantissa leaves a nonzero remainder
+                # modulo 10**places, however close the value lies to an integer.
+                assert load_count(f"{expected * 10**places + 1}e-{places}") is None
 
 
-@pytest.mark.parametrize(
-    "number", ["2.0000000000000001", "1e-9999999", "true", '"2"', "1" + "0" * 4300]
-)
+@pytest.mark.parametrize("number", ["1e-9999999", "true", '"2"', "1" + "0" * 4300])
 def test_integer_submission_does_not_round_or_expand_invalid_tokens(
     tmp_path: Path,
     contract_path: Path,

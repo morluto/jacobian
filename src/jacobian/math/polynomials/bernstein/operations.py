@@ -70,14 +70,6 @@ def _denominator_digits(value: int) -> int:
     return 0 if value == 1 else len(format_canonical_integer(value))
 
 
-def _integer_digits(value: int) -> int:
-    return len(format_canonical_integer(abs(value)))
-
-
-def _fraction_height(value: Fraction) -> int:
-    return max(_integer_digits(value.numerator), _integer_digits(value.denominator))
-
-
 def _admit(
     polynomial: RationalPolynomial,
     box: RationalBox,
@@ -122,7 +114,7 @@ def _admit(
         if source_denominator.bit_length() > MAX_COMPONENT_DIGITS * 4:
             source_denominator_digits = MAX_COMPONENT_DIGITS + 1
             break
-        source_denominator_digits = _integer_digits(source_denominator)
+        source_denominator_digits = _digits(source_denominator)
     denominator = source_denominator_digits
     magnitude = max((_digits(t.coefficient.num) for t in terms), default=1)
     binomial_digits = 0
@@ -137,7 +129,7 @@ def _admit(
             # at most e positive integers no larger than m.  This deliberately
             # bounds the common denominator without constructing the LCM of a
             # potentially huge binomial row during admission.
-            denominator += e * _integer_digits(max(1, m))
+            denominator += e * _digits(max(1, m))
         # |a|+|b-a| < 3*10**endpoint; the binomial ratio is at most one.
         magnitude += e * (endpoint + 1)
         binomial_digits += e * len(str(max(1, m)))
@@ -223,7 +215,7 @@ def _checkpoint(deadline: float) -> None:
 def bernstein_coefficients(
     polynomial: RationalPolynomial,
     box: RationalBox,
-    multidegree: Multidegree,
+    multidegree: Multidegree | list[int],
 ) -> RationalBernsteinPolynomial:
     """Return exact tensor coordinates on a nondegenerate rational box."""
     execution = current_request_execution()
@@ -233,6 +225,11 @@ def bernstein_coefficients(
         deadline = min(deadline, execution.deadline)
     bind_request_deadline(deadline)
     _checkpoint(deadline)
+    if len(multidegree) != len(polynomial.variables):
+        _reject(
+            "box and multidegree must follow the polynomial's complete ordered axes"
+        )
+    multidegree = tuple(multidegree)
     exponents, dense = _admit(polynomial, box, multidegree)
     _checkpoint(deadline)
     axis_maps: list[dict[int, tuple[fmpq, ...]]] = []
@@ -352,7 +349,6 @@ def _restriction_admit(
     ratios: list[tuple[Fraction, Fraction] | None] = []
     parameter_growth = 0
     triangular_work = 0
-    active_sizes = []
     for degree, parent_interval, child_interval in zip(
         parent.multidegree, parent.box.intervals, child.intervals, strict=True
     ):
@@ -380,12 +376,11 @@ def _restriction_admit(
         if beta != 1:
             parameters.append((beta - alpha) / (1 - alpha))
         parameter_growth += sum(
-            degree * (_fraction_height(parameter) + 1) for parameter in parameters
+            degree * _digits(parameter.denominator - 1) for parameter in parameters
         )
         triangular_work += 3 * len(parameters) * (degree + 1)
-        active_sizes.append(degree + 1)
 
-    if not active_sizes:
+    if not triangular_work:
         return tuple(ratios)
 
     # All input coefficients can be lifted to one common denominator. Each
@@ -400,17 +395,22 @@ def _restriction_admit(
             _reject(
                 "Bernstein restriction rational growth exceeds the 8192-digit envelope"
             )
-    common_denominator_digits = _integer_digits(common_denominator)
+    common_denominator_digits = _digits(common_denominator)
+    # On the common denominator D, interpolation at u/v maps adjacent
+    # numerators to (v-u)*a + u*b. Its absolute value is at most
+    # v*max(abs(a),abs(b)), since 0 <= u <= v. Each level therefore
+    # adds at most ceil(log10(v)) digits to both components.
     lifted_numerator_digits = max(
         _digits(coefficient.num)
-        + common_denominator_digits
-        - _denominator_digits(coefficient.den)
+        + (
+            0
+            if coefficient.den == common_denominator
+            else common_denominator_digits - _digits(coefficient.den) + 1
+        )
         for coefficient in parent.coefficients
     )
-    summation_growth = _integer_digits(prod(active_sizes))
-    output_height = max(
-        common_denominator_digits + parameter_growth,
-        lifted_numerator_digits + parameter_growth + summation_growth,
+    output_height = (
+        max(common_denominator_digits, lifted_numerator_digits) + parameter_growth
     )
     if output_height > MAX_COMPONENT_DIGITS:
         _reject("Bernstein restriction rational growth exceeds the 8192-digit envelope")

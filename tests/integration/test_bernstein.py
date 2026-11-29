@@ -95,6 +95,18 @@ def _reconstruct(result: RationalBernsteinPolynomial) -> None:
     assert sp.Poly(reconstructed - original, *xs, domain=sp.QQ).is_zero
 
 
+def test_native_tensor_owns_its_multidegree_after_caller_edits() -> None:
+    request = BernsteinRequest.model_validate_json(json.dumps(_fixture()))
+    degree = list(request.multidegree)
+    tensor = bernstein_coefficients(request.polynomial, request.box, degree)
+    degree[:] = [0, 0]
+    child = restrict_bernstein(tensor, request.box)
+    for value in (tensor, child):
+        assert value.multidegree == request.multidegree
+        _reconstruct(value)
+        assert verify_bernstein_coefficients(value)
+
+
 def test_reported_tensor_and_coefficientwise_identity() -> None:
     result = _run(_fixture())
     assert [c.as_fraction() for c in result.coefficients] == [
@@ -369,6 +381,30 @@ def _box_model(
     variables: list[str] | None = None,
 ) -> RationalBox:
     return RationalBox.model_validate_json(json.dumps(_box(intervals, variables)))
+
+
+@pytest.mark.parametrize("power", [4093, 4095, 4096])
+def test_one_sided_quadratic_restriction_at_the_component_bound(power: int) -> None:
+    source = _fixture()
+    source["polynomial"]["variables"] = ["x"]
+    source["polynomial"]["polynomial"]["terms"] = [
+        {"coefficient": _q(1), "exponents": [2]}
+    ]
+    source["box"] = _box([((0, 1), (1, 1))], ["x"])
+    source["multidegree"] = [2]
+    parent = _run(source)
+    denominator = 10**power
+    child = _box_model([((0, 1), (1, denominator))], ["x"])
+    if 2 * power + 1 > 8192:
+        with pytest.raises(OperationDomainValidationError, match="growth"):
+            restrict_bernstein(parent, child)
+    else:
+        result = restrict_bernstein(parent, child)
+        assert tuple(c.as_fraction() for c in result.coefficients) == (
+            Fraction(0),
+            Fraction(0),
+            Fraction(1, denominator**2),
+        )
 
 
 def test_restriction_reuses_exact_tensor_and_matches_direct_conversion() -> None:

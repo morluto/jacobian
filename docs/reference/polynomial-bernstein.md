@@ -59,19 +59,24 @@ source exponents on axis `i`. The implementation bounds:
 
 - `N <= 65536`, including degree elevation of constants and zero polynomials;
 - axis-map storage `sum_i |E_i|(m_i+1)` and tensor storage;
-- sparse tensor accumulation and axis-map work, including binomial integer work,
-  by `N*(S*(d+1)+1) + 8*sum_i (m_i+1)*sum_{e in E_i}(e+1)^2`;
-- rational component growth before endpoint powers or binomial expansion.
+- sparse tensor accumulation by `N*(S*(d+1)+1)`, or a succession of axis
+  contractions on complete rectangular supports,
+- work for each distinct power row, including its rational powers and binomial
+  coefficients, before expanding the axis maps.
 
-A common denominator divides the product of source denominators, endpoint
-lower/upper denominator products to coordinate degree, and
-`product_{j=1}^{degree_i} binom(m_i,j)` on each axis. The estimate uses
-`binom(m,j) <= m^j`, without expanding these integers during admission. Since
-`binom(k,j)/binom(m,j) <= 1`, monomial coordinate magnitudes are bounded by
-`(|a|+|b-a|)^e`. Combining these estimates, the source sum, and unreduced
-binomial factors gives a component bound `H`. Kernel rational cross-products
-fit `4H` decimal digits. Canonical input values separately own bounded scalar
-normalization and interval ordering; the operation does not replay ordering.
+For a power of full axis degree `m` on `[a,b]`, coordinate `k` is
+`a^(m-k) b^k`. The kernel generates this row in linear work. For a lower
+power `e`, it computes the initial forward differences and advances them by
+addition to obtain the elevated row. On an axis absent from the polynomial,
+restriction preserves every coefficient even when the declared degree is positive.
+
+A common denominator divides the product of the source denominators, the
+endpoint denominators raised to the coordinate degree, and a falling factorial
+of `m` through the largest elevated exponent on each axis. Every required
+`binom(m,j)` divides that falling factorial. Full-degree rows introduce no
+binomial denominators. The admission estimate bounds the integer factors by
+powers of `m` and combines them with the source sum and endpoint heights to
+bound component growth before computing rational powers.
 
 Admission requires `H <= 8192` and height-weighted work
 `work*(1+floor(H/64))² <= 20000000`. Tensor, map, and retained-source storage is

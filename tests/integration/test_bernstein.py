@@ -11,7 +11,10 @@ import pytest
 import sympy as sp
 
 from jacobian.catalog.catalog import Catalog
-from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
+)
 from jacobian.dispatch import invoke_operation
 from jacobian.math.analysis.intervals import RationalBox
 from jacobian.math.polynomials.bernstein import (
@@ -622,3 +625,68 @@ def test_restriction_does_not_charge_unchanged_large_axis(identity: bool) -> Non
         for k in range(4097)
         for j in range(2)
     )
+
+
+@pytest.mark.parametrize(
+    "lower, upper", [(0, 1), (-1, 1), (Fraction(-1, 2), Fraction(2, 3))]
+)
+def test_full_degree_power_uses_its_polar_form(
+    lower: Fraction | int, upper: Fraction | int
+) -> None:
+    degree = 256
+    payload = _fixture()
+    payload["polynomial"]["polynomial"]["terms"] = [
+        {"coefficient": _q(1), "exponents": [degree, 0]}
+    ]
+    payload["box"]["intervals"][0] = {
+        "lower": _q(lower.numerator, lower.denominator),
+        "upper": _q(upper.numerator, upper.denominator),
+    }
+    payload["multidegree"] = [degree, 0]
+    tensor = _run(payload)
+    assert tuple(c.as_fraction() for c in tensor.coefficients) == tuple(
+        lower ** (degree - k) * upper**k for k in range(degree + 1)
+    )
+    decoded = RationalBernsteinPolynomial.model_validate_json(
+        tensor.model_dump_json(), strict=True
+    )
+    assert verify_bernstein_coefficients(decoded) and verify_bernstein_restriction(
+        decoded, decoded
+    )
+
+
+def test_unfinished_coefficient_verification_propagates_admission() -> None:
+    degree = 256
+    payload = _fixture()
+    payload["polynomial"]["polynomial"]["terms"] = [
+        {"coefficient": _q(1), "exponents": [degree - 1, 0]}
+    ]
+    payload["multidegree"] = [degree, 0]
+    payload["box"]["intervals"][0] = {"lower": _q(0), "upper": _q(1)}
+    claim = RationalBernsteinPolynomial.model_validate_json(
+        json.dumps(
+            {**payload, "coefficients": [_q(0)] * (degree - 1) + [_q(1, degree), _q(1)]}
+        )
+    )
+    with pytest.raises(OperationResourceAdmissionError):
+        verify_bernstein_coefficients(claim)
+    with pytest.raises(OperationResourceAdmissionError):
+        verify_bernstein_restriction(claim, claim)
+
+
+def test_restricting_an_elevated_inactive_axis_preserves_all_coefficients() -> None:
+    degree = 512
+    payload = _fixture()
+    payload["polynomial"]["polynomial"]["terms"] = [
+        {"coefficient": _q(1), "exponents": [1, 0]}
+    ]
+    payload["multidegree"] = [1, degree]
+    payload["box"]["intervals"] = [{"lower": _q(0), "upper": _q(1)} for _ in range(2)]
+    parent = _run(payload)
+    payload["box"]["intervals"][1]["upper"] = _q(1, 2)
+    child = _run(payload)
+    assert [v.as_fraction() for v in child.coefficients] == [0] * (degree + 1) + [1] * (
+        degree + 1
+    )
+    assert restrict_bernstein(parent, child.box) == child
+    assert verify_bernstein_restriction(parent, child)

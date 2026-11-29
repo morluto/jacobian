@@ -62,12 +62,31 @@ def _reject(message: str) -> None:
     )
 
 
+def _exceeds_budget(message: str) -> None:
+    raise OperationResourceAdmissionError(
+        location=("polynomial", "box", "multidegree"),
+        code="polynomial.bernstein_admission",
+        message=message,
+    )
+
+
 def _digits(value: int) -> int:
     return len(format_canonical_integer(abs(value)))
 
 
 def _denominator_digits(value: int) -> int:
     return 0 if value == 1 else len(format_canonical_integer(value))
+
+
+def _tensor_size(multidegree: Multidegree) -> int:
+    size = 1
+    for degree in multidegree:
+        if type(degree) is not int or degree < 0:
+            _reject("multidegrees must be nonnegative integers")
+        if degree >= MAX_TENSOR_COEFFICIENTS // size:
+            _exceeds_budget("Bernstein tensor exceeds 65536 coefficients")
+        size *= degree + 1
+    return size
 
 
 def _admit(
@@ -80,15 +99,9 @@ def _admit(
         _reject(
             "box and multidegree must follow the polynomial's complete ordered axes"
         )
-    if any(
-        type(m) is not int or m < 0 or m >= MAX_TENSOR_COEFFICIENTS for m in multidegree
-    ):
-        _reject("multidegrees must be nonnegative integers within the tensor envelope")
+    size = _tensor_size(multidegree)
     if any(i.lower == i.upper for i in box.intervals):
         _reject("Bernstein boxes require strictly positive width on every axis")
-    size = prod(m + 1 for m in multidegree)
-    if size > MAX_TENSOR_COEFFICIENTS:
-        _reject("Bernstein tensor exceeds 65536 coefficients")
     terms = polynomial.polynomial.terms
     exponents = tuple(
         tuple(sorted({t.exponents[i] for t in terms})) for i in range(dimension)
@@ -118,26 +131,30 @@ def _admit(
     denominator = source_denominator_digits
     magnitude = max((_digits(t.coefficient.num) for t in terms), default=1)
     binomial_digits = 0
-    for e, m, interval in zip(degrees, multidegree, box.intervals, strict=True):
+    for es, m, interval in zip(exponents, multidegree, box.intervals, strict=True):
+        e = max(es, default=0)
+        elevated = max((power for power in es if power < m), default=0)
         endpoint = max(_digits(interval.lower.num), _digits(interval.upper.num))
         denominator += e * (
             _denominator_digits(interval.lower.den)
             + _denominator_digits(interval.upper.den)
         )
-        if e:
+        if elevated:
             # Every denominator in comb(e,j)/comb(m,j) divides a product of
             # at most e positive integers no larger than m.  This deliberately
             # bounds the common denominator without constructing the LCM of a
             # potentially huge binomial row during admission.
-            denominator += e * _digits(max(1, m))
+            denominator += elevated * _digits(max(1, m))
         # |a|+|b-a| < 3*10**endpoint; the binomial ratio is at most one.
         magnitude += e * (endpoint + 1)
-        binomial_digits += e * len(str(max(1, m)))
+        binomial_digits += elevated * _digits(max(1, m))
     height = (
         denominator + magnitude + len(str(max(1, len(terms)))) + binomial_digits + 3
     )
     if height > MAX_COMPONENT_DIGITS:
-        _reject("Bernstein rational growth exceeds the 8192-digit component envelope")
+        _exceeds_budget(
+            "Bernstein rational growth exceeds the 8192-digit component envelope"
+        )
     # Kernel rational cross-products fit 4*height digits. Canonical input
     # intervals own endpoint ordering; equality detects point boxes without
     # replaying their large-rational comparisons.
@@ -158,7 +175,7 @@ def _admit(
     if (size + cache_size) * (
         2 * height + 64
     ) + source_chars > MAX_REPRESENTATION_CHARS:
-        _reject(
+        _exceeds_budget(
             "Bernstein tensor, axis maps, and source exceed the representation budget"
         )
     # comb(k,j) uses at most j integer steps; powers and per-axis binomial
@@ -172,12 +189,38 @@ def _admit(
     # Each power-row entry performs bounded rational powers and cross-products;
     # each output-row entry performs one weighted term and an accumulation.
     work += sum(
-        (m + 1) * sum(4 * (e + 1) + 4 for e in es)
+        (m + 1) * sum(4 if e == m else 4 * (e + 1) + 4 for e in es)
         for es, m in zip(exponents, multidegree, strict=True)
     )
     if work * (1 + height // 64) ** 2 > MAX_WEIGHTED_WORK:
-        _reject("Bernstein conversion exceeds the height-weighted arithmetic budget")
+        _exceeds_budget(
+            "Bernstein conversion exceeds the height-weighted arithmetic budget"
+        )
     return exponents, dense
+
+
+def _monomial_row(lower: fmpq, upper: fmpq, e: int, m: int) -> tuple[fmpq, ...]:
+    if e == m:
+        # The polar form of x**m is the product of its m arguments.
+        if not lower:
+            return (fmpq(0),) * m + (upper**m,)
+        ratio = upper / lower
+        row = [lower**m]
+        for _ in range(m):
+            row.append(row[-1] * ratio)
+        return tuple(row)
+
+    width = upper - lower
+    # Initial forward differences of the degree-e polynomial in the row index.
+    differences = [
+        comb(e, j) * lower ** (e - j) * width**j / comb(m, j) for j in range(e + 1)
+    ]
+    row = [differences[0]]
+    for _ in range(m):
+        for j in range(e):
+            differences[j] += differences[j + 1]
+        row.append(differences[0])
+    return tuple(row)
 
 
 def _contract_axis(
@@ -245,17 +288,10 @@ def bernstein_coefficients(
             axis_maps.append(maps)
             continue
         lower = fmpq(*interval.lower.as_integer_ratio())
-        width = fmpq(*interval.upper.as_integer_ratio()) - lower
+        upper = fmpq(*interval.upper.as_integer_ratio())
         for e in active:
             _checkpoint(deadline)
-            power = tuple(
-                comb(e, j) * lower ** (e - j) * width**j / comb(m, j)
-                for j in range(e + 1)
-            )
-            maps[e] = tuple(
-                sum((power[j] * comb(k, j) for j in range(min(e, k) + 1)), fmpq(0))
-                for k in range(m + 1)
-            )
+            maps[e] = _monomial_row(lower, upper, e, m)
         axis_maps.append(maps)
     terms = tuple(
         (fmpq(*t.coefficient.as_integer_ratio()), t.exponents)
@@ -349,8 +385,8 @@ def _restriction_admit(
     ratios: list[tuple[Fraction, Fraction] | None] = []
     parameter_growth = 0
     triangular_work = 0
-    for degree, parent_interval, child_interval in zip(
-        parent.multidegree, parent.box.intervals, child.intervals, strict=True
+    for axis, (degree, parent_interval, child_interval) in enumerate(
+        zip(parent.multidegree, parent.box.intervals, child.intervals, strict=True)
     ):
         parent_lower = fmpq(*parent_interval.lower.as_integer_ratio())
         parent_upper = fmpq(*parent_interval.upper.as_integer_ratio())
@@ -362,7 +398,13 @@ def _restriction_admit(
             _reject("restriction requires a nondegenerate child on every axis")
         if child_lower < parent_lower or child_upper > parent_upper:
             _reject("restriction child must be contained in the parent box")
-        if degree == 0 or (parent_lower == child_lower and parent_upper == child_upper):
+        if (
+            (parent_lower == child_lower and parent_upper == child_upper)
+            or degree == 0
+            or not any(
+                term.exponents[axis] for term in parent.polynomial.polynomial.terms
+            )
+        ):
             ratios.append(None)
             continue
         alpha_value = (child_lower - parent_lower) / (parent_upper - parent_lower)
@@ -392,7 +434,7 @@ def _restriction_admit(
     for coefficient in parent.coefficients:
         common_denominator = lcm(common_denominator, coefficient.den)
         if common_denominator.bit_length() > MAX_COMPONENT_DIGITS * 4:
-            _reject(
+            _exceeds_budget(
                 "Bernstein restriction rational growth exceeds the 8192-digit envelope"
             )
     common_denominator_digits = _digits(common_denominator)
@@ -413,13 +455,17 @@ def _restriction_admit(
         max(common_denominator_digits, lifted_numerator_digits) + parameter_growth
     )
     if output_height > MAX_COMPONENT_DIGITS:
-        _reject("Bernstein restriction rational growth exceeds the 8192-digit envelope")
+        _exceeds_budget(
+            "Bernstein restriction rational growth exceeds the 8192-digit envelope"
+        )
     size = prod(m + 1 for m in parent.multidegree)
     # Two triangular passes per axis, each interpolation performing two
     # multiplications and one addition.
     work = size * (triangular_work + 1)
     if work * (1 + output_height // 64) ** 2 > MAX_WEIGHTED_WORK:
-        _reject("Bernstein restriction exceeds the height-weighted arithmetic budget")
+        _exceeds_budget(
+            "Bernstein restriction exceeds the height-weighted arithmetic budget"
+        )
     return tuple(ratios)
 
 

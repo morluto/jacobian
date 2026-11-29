@@ -18,7 +18,6 @@ from jacobian.catalog.models import (
 from jacobian.math.graphs._input import SimpleUndirectedGraphInput
 from jacobian.math.graphs.optimization._budget import remaining_ms
 from jacobian.math.graphs.optimization._chromatic_kernel import (
-    build_simple_graph,
     solve_chromatic_number,
 )
 from jacobian.math.graphs.optimization._coloring_models import ChromaticNumberBudget
@@ -548,14 +547,12 @@ def find_chromatic_bipartition(
 def _chromatic_number(
     graph: SimpleUndirectedGraph, request: ChromaticBipartitionRequest, started: float
 ) -> int | None:
-    output = solve_chromatic_number(
-        build_simple_graph(graph),
-        graph=graph,
-        vertices=graph.vertices,
+    search = solve_chromatic_number(
+        graph,
         wall_seconds=request.resource_budget.wall_seconds,
         started=started,
     )
-    return output.chromatic_number if output.status == "EXACT" else None
+    return search.result.chromatic_number
 
 
 CHROMATIC_BIPARTITION_OPERATION = MathTool(

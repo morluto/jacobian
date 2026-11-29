@@ -10,6 +10,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Annotated, Literal, Self, cast
 
 from pydantic import (
+    ConfigDict,
     Field,
     StrictBool,
     StrictInt,
@@ -136,6 +137,71 @@ class FiniteAbelianProductGroup(StrictModel):
         """Return the least common multiple of the ordered cyclic moduli."""
 
         return lcm(*self.moduli)
+
+
+def _canonicalize_residue_rows(
+    group: FiniteAbelianProductGroup,
+    rows: tuple[BoundedGroupElement, ...],
+    *,
+    rank_error_reason: str,
+    rank_error_message: str,
+    duplicate_error_reason: str,
+    duplicate_error_message: str,
+) -> tuple[tuple[int, ...], ...]:
+    """Return the unique lexicographically ordered residues of bounded rows."""
+
+    if any(len(row) != len(group.moduli) for row in rows):
+        raise _validation_error(rank_error_reason, rank_error_message)
+    normalized = tuple(
+        tuple(
+            coordinate % modulus
+            for coordinate, modulus in zip(row, group.moduli, strict=True)
+        )
+        for row in rows
+    )
+    if len(set(normalized)) != len(normalized):
+        raise _validation_error(duplicate_error_reason, duplicate_error_message)
+    return tuple(sorted(normalized))
+
+
+class FiniteAbelianSubset(StrictModel):
+    """A canonical finite subset of one explicit finite abelian product group.
+
+    Admission and work budgets belong to consuming operations.
+    """
+
+    model_config = ConfigDict(revalidate_instances="always")
+
+    group: FiniteAbelianProductGroup
+    elements: tuple[BoundedGroupElement, ...] = Field(
+        description="Rows are reduced modulo each factor, must be distinct after "
+        "reduction, and are returned in lexicographic order; the empty subset is valid.",
+    )
+
+    @model_validator(mode="after")
+    def canonicalize_elements(self) -> Self:
+        # The group model does not revalidate already-constructed instances, so a
+        # native model_copy can carry an invalid modulus into residue reduction.
+        # Reconstruct through the constructor so field constraints run;
+        # model_validate(instance) would only rerun the after-validator and still
+        # accept a non-integer modulus.
+        group = FiniteAbelianProductGroup(moduli=self.group.moduli)
+        object.__setattr__(self, "group", group)
+        object.__setattr__(
+            self,
+            "elements",
+            _canonicalize_residue_rows(
+                group,
+                self.elements,
+                rank_error_reason="subset_row_rank",
+                rank_error_message="every subset row must match the group rank",
+                duplicate_error_reason="subset_duplicate_row",
+                duplicate_error_message=(
+                    "subset rows must be distinct after residue normalization"
+                ),
+            ),
+        )
+        return self
 
 
 class FiniteAbelianGroupElement(StrictModel):
@@ -277,36 +343,47 @@ class FiniteAbelianSpectralPairSource(StrictModel):
 
     @model_validator(mode="after")
     def canonicalize_residue_sets(self) -> Self:
-        rank = len(self.group.moduli)
-
-        def canonicalize(
-            rows: tuple[BoundedGroupElement, ...], label: str
-        ) -> tuple[tuple[int, ...], ...]:
-            if any(len(row) != rank for row in rows):
-                raise _validation_error(
-                    "source_row_rank", f"every {label} row must match the group rank"
-                )
-            normalized = tuple(
-                tuple(
-                    coordinate % modulus
-                    for coordinate, modulus in zip(row, self.group.moduli, strict=True)
-                )
-                for row in rows
-            )
-            if len(set(normalized)) != len(normalized):
-                raise _validation_error(
-                    "source_duplicate_row",
-                    f"{label} rows must be distinct after residue normalization",
-                )
-            return tuple(sorted(normalized))
-
-        object.__setattr__(self, "points", canonicalize(self.points, "point"))
+        object.__setattr__(
+            self,
+            "points",
+            _canonicalize_residue_rows(
+                self.group,
+                self.points,
+                rank_error_reason="source_row_rank",
+                rank_error_message="every point row must match the group rank",
+                duplicate_error_reason="source_duplicate_row",
+                duplicate_error_message=(
+                    "point rows must be distinct after residue normalization"
+                ),
+            ),
+        )
         object.__setattr__(
             self,
             "frequencies",
-            canonicalize(self.frequencies, "frequency"),
+            _canonicalize_residue_rows(
+                self.group,
+                self.frequencies,
+                rank_error_reason="source_row_rank",
+                rank_error_message="every frequency row must match the group rank",
+                duplicate_error_reason="source_duplicate_row",
+                duplicate_error_message=(
+                    "frequency rows must be distinct after residue normalization"
+                ),
+            ),
         )
         return self
+
+    @property
+    def point_subset(self) -> FiniteAbelianSubset:
+        """Return the points as their reusable parent-bound subset value."""
+
+        return FiniteAbelianSubset(group=self.group, elements=self.points)
+
+    @property
+    def frequency_subset(self) -> FiniteAbelianSubset:
+        """Return the frequencies as their reusable parent-bound subset value."""
+
+        return FiniteAbelianSubset(group=self.group, elements=self.frequencies)
 
 
 class FiniteAbelianSpectralPairRequest(StrictModel):
@@ -1232,6 +1309,7 @@ __all__ = [
     "FiniteAbelianRepresentationWitness",
     "FiniteAbelianSpectralPairResult",
     "FiniteAbelianSpectralPairSource",
+    "FiniteAbelianSubset",
     "compute_finite_abelian_character_sum_interval_profile",
     "decide_finite_abelian_spectral_pair",
     "finite_abelian_group_factorization",

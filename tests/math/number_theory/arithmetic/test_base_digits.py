@@ -1,71 +1,53 @@
-"""Focused contract checks for positional integer expansion."""
+"""Canonical positional expansions and their exact radix-specific boundary."""
 
 import pytest
-from pydantic import ValidationError
+from hypothesis import example, given
+from hypothesis import strategies as st
 from tests.error_assertions import error_code
 
-from jacobian.math.number_theory.arithmetic._integers import base_digits
-from jacobian.math.number_theory.arithmetic._models import (
-    MAX_BASE_DIGITS,
-    IntegerBaseDigitsRequest,
-    IntegerBaseDigitsResult,
+from jacobian.catalog.models import OperationResourceAdmissionError
+from jacobian.math.number_theory.arithmetic._models import MAX_BASE_DIGITS
+from jacobian.math.number_theory.arithmetic.operations import (
+    base_digits,
+    decimal_digit_count,
 )
+from jacobian.math.number_theory.arithmetic.values import IntegerValue
 
 
-@pytest.mark.parametrize(
-    ("value", "base", "expected"),
-    (
-        (10, 2, IntegerBaseDigitsResult(sign=1, base=2, digits=("1", "0", "1", "0"))),
-        (
-            -10,
-            2,
-            IntegerBaseDigitsResult(sign=-1, base=2, digits=("1", "0", "1", "0")),
-        ),
-        (0, 2, IntegerBaseDigitsResult(sign=0, base=2, digits=("0",))),
-        (
-            9999,
-            10_000,
-            IntegerBaseDigitsResult(sign=1, base=10_000, digits=("9999",)),
-        ),
-    ),
+def _assert_expansion(value: int, radix: int) -> tuple[str, ...]:
+    sign, base, digits = base_digits(IntegerValue(value=value), radix)
+    assert sign == (value > 0) - (value < 0)
+    assert base == radix
+    assert digits and (digits == ("0",) if value == 0 else digits[0] != "0")
+    magnitude = 0
+    for text in digits:
+        digit = int(text)
+        assert text == str(digit) and 0 <= digit < radix
+        magnitude = magnitude * radix + digit
+    assert sign * magnitude == value
+    if radix == 10:
+        assert decimal_digit_count(IntegerValue(value=value)).value == len(digits)
+    return digits
+
+
+@pytest.mark.property
+@example(value=-12345, radix=10)
+@given(
+    value=st.integers(),
+    radix=st.one_of(st.just(10), st.integers(min_value=2, max_value=10_000)),
 )
-def test_base_digits_separates_sign_base_and_digits(
-    value: int,
-    base: int,
-    expected: IntegerBaseDigitsResult,
-) -> None:
-    result = base_digits(IntegerBaseDigitsRequest(value=value, base=base))
-
-    assert result == expected
+def test_positional_digits_reconstruct_the_integer(value: int, radix: int) -> None:
+    _assert_expansion(value, radix)
 
 
-@pytest.mark.parametrize(
-    "invalid",
-    (
-        {"sign": 0, "base": 10, "digits": ("1",)},
-        {"sign": 1, "base": 10, "digits": ("0",)},
-        {"sign": 1, "base": 2, "digits": ("2",)},
-    ),
-)
-def test_base_digits_result_rejects_noncanonical_separated_fields(
-    invalid: dict[str, object],
-) -> None:
-    with pytest.raises(ValidationError) as exc_info:
-        IntegerBaseDigitsResult.model_validate(invalid)
-    assert exc_info.value.errors()[0]["type"] in {
-        "arithmetic.zero_sign_requires_zero_digit",
-        "arithmetic.leading_zero",
-        "arithmetic.digit_out_of_base",
-    }
-
-
-def test_base_digits_rejects_an_oversized_result_before_integer_conversion() -> None:
-    with pytest.raises(ValueError) as exc_info:
-        base_digits(IntegerBaseDigitsRequest(value=10**MAX_BASE_DIGITS, base=10))
-    assert error_code(exc_info.value) == "arithmetic.base_expansion_exceeds_bound"
-
-
-def test_base_digits_uses_limit_safe_integer_formatting() -> None:
-    with pytest.raises(ValueError) as exc_info:
-        base_digits(IntegerBaseDigitsRequest(value=10**5000, base=10))
-    assert error_code(exc_info.value) == "arithmetic.base_expansion_exceeds_bound"
+@pytest.mark.parametrize("radix", (2, 3, 10, 16, 9999, 10_000))
+def test_radix_sets_the_exact_output_boundary(radix: int) -> None:
+    cutoff = radix**MAX_BASE_DIGITS
+    for sign in (-1, 1):
+        assert (
+            _assert_expansion(sign * (cutoff - 1), radix)
+            == (str(radix - 1),) * MAX_BASE_DIGITS
+        )
+        with pytest.raises(OperationResourceAdmissionError) as exc:
+            base_digits(IntegerValue(value=sign * cutoff), radix)
+        assert error_code(exc.value) == "arithmetic.base_expansion_exceeds_bound"

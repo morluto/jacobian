@@ -125,14 +125,17 @@ def test_primitive_integer_vector_rejects_zero_vector() -> None:
     )
 
 
-def test_native_integer_admission_uses_typed_domain_errors() -> None:
+@pytest.mark.parametrize(("base", "degree"), ((1, 0), (True, True), (2.0, 3.0)))
+def test_native_integer_admission_uses_typed_domain_errors(
+    base: int, degree: int
+) -> None:
     value = arithmetic.IntegerValue(value=8)
 
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        arithmetic_operations.base_digits(value, 1)
+        arithmetic_operations.base_digits(value, base)
     assert exc_info.value.errors()[0]["type"] == "arithmetic.base_out_of_range"
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        arithmetic_operations.nth_root(value, 0)
+        arithmetic_operations.nth_root(value, degree)
     assert exc_info.value.errors()[0]["type"] == "arithmetic.root_degree_out_of_range"
 
 

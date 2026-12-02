@@ -5,7 +5,14 @@ from __future__ import annotations
 import unicodedata
 from typing import Annotated, Literal, Self
 
-from pydantic import ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    StrictInt,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from jacobian._models import StrictModel
@@ -219,6 +226,101 @@ class IndexedSimpleUndirectedGraph(StrictModel):
         return self
 
 
+class IndexedSimpleUndirectedGraphConversion(StrictModel):
+    """A labelled graph and its source-order integer indexing.
+
+    ``label_to_index`` contains exactly one pair for each source vertex, in
+    ``source_graph.vertices`` order.  ``indexed_graph`` is the same graph on
+    the integer axis ``0..n-1``; only the representation changes.
+    """
+
+    source_graph: SimpleUndirectedGraph
+    indexed_graph: IndexedSimpleUndirectedGraph
+    label_to_index: tuple[tuple[str, StrictInt], ...] = Field(
+        max_length=MAX_INDEXED_SIMPLE_GRAPH_VERTICES,
+        description=(
+            "One (label, index) pair per source vertex, in source vertex order; "
+            "indices are exactly 0..vertex_count-1."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def require_source_order_indexing(self) -> Self:
+        try:
+            SimpleUndirectedGraph.model_validate(
+                {
+                    "vertices": self.source_graph.vertices,
+                    "edges": self.source_graph.edges,
+                },
+                strict=True,
+            )
+        except (AttributeError, TypeError, ValidationError) as exc:
+            raise PydanticCustomError(
+                "graph.indexing_map_source_must_be_canonical",
+                "source_graph must be a canonical SimpleUndirectedGraph",
+            ) from exc
+        try:
+            IndexedSimpleUndirectedGraph.model_validate(
+                {
+                    "vertex_count": self.indexed_graph.vertex_count,
+                    "edges": self.indexed_graph.edges,
+                },
+                strict=True,
+            )
+        except (AttributeError, TypeError, ValidationError) as exc:
+            raise PydanticCustomError(
+                "graph.indexing_map_indexed_graph_must_be_canonical",
+                "indexed_graph must be a canonical IndexedSimpleUndirectedGraph",
+            ) from exc
+        labels = tuple(label for label, _ in self.label_to_index)
+        indices = tuple(index for _, index in self.label_to_index)
+        if len(labels) != len(self.source_graph.vertices):
+            raise PydanticCustomError(
+                "graph.indexing_map_must_cover_source_vertices",
+                "label_to_index must contain one entry per source vertex",
+            )
+        if len(set(labels)) != len(labels):
+            raise PydanticCustomError(
+                "graph.indexing_map_labels_must_be_unique",
+                "label_to_index labels must be unique",
+            )
+        if len(set(indices)) != len(indices):
+            raise PydanticCustomError(
+                "graph.indexing_map_indices_must_be_unique",
+                "label_to_index indices must be unique",
+            )
+        if any(not 0 <= index < len(labels) for index in indices):
+            raise PydanticCustomError(
+                "graph.indexing_map_indices_must_be_in_range",
+                "label_to_index indices must be in 0..vertex_count-1",
+            )
+        if labels != self.source_graph.vertices or indices != tuple(range(len(labels))):
+            raise PydanticCustomError(
+                "graph.indexing_map_must_follow_source_vertex_order",
+                "label_to_index must assign indices in source vertex order",
+            )
+        if self.indexed_graph.vertex_count != len(labels):
+            raise PydanticCustomError(
+                "graph.indexed_graph_must_match_source_vertex_count",
+                "indexed_graph must have one vertex per source vertex",
+            )
+
+        index_by_label = dict(self.label_to_index)
+        expected_edges = tuple(
+            (
+                min(index_by_label[left], index_by_label[right]),
+                max(index_by_label[left], index_by_label[right]),
+            )
+            for left, right in self.source_graph.edges
+        )
+        if self.indexed_graph.edges != expected_edges:
+            raise PydanticCustomError(
+                "graph.indexed_edges_must_be_exact_source_image",
+                "indexed_graph edges must be exactly the source edges under label_to_index",
+            )
+        return self
+
+
 class ColoredUndirectedGraph(StrictModel):
     """One materialized finite simple graph with optional total colorings.
 
@@ -307,6 +409,7 @@ __all__ = [
     "GraphCompositionOperation",
     "GraphVertexLabel",
     "IndexedSimpleUndirectedGraph",
+    "IndexedSimpleUndirectedGraphConversion",
     "LoopedSimpleGraph",
     "SimpleUndirectedGraph",
 ]

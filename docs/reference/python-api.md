@@ -109,6 +109,14 @@ cheap intrinsic cross-field consistency. They must not store admission plans in
 algorithm selection, or result-work planning in validators. Those steps belong
 to the native function after wire-to-domain conversion.
 
+## Graph indexing
+
+The graph owner exports `index_simple_undirected_graph`, which converts a
+`SimpleUndirectedGraph` to the shared `IndexedSimpleUndirectedGraph` using the
+declared source vertex order and retains the source graph and label-to-index map.
+Sources with more than 1,024 vertices are refused with
+`OperationResourceAdmissionError`.
+
 ## Canonical native values
 
 The [interoperability contract](value-interoperability.md) distinguishes shared

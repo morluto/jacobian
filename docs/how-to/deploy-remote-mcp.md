@@ -86,6 +86,43 @@ templates. Adapt and install them through the deployment system rather than a
 Jacobian-owned installer. Keep authentication secrets out of unit files and
 source control.
 
+## Example: deploy on Floo
+
+[Floo](https://getfloo.com) is a managed hosting platform that runs web
+apps in production, with TLS, secrets and environment variables, logs,
+and rollout and rollback managed through its MCP server and API. It can
+take the deployment-platform side of the boundary above, so no systemd
+unit or Caddy reverse proxy is needed. Streamable HTTP is stateless by
+default, so the service needs no persistence on Floo either.
+
+Deploy the repository's `Dockerfile` at a pinned release or revision as
+the immutable artifact. The image already installs the Singular and
+QEPCAD system backends and the locked Python environment, which a plain
+source deploy would miss. An agent connected to Floo's MCP server
+(`https://api.getfloo.com/mcp`, authenticated with a `FLOO_KEY` API key)
+can create the app and drive the deploy; see the
+[Floo MCP guide](https://getfloo.com/docs/guides/mcp).
+
+Configure the app as follows:
+
+- Start command: `sh deploy/floo/start.sh`
+  ([`deploy/floo/start.sh`](../../deploy/floo/start.sh)). It binds
+  `0.0.0.0:$PORT` (default 8000) and serves `/mcp`, so Floo's TLS
+  termination routes the public URL to it without stripping the path.
+- Secret `JACOBIAN_AUTH_TOKENS_JSON`: the full contents of the auth
+  tokens file from [Configure authentication](#configure-authentication).
+  The remote host only accepts `--auth-tokens-file`, so the start script
+  materializes the secret into a private temporary file at startup.
+  Never commit a real token file; rotate tokens by updating the secret
+  and redeploying.
+- Environment variable `JACOBIAN_PUBLIC_BASE_URL`: the public HTTPS base
+  URL Floo assigns to the app, or its custom domain, without `/mcp`. If
+  the URL is only known after the first deploy, set it then and redeploy
+  so the advertised issuer and resource URLs match the public endpoint.
+
+Do not use `--allow-anonymous` on Floo: the endpoint is public, so the
+token file is the only authentication boundary.
+
 ## Health checks and rollout
 
 Run `uv run python -m deploy.smoke_remote <url>` against the private listener

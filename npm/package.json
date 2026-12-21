@@ -16,7 +16,7 @@
     "jacobian": "bin/jacobian.cjs"
   },
   "dependencies": {
-    "@inquirer/prompts": "^8.6.0",
+    "@inquirer/prompts": "^10.0.1",
     "@iarna/toml": "^2.2.5",
     "jsonc-parser": "^3.3.1"
   },

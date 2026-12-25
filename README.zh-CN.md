@@ -10,6 +10,8 @@
   <strong>为智能体提供可执行的数学词汇：发现一个类型化操作，运行它，并组合其结果。</strong>
 </p>
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-morluto-jacobian-6321253f/badge.svg)](https://www.tensorblock.co/mcp/servers/github-morluto-jacobian-6321253f)
+
 <p align="center">
   <a href="https://github.com/morluto/jacobian/actions/workflows/ci.yml"><img src="https://github.com/morluto/jacobian/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://pypi.org/project/jacobian/"><img src="https://img.shields.io/pypi/v/jacobian" alt="PyPI"></a>

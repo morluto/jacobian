@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
 from typing import Any, Self, cast
 
 import pytest
-from mcp.types import ContentBlock, TextContent
+from mcp.types import CallToolResult, ContentBlock, TextContent
 from pydantic import model_validator
 
 from jacobian._execution import (
     OperationExecutionCancelledError,
     OperationExecutionTimeoutError,
+    RequestExecutionEnvelope,
     current_request_execution,
 )
 from jacobian._models import StrictModel
@@ -24,13 +24,13 @@ from jacobian.catalog.models import (
     OperationResourceAdmissionError,
 )
 from jacobian.mcp.direct_tools import (
-    _operation_input_schema,
     _operation_tool_name,
     direct_operation_tools,
 )
 from jacobian.mcp.invocation import _invalid_request_error
 from jacobian.mcp.runtime import AppState
 from jacobian.mcp.server import _build_server
+from mcp import Client
 
 _FIXED_TOOLS = {"math.find", "math.run"}
 
@@ -62,14 +62,10 @@ def _server(*operation_ids: str) -> Any:
 
 
 def test_experimental_direct_projection_preserves_identity_names() -> None:
-    catalog_ids = {
-        descriptor.operation_id for descriptor in Catalog.open().snapshot().operations
-    }
+    from jacobian.catalog.builtins import BUILTIN_TOOLS
 
-    assert all(
-        _operation_tool_name(operation_id) == operation_id
-        for operation_id in catalog_ids
-    )
+    for operation in BUILTIN_TOOLS:
+        assert _operation_tool_name(operation.operation_id) == operation.operation_id
 
 
 def test_direct_schemas_are_owner_contracts_with_only_mcp_root_projection() -> None:
@@ -81,47 +77,33 @@ def test_direct_schemas_are_owner_contracts_with_only_mcp_root_projection() -> N
     operations = _operations(*operation_ids)
 
     async def scenario() -> None:
-        from mcp import Client
-
-        async with Client(_server(*operation_ids), raise_exceptions=True) as client:
+        async with Client(
+            _direct_server(Catalog(operations)), raise_exceptions=True
+        ) as client:
             listed = {tool.name: tool for tool in (await client.list_tools()).tools}
 
+        assert set(listed) == _FIXED_TOOLS | set(operation_ids)
         for operation in operations:
             direct = listed[operation.operation_id]
-            assert direct.input_schema == _operation_input_schema(operation)
+            assert direct.input_schema == {
+                **operation.request_type.model_json_schema(),
+                "type": "object",
+            }
             assert direct.output_schema == operation.result_type.model_json_schema(
                 mode="serialization"
             )
             assert direct.annotations is not None
             assert direct.annotations.read_only_hint is True
             assert direct.annotations.idempotent_hint is True
-            assert "operation_id" not in direct.input_schema.get("properties", {})
-            assert "payload" not in direct.input_schema.get("properties", {})
+            assert direct.annotations.destructive_hint is False
+            assert direct.annotations.open_world_hint is False
 
-        topology_schema = listed[
-            "topology.simplicial_complex.canonicalize"
-        ].input_schema
-        assert topology_schema["type"] == "object"
-        assert topology_schema == operations[-1].request_type.model_json_schema()
+        async with Client(_server(operation_ids[0]), raise_exceptions=True) as client:
+            assert {
+                tool.name for tool in (await client.list_tools()).tools
+            } == _FIXED_TOOLS | {operation_ids[0]}
 
     asyncio.run(scenario())
-
-
-def test_catalog_membership_automatically_changes_the_direct_tool_list() -> None:
-    first = "integer.compute.extended_gcd"
-    second = "matrix.determinant.compute"
-
-    async def listed(server: Any) -> set[str]:
-        from mcp import Client
-
-        async with Client(server, raise_exceptions=True) as client:
-            return {tool.name for tool in (await client.list_tools()).tools}
-
-    only_first = asyncio.run(listed(_server(first)))
-    both = asyncio.run(listed(_server(first, second)))
-
-    assert only_first == _FIXED_TOOLS | {first}
-    assert both == only_first | {second}
 
 
 def test_direct_calls_return_owner_results_without_dispatch_envelopes() -> None:
@@ -132,8 +114,6 @@ def test_direct_calls_return_owner_results_without_dispatch_envelopes() -> None:
     determinant = _operations(operation_ids[1])[0]
 
     async def scenario() -> None:
-        from mcp import Client
-
         async with Client(_server(*operation_ids), raise_exceptions=True) as client:
             gcd = await client.call_tool(
                 "integer.compute.extended_gcd",
@@ -150,14 +130,12 @@ def test_direct_calls_return_owner_results_without_dispatch_envelopes() -> None:
             "right_coefficient": "3",
         }
         assert matrix.structured_content == {"determinant": {"num": "-6", "den": "1"}}
-        gcd_content = gcd.content[0]
-        matrix_content = matrix.content[0]
-        assert isinstance(gcd_content, TextContent)
-        assert isinstance(matrix_content, TextContent)
-        assert json.loads(gcd_content.text) == gcd.structured_content
-        assert json.loads(matrix_content.text) == matrix.structured_content
-        assert "operation_id" not in gcd.structured_content
-        assert "output" not in gcd.structured_content
+        for result in (gcd, matrix):
+            assert len(result.content) == 1
+            assert (
+                json.loads(_content_text(result.content[0]))
+                == result.structured_content
+            )
 
     asyncio.run(scenario())
 
@@ -202,8 +180,6 @@ def test_direct_adaptive_call_preserves_typed_arb_domain_uncertainty() -> None:
     expected = operation.run(request).model_dump(mode="json")
 
     async def scenario() -> None:
-        from mcp import Client
-
         async with Client(_server(operation_id), raise_exceptions=True) as client:
             result = await client.call_tool(operation_id, payload)
 
@@ -219,21 +195,21 @@ def test_direct_adaptive_call_preserves_typed_arb_domain_uncertainty() -> None:
 
 
 def test_direct_parsing_and_execution_share_one_request_envelope() -> None:
-    observed_envelopes: list[bool] = []
+    observed_envelopes: list[RequestExecutionEnvelope | None] = []
 
     class Request(StrictModel):
         value: int
 
         @model_validator(mode="after")
         def record_parsing_envelope(self) -> Self:
-            observed_envelopes.append(current_request_execution() is not None)
+            observed_envelopes.append(current_request_execution())
             return self
 
     class Result(StrictModel):
         value: int
 
     def run(request: Request) -> Result:
-        observed_envelopes.append(current_request_execution() is not None)
+        observed_envelopes.append(current_request_execution())
         return Result(value=request.value)
 
     operation = MathTool(
@@ -247,15 +223,24 @@ def test_direct_parsing_and_execution_share_one_request_envelope() -> None:
     server = _direct_server(Catalog((operation,)))
 
     async def scenario() -> None:
-        from mcp import Client
-
         async with Client(server, raise_exceptions=True) as client:
             result = await client.call_tool(operation.operation_id, {"value": 7})
 
         assert result.structured_content == {"value": 7}
 
     asyncio.run(scenario())
-    assert observed_envelopes == [True, True]
+    parsing, execution = observed_envelopes
+    assert parsing is not None and parsing is execution
+
+
+def _error_text(result: CallToolResult, name: str) -> str:
+    assert result.is_error
+    assert result.structured_content is None
+    assert len(result.content) == 1
+    text = _content_text(result.content[0])
+    prefix = f"Error executing tool {name}: "
+    assert text.startswith(prefix)
+    return text.removeprefix(prefix)
 
 
 def test_direct_calls_preserve_strict_and_domain_invalid_params() -> None:
@@ -264,23 +249,16 @@ def test_direct_calls_preserve_strict_and_domain_invalid_params() -> None:
         "universal_algebra.term.evaluate.compute",
     )
     universal = _operations(operation_ids[1])[0]
-    invalid_domain = copy.deepcopy(universal.examples[0].input)
-    invalid_domain["assignment"] = [0]
+    invalid_domain = {**universal.examples[0].input, "assignment": [0]}
     secret = "do-not-reflect-this-caller-value"
 
     async def scenario() -> None:
-        from mcp import Client
-
         async with Client(_server(*operation_ids), raise_exceptions=False) as client:
             invalid = await client.call_tool(
                 "integer.compute.extended_gcd",
                 {"left": "84", "right": "30", "private": secret},
             )
-            invalid_data = json.loads(
-                _content_text(invalid.content[0]).removeprefix(
-                    "Error executing tool integer.compute.extended_gcd: "
-                )
-            )
+            invalid_data = json.loads(_error_text(invalid, operation_ids[0]))
             assert invalid_data["errors"] == [
                 {
                     "location": ["private"],
@@ -294,11 +272,7 @@ def test_direct_calls_preserve_strict_and_domain_invalid_params() -> None:
                 "integer.compute.extended_gcd",
                 {"left": 1.5, "right": "30"},
             )
-            noncanonical_data = json.loads(
-                _content_text(noncanonical.content[0]).removeprefix(
-                    "Error executing tool integer.compute.extended_gcd: "
-                )
-            )
+            noncanonical_data = json.loads(_error_text(noncanonical, operation_ids[0]))
             assert noncanonical_data["errors"] == [
                 {
                     "location": [],
@@ -308,11 +282,7 @@ def test_direct_calls_preserve_strict_and_domain_invalid_params() -> None:
             ]
 
             domain = await client.call_tool(universal.operation_id, invalid_domain)
-            domain_data = json.loads(
-                _content_text(domain.content[0]).removeprefix(
-                    f"Error executing tool {universal.operation_id}: "
-                )
-            )
+            domain_data = json.loads(_error_text(domain, universal.operation_id))
             assert domain_data["errors"] == [
                 {
                     "location": ["assignment"],
@@ -324,87 +294,46 @@ def test_direct_calls_preserve_strict_and_domain_invalid_params() -> None:
     asyncio.run(scenario())
 
 
-def test_direct_calls_do_not_expose_unexpected_owner_failures() -> None:
+def _failure_text(exception: Exception, *, direct: bool) -> str:
     class Request(StrictModel):
         value: int
 
     class Result(StrictModel):
         value: int
 
-    def crash(_request: Request) -> Result:
-        raise RuntimeError("private backend value")
+    def fail(_request: Request) -> Result:
+        raise exception
 
     operation = MathTool(
-        operation_id="test.direct.crash",
-        title="Direct crash sentinel",
-        description="Exercises direct MCP failure projection.",
+        operation_id="test.context.failure",
+        title="Context failure sentinel",
+        description="Exercises bounded MCP execution diagnostics.",
         request_type=Request,
         result_type=Result,
-        run=crash,
+        run=fail,
     )
-    server = _direct_server(Catalog((operation,)))
 
-    async def scenario() -> None:
-        from mcp import Client
-
-        async with Client(server, raise_exceptions=False) as client:
-            result = await client.call_tool(operation.operation_id, {"value": 1})
-
-        assert result.is_error is True
-        assert result.structured_content is None
-        assert result.content and isinstance(result.content[0], TextContent)
-        assert _content_text(result.content[0]) == (
-            "Error executing tool test.direct.crash: operation execution failed"
-        )
-        assert "private backend value" not in _content_text(result.content[0])
-
-    asyncio.run(scenario())
-
-
-def test_direct_calls_preserve_owner_cancellation_diagnosis() -> None:
-    class Request(StrictModel):
-        value: int
-
-    class Result(StrictModel):
-        value: int
-
-    def cancel(_request: Request) -> Result:
-        raise OperationExecutionCancelledError("private cancellation detail")
-
-    operation = MathTool(
-        operation_id="test.direct.cancel",
-        title="Direct cancellation sentinel",
-        description="Exercises direct MCP cancellation projection.",
-        request_type=Request,
-        result_type=Result,
-        run=cancel,
-    )
-    server = _direct_server(Catalog((operation,)))
-
-    async def scenario() -> None:
-        from mcp import Client
-
-        async with Client(server, raise_exceptions=False) as client:
-            result = await client.call_tool(operation.operation_id, {"value": 1})
-
-        assert result.is_error is True
-        assert result.structured_content is None
-        assert result.content and isinstance(result.content[0], TextContent)
-        diagnostic = json.loads(
-            _content_text(result.content[0]).removeprefix(
-                "Error executing tool test.direct.cancel: "
+    async def scenario() -> str:
+        name = operation.operation_id if direct else "math.run"
+        async with Client(
+            _direct_server(Catalog((operation,))), raise_exceptions=False
+        ) as client:
+            result = await client.call_tool(
+                name,
+                {"value": 1}
+                if direct
+                else {"operation_id": operation.operation_id, "payload": {"value": 1}},
             )
-        )
-        assert diagnostic == {
-            "code": "OPERATION_CANCELLED",
-            "message": "operation was cancelled",
-            "operation_id": operation.operation_id,
-            "stage": "operation_execution",
-        }
-        assert "private cancellation detail" not in _content_text(result.content[0])
-        assert "operation execution failed" not in _content_text(result.content[0])
+        return _error_text(result, name)
 
-    asyncio.run(scenario())
+    return asyncio.run(scenario())
+
+
+def test_direct_calls_do_not_expose_unexpected_owner_failures() -> None:
+    assert (
+        _failure_text(RuntimeError("private backend value"), direct=True)
+        == "operation execution failed"
+    )
 
 
 @pytest.mark.parametrize(
@@ -421,108 +350,34 @@ def test_direct_calls_preserve_owner_cancellation_diagnosis() -> None:
 def test_calls_preserve_bounded_operation_failure_context(
     exception: Exception, code: str, direct: bool
 ) -> None:
-    class Request(StrictModel):
-        value: int
-
-    class Result(StrictModel):
-        value: int
-
-    def fail(_request: Request) -> Result:
-        raise exception
-
-    operation = MathTool(
-        operation_id="test.context.failure",
-        title="Context failure sentinel",
-        description="Exercises bounded math.run execution diagnostics.",
-        request_type=Request,
-        result_type=Result,
-        run=fail,
-    )
-
-    async def scenario() -> None:
-        from mcp import Client
-
-        async with Client(
-            _direct_server(Catalog((operation,))), raise_exceptions=False
-        ) as client:
-            result = await client.call_tool(
-                operation.operation_id if direct else "math.run",
-                {"value": 1}
-                if direct
-                else {"operation_id": operation.operation_id, "payload": {"value": 1}},
-            )
-
-        assert result.is_error is True
-        assert result.content and isinstance(result.content[0], TextContent)
-        diagnostic = json.loads(
-            _content_text(result.content[0]).removeprefix(
-                f"Error executing tool {operation.operation_id if direct else 'math.run'}: "
-            )
+    diagnostic = json.loads(_failure_text(exception, direct=direct))
+    expected: dict[str, object] = {
+        "code": code,
+        "message": "operation deadline expired"
+        if code == "OPERATION_TIMEOUT"
+        else "operation was cancelled",
+        "operation_id": "test.context.failure",
+        "stage": "operation_execution",
+    }
+    if code == "OPERATION_TIMEOUT":
+        expected.update(
+            timeout_owner="operation_wall",
+            deterministic_work_remains_fixed=False,
         )
-        expected: dict[str, object] = {
-            "code": code,
-            "message": "operation deadline expired"
-            if code == "OPERATION_TIMEOUT"
-            else "operation was cancelled",
-            "operation_id": operation.operation_id,
-            "stage": "operation_execution",
-        }
-        if code == "OPERATION_TIMEOUT":
-            expected.update(
-                timeout_owner="operation_wall",
-                deterministic_work_remains_fixed=False,
-            )
-        assert diagnostic == expected
-        assert "private" not in _content_text(result.content[0])
-
-    asyncio.run(scenario())
+    assert diagnostic == expected
 
 
 def test_math_run_reports_resource_admission_separately_from_invalid_payload() -> None:
-    class Request(StrictModel):
-        value: int
-
-    class Result(StrictModel):
-        value: int
-
-    def reject(_request: Request) -> Result:
-        raise OperationResourceAdmissionError(
-            location=("value",),
-            code="test.budget_exceeded",
-            message="test work exceeds the 10-unit budget",
-        )
-
-    operation = MathTool(
-        operation_id="test.resource.reject",
-        title="Resource rejection sentinel",
-        description="Exercises math.run resource-admission recovery.",
-        request_type=Request,
-        result_type=Result,
-        run=reject,
+    error = OperationResourceAdmissionError(
+        location=("value",),
+        code="test.budget_exceeded",
+        message="test work exceeds the 10-unit budget",
     )
-
-    async def scenario() -> None:
-        from mcp import Client
-
-        async with Client(
-            _direct_server(Catalog((operation,))), raise_exceptions=False
-        ) as client:
-            error = await client.call_tool(
-                "math.run",
-                {"operation_id": operation.operation_id, "payload": {"value": 1}},
-            )
-
-        diagnostic = json.loads(
-            _content_text(error.content[0]).removeprefix(
-                "Error executing tool math.run: "
-            )
-        )
-        assert diagnostic["code"] == "RESOURCE_ADMISSION_REJECTED"
-        assert diagnostic["stage"] == "resource_admission"
-        assert diagnostic["operation_id"] == operation.operation_id
-        assert "correct the fields" not in diagnostic["hint"]
-
-    asyncio.run(scenario())
+    diagnostic = json.loads(_failure_text(error, direct=False))
+    assert diagnostic["code"] == "RESOURCE_ADMISSION_REJECTED"
+    assert diagnostic["stage"] == "resource_admission"
+    assert diagnostic["operation_id"] == "test.context.failure"
+    assert "correct the fields" not in diagnostic["hint"]
 
 
 def test_budget_named_mathematical_precondition_remains_invalid_payload() -> None:
@@ -545,8 +400,6 @@ def test_canonical_topology_results_compose_through_mcp(direct: bool) -> None:
     )
 
     async def scenario() -> None:
-        from mcp import Client
-
         async with Client(_server(*ids), raise_exceptions=True) as client:
 
             async def call(

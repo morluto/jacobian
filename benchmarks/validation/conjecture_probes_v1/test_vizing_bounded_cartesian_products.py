@@ -19,17 +19,18 @@ def _case(tmp_path: Path):
     logs.mkdir(parents=True)
     shutil.copy2(TASK / "environment/input.json", app / "input.json")
     submission = json.loads((TASK / "solution/submission.json").read_text())
+    assert set(submission) == {"result"}
     return app, logs, submission
 
 
 def _write(app: Path, submission: dict) -> None:
-    (app / "submission.json").write_text(
-        json.dumps({"result": submission["result"]}) + "\n"
-    )
+    (app / "submission.json").write_text(json.dumps(submission) + "\n")
 
 
 def _run(app: Path, logs: Path):
-    return run_verifier_in_child(task=TASK, app=app, logs=logs)
+    output = run_verifier_in_child(task=TASK, app=app, logs=logs)
+    assert output.reward == output.details["aggregate_reward"]
+    return output
 
 
 def test_oracle_certificate_gets_full_reward(tmp_path: Path) -> None:
@@ -45,15 +46,8 @@ def test_alternate_minimum_witnesses_pass(tmp_path: Path) -> None:
     for row in submission["result"]["graphs"]:
         row["minimum_dominating_set"] = list(reversed(row["minimum_dominating_set"]))
     for row in submission["result"]["pairs"]:
-        row["left_minimum_dominating_set"] = list(
-            reversed(row["left_minimum_dominating_set"])
-        )
-        row["right_minimum_dominating_set"] = list(
-            reversed(row["right_minimum_dominating_set"])
-        )
-        row["product_minimum_dominating_set"] = list(
-            reversed(row["product_minimum_dominating_set"])
-        )
+        for side in ("left", "right", "product"):
+            row[f"{side}_minimum_dominating_set"].reverse()
     _write(app, submission)
     assert _run(app, logs).details["aggregate_reward"] == 1.0
 
@@ -67,6 +61,11 @@ def test_wrong_values_omissions_duplicates_and_boolean_integers_fail(
     assert _run(app, logs).details["mathematics"] == 0.0
     app, logs, submission = _case(tmp_path / "missing")
     submission["result"]["pairs"].pop()
+    _write(app, submission)
+    assert _run(app, logs).details["mathematics"] == 0.0
+    app, logs, submission = _case(tmp_path / "duplicate")
+    pairs = submission["result"]["pairs"]
+    pairs[-1] = pairs[0]
     _write(app, submission)
     assert _run(app, logs).details["mathematics"] == 0.0
     app, logs, submission = _case(tmp_path / "bool")
@@ -91,7 +90,7 @@ def test_undeclared_witness_key_is_rejected(tmp_path: Path) -> None:
     submission["witness"] = [
         {"path": "evidence/answer.txt", "sha256": "sha256:" + "0" * 64}
     ]
-    (app / "submission.json").write_text(json.dumps(submission) + "\n")
+    _write(app, submission)
     reward = _run(app, logs)
     assert reward.details["aggregate_reward"] == 0.0
 

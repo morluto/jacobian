@@ -38,42 +38,31 @@ def test_reduces_redundant_bell_generators_without_losing_phase() -> None:
     assert pauli_multiply(xx, zz).product == yy_product
 
 
-def test_accepts_positive_identity_dependency_and_empty_trivial_group() -> None:
+def test_positive_dependencies_and_trivial_group() -> None:
     register = QubitRegister(qubit_ids=("q",))
     z = _pauli(register, (0,), (1,), 0)
-    same_z = _pauli(register, (0,), (1,), 0)
-    reduced = stabilizer_group_from_generators(register, (z, same_z))
-    trivial = stabilizer_group_from_generators(register, ())
-
-    assert reduced.generators == (z,)
-    assert trivial.generators == ()
-
-
-def test_reduces_maximum_dependent_generator_family() -> None:
-    register = QubitRegister(qubit_ids=("q",))
-    z = _pauli(register, (0,), (1,), 0)
-    reduced = stabilizer_group_from_generators(register, (z,) * 64)
-    assert reduced.generators == (z,)
+    assert stabilizer_group_from_generators(register, ()).generators == ()
+    for generators in ((z, z.model_copy()), (z,) * 64):
+        assert stabilizer_group_from_generators(register, generators).generators == (z,)
 
 
 @pytest.mark.parametrize(
-    "generators",
-    (
-        # iX is not Hermitian.
-        ((1, 0, 1),),
-        # X and Z anticommute.
-        ((1, 0, 0), (0, 1, 0)),
-        # Z and -Z commute, but their dependency produces -I.
-        ((0, 1, 0), (0, 1, 2)),
-    ),
+    ("generators", "reason"),
+    [
+        (((1, 0, 1),), "non_hermitian_generator"),
+        (((1, 0, 0), (0, 1, 0)), "noncommuting_generators"),
+        (((0, 1, 0), (0, 1, 2)), "forbidden_scalar"),
+    ],
 )
 def test_rejects_nonstabilizer_generator_families(
     generators: tuple[tuple[int, int, int], ...],
+    reason: str,
 ) -> None:
     register = QubitRegister(qubit_ids=("q",))
     values = tuple(_pauli(register, (x,), (z,), phase) for x, z, phase in generators)
-    with pytest.raises(OperationDomainValidationError):
+    with pytest.raises(OperationDomainValidationError) as error:
         stabilizer_group_from_generators(register, values)
+    assert error.value.errors()[0]["type"] == f"quantum.stabilizer.exact_group.{reason}"
 
 
 def test_rejects_exact_generators_from_another_ordered_register() -> None:
@@ -82,5 +71,9 @@ def test_rejects_exact_generators_from_another_ordered_register() -> None:
     z0 = _pauli(register, (0, 0), (1, 0), 0)
     z_foreign = _pauli(other, (0, 0), (1, 0), 0)
 
-    with pytest.raises(OperationDomainValidationError):
+    with pytest.raises(OperationDomainValidationError) as error:
         stabilizer_group_from_generators(register, (z0, z_foreign))
+    assert (
+        error.value.errors()[0]["type"]
+        == "quantum.stabilizer.exact_group.register_mismatch"
+    )

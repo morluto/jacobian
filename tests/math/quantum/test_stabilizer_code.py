@@ -28,71 +28,46 @@ def _pauli(
     )
 
 
-def _small_pauli_matrix(pauli: ExactQubitPauli) -> np.ndarray:
-    """Independent computational-basis oracle for at most two qubits."""
-    n = len(pauli.register.qubit_ids)
-    dimension = 1 << n
-    matrix = np.zeros((dimension, dimension), dtype=complex)
-    flip_mask = sum(
-        bit << (n - qubit - 1) for qubit, bit in enumerate(pauli.phase_free.x_bits)
-    )
-    for basis in range(dimension):
-        sign = (-1) ** sum(
-            pauli.phase_free.z_bits[qubit] * ((basis >> (n - qubit - 1)) & 1)
-            for qubit in range(n)
-        )
-        matrix[basis ^ flip_mask, basis] = (1j**pauli.phase) * sign
-    return matrix
-
-
-def _eigenspace_projector(
-    generators: tuple[ExactQubitPauli, ...], eigenvalues: tuple[int, ...]
-) -> np.ndarray:
-    dimension = 1 << len(generators[0].register.qubit_ids)
-    identity = np.eye(dimension, dtype=complex)
-    projector = identity.copy()
-    for generator, eigenvalue in zip(generators, eigenvalues, strict=True):
-        projector = (
-            projector @ (identity + eigenvalue * _small_pauli_matrix(generator)) / 2
-        )
+def _bell_projector(generators: tuple[ExactQubitPauli, ...]) -> np.ndarray:
+    """Tensor-product oracle in the public i^phase X^x Z^z convention."""
+    identity = np.eye(4, dtype=complex)
+    projector = identity
+    for generator in generators:
+        matrix = np.array([[1j**generator.phase]])
+        for x, z in zip(
+            generator.phase_free.x_bits, generator.phase_free.z_bits, strict=True
+        ):
+            flip = np.array([[0, 1], [1, 0]]) if x else np.eye(2)
+            matrix = np.kron(matrix, flip @ np.diag([1, (-1) ** z]))
+        projector = projector @ (identity + matrix) / 2
     return projector
 
 
-def test_code_character_selects_plus_and_minus_bell_eigenspaces() -> None:
+def test_bell_characters_and_equivalent_generator_bases() -> None:
     register = QubitRegister(qubit_ids=("q0", "q1"))
     xx = _pauli(register, (1, 1), (0, 0))
     zz = _pauli(register, (0, 0), (1, 1))
+    minus_yy = _pauli(register, (1, 1), (1, 1))
     group = ExactStabilizerGroup(register=register, generators=(xx, zz))
-
-    bell = stabilizer_code_compute(group, (1, 1))
-    orthogonal_bell = stabilizer_code_compute(group, (-1, 1))
-
-    assert bell.logical_qubits == 0
-    assert orthogonal_bell.logical_qubits == 0
-    assert bell.group.generators[0].phase == 0
-    assert orthogonal_bell.group.generators[0].phase == 2
-    assert bell.group.generators[1].phase == 0
-    assert orthogonal_bell.group.generators[1].phase == 0
-
-
-def test_equivalent_generator_bases_produce_the_same_canonical_code() -> None:
-    register = QubitRegister(qubit_ids=("q0", "q1"))
-    xx = _pauli(register, (1, 1), (0, 0))
-    zz = _pauli(register, (0, 0), (1, 1))
-    minus_yy = _pauli(register, (1, 1), (1, 1), phase=0)
-    original = stabilizer_code_compute(
-        ExactStabilizerGroup(register=register, generators=(xx, zz)), (1, 1)
+    for sign in (1, -1):
+        code = stabilizer_code_compute(group, (sign, 1))
+        alternative = stabilizer_code_compute(
+            ExactStabilizerGroup(register=register, generators=(xx, minus_yy)),
+            (sign, sign),
+        )
+        assert alternative == code
+        assert code.logical_qubits == 0
+        assert code.group.generators == (
+            _pauli(register, (1, 1), (0, 0), 0 if sign == 1 else 2),
+            zz,
+        )
+        state = [1, 0, 0, sign]
+        np.testing.assert_array_equal(
+            _bell_projector(code.group.generators), np.outer(state, state) / 2
+        )
+    np.testing.assert_array_equal(
+        _bell_projector((xx, minus_yy)), _bell_projector((xx, zz))
     )
-    changed_basis = stabilizer_code_compute(
-        ExactStabilizerGroup(register=register, generators=(xx, minus_yy)), (1, 1)
-    )
-    assert changed_basis == original
-    canonical_projector = _eigenspace_projector(original.group.generators, (1, 1))
-    source_projector = _eigenspace_projector((xx, zz), (1, 1))
-    alternative_source_projector = _eigenspace_projector((xx, minus_yy), (1, 1))
-    np.testing.assert_array_equal(canonical_projector, source_projector)
-    np.testing.assert_array_equal(canonical_projector, alternative_source_projector)
-    assert np.trace(canonical_projector) == 1
 
 
 def test_negative_generator_and_character_are_canonicalized_together() -> None:
@@ -138,7 +113,7 @@ def test_maximum_register_with_full_rank_code_is_accepted() -> None:
         ExactStabilizerGroup(register=register, generators=generators), (1,) * 32
     )
     assert value.logical_qubits == 0
-    assert len(value.group.generators) == 32
+    assert value.group.generators == generators
 
 
 def test_dependent_group_with_inconsistent_character_is_rejected() -> None:

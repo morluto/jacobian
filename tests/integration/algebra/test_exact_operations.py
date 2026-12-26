@@ -6,7 +6,6 @@ from fractions import Fraction
 
 import pytest
 from pydantic import BaseModel, ValidationError
-from tests.integration.algebra._support import algebra_validation_error
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
@@ -67,12 +66,9 @@ def test_root_isolation_returns_source_bound_composable_identities() -> None:
     result = compute_root_isolation(request)
 
     assert result.source_polynomial == request.polynomial
-    assert tuple(
-        (entry.isolating_interval[0].num, entry.isolating_interval[1].num)
-        for entry in result.roots
-    ) == (
-        (-2, -1),
-        (1, 2),
+    assert tuple(entry.isolating_interval for entry in result.roots) == (
+        (_r(-2), _r(-1)),
+        (_r(1), _r(2)),
     )
     assert tuple(entry.algebraic_value.real_root_index for entry in result.roots) == (
         0,
@@ -83,15 +79,7 @@ def test_root_isolation_returns_source_bound_composable_identities() -> None:
         == result
     )
 
-    forged = result.model_copy(
-        update={
-            "roots": (
-                result.roots[0].model_copy(update={"multiplicity": 2}),
-                result.roots[1],
-            )
-        }
-    )
-    assert forged.roots[0].multiplicity == 2
+    assert [entry.multiplicity for entry in result.roots] == [1, 1]
 
 
 def test_root_isolation_uses_admitted_root_carriers_without_revalidation(
@@ -259,38 +247,36 @@ def test_algebraic_comparison_parses_canonical_interval_endpoints() -> None:
 
 
 def test_algebraic_comparison_rejects_coefficients_above_its_work_bound() -> None:
-    oversized_coefficient = "1" + "0" * 1_000
-    with algebra_validation_error():
-        _wire(
+    def request(digits: int) -> AlgebraicCompareRequest:
+        return _wire(
             AlgebraicCompareRequest,
             {
                 "left": {
-                    "polynomial": [oversized_coefficient, "1"],
+                    "polynomial": ["1" + "0" * (digits - 1), "1"],
                     "real_root_index": 0,
                 },
-                "right": {
-                    "polynomial": ["1", "0"],
-                    "real_root_index": 0,
-                },
+                "right": {"polynomial": ["1", "0"], "real_root_index": 0},
             },
         )
+
+    assert request(1000).left.polynomial[0] == 10**999
+    with pytest.raises(ValidationError) as caught:
+        request(1001)
+    error = caught.value.errors()[0]
+    assert error["loc"] == ("left", "polynomial", 0)
+    assert error["type"] not in {"value_error", "assertion_error"}
 
 
 def test_algebraic_comparison_contract_rejects_a_missing_real_root() -> None:
-    with algebra_validation_error():
+    with pytest.raises(ValidationError) as caught:
         _wire(
             AlgebraicCompareRequest,
             {
-                "left": {
-                    "polynomial": ["1", "0", "-2"],
-                    "real_root_index": 2,
-                },
-                "right": {
-                    "polynomial": ["1", "0", "-3"],
-                    "real_root_index": 1,
-                },
+                "left": {"polynomial": ["1", "0", "-2"], "real_root_index": 2},
+                "right": {"polynomial": ["1", "0", "-3"], "real_root_index": 1},
             },
         )
+    assert caught.value.errors()[0]["type"] == "real_algebraic.root_index"
 
 
 def test_number_field_discriminant_is_not_power_basis_discriminant() -> None:
@@ -337,7 +323,7 @@ def test_field_carrier_preserves_the_prior_discriminant_degree_envelope() -> Non
     field = SimpleNumberFieldPresentation(coefficients_descending=(1, *(0,) * 30, 1))
 
     assert field.degree == 31
-    assert NumberFieldRequest(field=field).field is field
+    assert NumberFieldRequest(field=field).field == field
 
 
 def _basis_fractions(
@@ -349,40 +335,21 @@ def _basis_fractions(
     ]
 
 
-@pytest.mark.parametrize("consumer", (discriminant, ring_of_integers))
-def test_native_integral_basis_consumers_preserve_degree_31_envelope(
-    consumer: Callable[[SimpleNumberFieldPresentation], object],
-) -> None:
-    field = SimpleNumberFieldPresentation(coefficients_descending=(1, *(0,) * 30, -2))
-
-    result = consumer(field)
-
-    if consumer is discriminant:
-        assert result == -18327886165296381817380980351835033630345588173537542144
-    else:
-        assert isinstance(result, NumberFieldRingOfIntegersResult)
-        assert _basis_fractions(result) == [
-            [Fraction(1 if row == column else 0) for column in range(field.degree)]
-            for row in range(field.degree)
-        ]
-
-
-@pytest.mark.parametrize("consumer", (discriminant, ring_of_integers))
-def test_native_integral_basis_consumers_accept_degree_nine_field(
-    consumer: Callable[[SimpleNumberFieldPresentation], object],
-) -> None:
-    field = SimpleNumberFieldPresentation(coefficients_descending=(1, *(0,) * 8, -2))
-
-    result = consumer(field)
-
-    if consumer is discriminant:
-        assert result == 99179645184
-    else:
-        assert isinstance(result, NumberFieldRingOfIntegersResult)
-        assert _basis_fractions(result) == [
-            [Fraction(1 if row == column else 0) for column in range(field.degree)]
-            for row in range(field.degree)
-        ]
+@pytest.mark.parametrize("degree", [9, 31])
+def test_native_integral_basis_consumers_preserve_power_basis(degree: int) -> None:
+    field = SimpleNumberFieldPresentation(
+        coefficients_descending=(1, *(0,) * (degree - 1), -2)
+    )
+    # For both odd degrees the power basis is integral. Use disc(x^n - 2).
+    expected = (-1) ** ((degree - 1) // 2) * degree**degree * 2 ** (degree - 1)
+    assert discriminant(field) == expected
+    result = ring_of_integers(field)
+    assert result.field == field
+    assert result.field_discriminant == expected
+    assert _basis_fractions(result) == [
+        [Fraction(int(row == column)) for column in range(degree)]
+        for row in range(degree)
+    ]
 
 
 @pytest.mark.parametrize("consumer", (discriminant, ring_of_integers))
@@ -505,16 +472,19 @@ def test_closed_form_handles_repeated_zero_characteristic_roots() -> None:
     assert result.expression.value == "2*KroneckerDelta(0, n) + 5*KroneckerDelta(1, n)"
 
 
-def test_closed_form_contract_rejects_characteristic_polynomials_above_degree_four() -> (
-    None
-):
-    with pytest.raises(ValidationError):
+def test_closed_form_admits_order_sixteen_and_bounds_each_axis() -> None:
+    coefficients = (_r(1),) + (_r(0),) * 15 + (_r(-1),)
+    initial = (_r(0),) * 16
+    ClosedFormRequest(characteristic_coefficients=coefficients, initial_values=initial)
+    with pytest.raises(ValidationError) as caught:
         ClosedFormRequest(
-            characteristic_coefficients=tuple(
-                _r(value) for value in (1,) + (0,) * 16 + (-1,)
-            ),
-            initial_values=tuple(_r(0) for _ in range(17)),
+            characteristic_coefficients=(*coefficients, _r(-1)),
+            initial_values=(*initial, _r(0)),
         )
+    assert {error["loc"] for error in caught.value.errors()} == {
+        ("characteristic_coefficients",),
+        ("initial_values",),
+    }
 
 
 def test_closed_form_contract_requires_every_initial_value() -> None:

@@ -271,6 +271,25 @@ def test_request_schema_is_byte_identical_to_original_union(mode: Any) -> None:
     )
 
 
+def _project_error(
+    value: dict[str, Any], code: str | PydanticCustomError, *path: str
+) -> ErrorDetails:
+    # Inject one tagged failure past the raw matrix preflight.
+    def reject(value: Any, handler: Any) -> Any:
+        raise ValidationError.from_exception_data(
+            "Rank input",
+            [{"type": code, "loc": ("dense", *path), "input": value}],
+        )
+
+    adapter: TypeAdapter[Any] = TypeAdapter(
+        Annotated[Any, WrapValidator(reject), WrapValidator(_matrix_union_validation)]
+    )
+    with pytest.raises(ValidationError) as rejected:
+        adapter.validate_python(value)
+    (error,) = rejected.value.errors()
+    return error
+
+
 @pytest.mark.parametrize(
     "key",
     [
@@ -282,22 +301,10 @@ def test_request_schema_is_byte_identical_to_original_union(mode: Any) -> None:
     ],
 )
 def test_only_the_owned_leading_union_tag_is_removed(key: str) -> None:
-    # A handler-provided error lets caller keys exercise the projection without
-    # the older matrix preflight rejecting unknown fields before field parsing.
-    def reject(value: Any, handler: Any) -> Any:
-        raise ValidationError.from_exception_data(
-            "Rank input",
-            [{"type": "extra_forbidden", "loc": ("dense", key, key), "input": value}],
-        )
-
-    adapter: TypeAdapter[Any] = TypeAdapter(
-        Annotated[Any, WrapValidator(reject), WrapValidator(_matrix_union_validation)]
-    )
     value: dict[str, Any] = {"entries": [[]]}
-    with pytest.raises(ValidationError) as rejected:
-        adapter.validate_python(value)
-    assert rejected.value.errors()[0]["loc"] == (key, key)
-    assert rejected.value.errors()[0]["input"] is value
+    error = _project_error(value, "extra_forbidden", key, key)
+    assert error["loc"] == (key, key)
+    assert error["input"] is value
 
 
 @pytest.mark.parametrize(
@@ -316,18 +323,7 @@ def test_custom_error_context_and_rendered_braces_are_preserved(
         "matrix.custom", "{text}", {**context, "text": message}
     )
 
-    def reject(value: Any, handler: Any) -> Any:
-        raise ValidationError.from_exception_data(
-            "Rank input",
-            [{"type": original, "loc": ("dense", "entries"), "input": value}],
-        )
-
-    adapter: TypeAdapter[Any] = TypeAdapter(
-        Annotated[Any, WrapValidator(reject), WrapValidator(_matrix_union_validation)]
-    )
-    with pytest.raises(ValidationError) as rejected:
-        adapter.validate_python({"entries": [[]]})
-    error = rejected.value.errors(include_url=False)[0]
+    error = _project_error({"entries": [[]]}, original, "entries")
     assert error["loc"] == (("entries",) if projected else ("dense", "entries"))
     assert error["type"] == original.type
     assert error["msg"] == original.message()
@@ -403,26 +399,13 @@ def test_branch_evidence_does_not_inspect_hostile_subclasses_or_scalars() -> Non
 def test_custom_error_reusing_native_code_preserves_its_message() -> None:
     original = PydanticCustomError("int_type", "matrix-specific integer error")
 
-    def reject(value: Any, handler: Any) -> Any:
-        raise ValidationError.from_exception_data(
-            "Rank input",
-            [{"type": original, "loc": ("dense", "entries"), "input": value}],
-        )
-
-    adapter: TypeAdapter[Any] = TypeAdapter(
-        Annotated[Any, WrapValidator(reject), WrapValidator(_matrix_union_validation)]
-    )
     value: dict[str, Any] = {"entries": [[]]}
-    with pytest.raises(ValidationError) as rejected:
-        adapter.validate_python(value)
-    assert rejected.value.errors() == [
-        {
-            "type": "int_type",
-            "loc": ("entries",),
-            "msg": "matrix-specific integer error",
-            "input": value,
-        }
-    ]
+    assert _project_error(value, original, "entries") == {
+        "type": "int_type",
+        "loc": ("entries",),
+        "msg": "matrix-specific integer error",
+        "input": value,
+    }
 
 
 @pytest.mark.parametrize(
@@ -434,32 +417,15 @@ def test_long_custom_messages_without_context_retain_original_error(
 ) -> None:
     message = "x" * message_length
 
-    def reject(value: Any, handler: Any) -> Any:
-        raise ValidationError.from_exception_data(
-            "Rank input",
-            [
-                {
-                    "type": PydanticCustomError("matrix.custom", message),
-                    "loc": ("dense", "entries"),
-                    "input": value,
-                }
-            ],
-        )
-
-    adapter: TypeAdapter[Any] = TypeAdapter(
-        Annotated[Any, WrapValidator(reject), WrapValidator(_matrix_union_validation)]
-    )
     value = {"entries": entries}
-    with pytest.raises(ValidationError) as rejected:
-        adapter.validate_python(value)
-    assert rejected.value.errors() == [
-        {
-            "type": "matrix.custom",
-            "loc": ("dense", "entries"),
-            "msg": message,
-            "input": value,
-        }
-    ]
+    assert _project_error(
+        value, PydanticCustomError("matrix.custom", message), "entries"
+    ) == {
+        "type": "matrix.custom",
+        "loc": ("dense", "entries"),
+        "msg": message,
+        "input": value,
+    }
 
 
 def test_context_reconstruction_is_bounded_without_custom_inspection() -> None:

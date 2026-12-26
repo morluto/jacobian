@@ -29,7 +29,6 @@ from jacobian.math.matrices._tools import compute_rank
 from jacobian.math.matrices.operations import rank_result
 from jacobian.math.matrices.values import (
     MAX_SPARSE_RATIONAL_MATRIX_AXIS,
-    RationalMatrix,
     SparseRationalMatrix,
     SparseRationalMatrixEntry,
     rational_matrix_from_fractions,
@@ -140,12 +139,10 @@ def test_dense_and_sparse_rank_paths_agree_without_changing_representation() -> 
     dense_result = rank_result(dense)
     sparse_result = rank_result(sparse)
 
-    assert isinstance(dense_result.matrix, RationalMatrix)
     assert dense_result.matrix is dense
-    assert isinstance(sparse_result.matrix, SparseRationalMatrix)
     assert sparse_result.matrix is sparse
-    assert sparse_result.rank == dense_result.rank
-    assert sparse_result.pivot_columns == dense_result.pivot_columns
+    assert sparse_result.rank == dense_result.rank == 2
+    assert sparse_result.pivot_columns == dense_result.pivot_columns == (0, 1)
 
 
 def test_sparse_rank_admits_a_2016_by_128_active_support_profile() -> None:
@@ -173,23 +170,10 @@ def test_sparse_rank_admits_a_2016_by_128_active_support_profile() -> None:
 
 def test_sparse_rank_request_preflights_its_scalar_budget() -> None:
     with pytest.raises(ValidationError) as error:
+        oversized = {"num": "9" * (MAX_INPUT_SCALAR_DIGITS + 1), "den": "1"}
+        entry = {"row": 0, "column": 0, "value": oversized}
         MatrixRankRequest.model_validate(
-            {
-                "matrix": {
-                    "row_count": 1,
-                    "column_count": 1,
-                    "entries": [
-                        {
-                            "row": 0,
-                            "column": 0,
-                            "value": {
-                                "num": "9" * (MAX_INPUT_SCALAR_DIGITS + 1),
-                                "den": "1",
-                            },
-                        }
-                    ],
-                }
-            }
+            {"matrix": {"row_count": 1, "column_count": 1, "entries": [entry]}}
         )
     assert error.value.errors()[0]["type"] == "matrix.budget_exceeded"
 
@@ -241,6 +225,11 @@ def test_sparse_rank_charges_every_near_envelope_kernel_primitive() -> None:
     original_kernel = operations._sympy_sparse_rank_pivots
 
     def counted_kernel(plan: Any) -> tuple[int, ...]:
+        assert operations._sparse_rank_work(
+            row_count=plan.row_count,
+            column_count=plan.column_count,
+            components=plan.components,
+        ) == _connected_fill_work(order)
         for component in plan.components:
             executed["coordinate_load"] += (
                 len(component.entries) * component.scalar_digits
@@ -266,6 +255,7 @@ def test_sparse_rank_charges_every_near_envelope_kernel_primitive() -> None:
     assert _connected_fill_work(order) <= MAX_EXACT_LINEAR_MATRIX_WORK
     assert result.rank == order
     assert result.pivot_columns == tuple(range(order))
+    assert executed["coordinate_load"] > 0
     assert_charged_work_parity(charged=charged, executed=executed)
 
 
@@ -341,6 +331,7 @@ def test_sparse_rank_accepts_the_structurally_bounded_source() -> None:
     result = rank_result(matrix)
 
     assert result.rank == 1
+    assert result.pivot_columns == (0,)
 
 
 def test_sparse_rank_result_rejects_rank_above_a_source_axis() -> None:

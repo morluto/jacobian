@@ -1,12 +1,6 @@
-"""Value-specific publication checks for polynomial group-action examples.
+"""Exact examples and discovery for published polynomial actions."""
 
-These assert that each published example executes and produces the exact
-admitted result, which the catalog-wide example lane does not check. They
-live here rather than under tests/math because they boot the product catalog,
-dispatch, and canonicalization boundaries.
-"""
-
-import json
+from typing import Any
 
 import pytest
 
@@ -18,25 +12,22 @@ from jacobian.catalog.models import (
 )
 from jacobian.dispatch import invoke_operation
 from jacobian.math.polynomials.derivations._models import GaActionRequest
-from jacobian.math.polynomials.derivations._tools import TOOLS
 from jacobian.math.polynomials.derivations._weight_models import (
     PolynomialWeightSubrepresentationRequest,
+    PolynomialWeightSubrepresentationResult,
 )
 from jacobian.math.polynomials.derivations._weight_operations import (
-    diagonal_weight_action,
     gm_generated_subrepresentation,
 )
 from jacobian.math.polynomials.values import RationalPolynomial
 
 
 def test_ga_action_catalog_example_and_request_are_publishable() -> None:
-    tool = next(
-        item
-        for item in TOOLS
-        if item.operation_id == "algebraic_group.ga.action_from_derivation.compute"
-    )
+    catalog = Catalog.open()
+    tool = catalog.operation("algebraic_group.ga.action_from_derivation.compute")
+    assert tool is not None
     request = tool.request_type.model_validate_json(
-        json.dumps(tool.examples[0].input), strict=True
+        encode_strict_json(tool.examples[0].input), strict=True
     )
     result = tool.run(request)
     assert result.generator_images[0].variables == ("x", "y", "t")
@@ -47,12 +38,7 @@ def test_ga_action_catalog_example_and_request_are_publishable() -> None:
         (term.coefficient.num, term.coefficient.den, term.exponents)
         for term in result.generator_images[0].polynomial.terms
     ] == [(1, 1, (1, 0, 0)), (1, 1, (0, 1, 1))]
-    catalog = Catalog(TOOLS)
-    operation = catalog.operation(tool.operation_id)
-    assert operation is not None
-    invocation = invoke_operation(
-        operation.operation_id, operation.examples[0].input, catalog
-    )
+    invocation = invoke_operation(tool.operation_id, tool.examples[0].input, catalog)
     assert invocation.output["parameter"] == "t"
     assert invocation.output["generator_images"][0]["polynomial"]["terms"] == [
         {"coefficient": {"num": "1", "den": "1"}, "exponents": [1, 0, 0]},
@@ -95,8 +81,8 @@ def test_support_is_admitted_before_projection_and_catalog_publishes_operation()
         "algebraic_group.gm.finite_subrepresentation.compute"
     )
     assert operation is not None
-    assert operation.request_type.__name__ == "PolynomialWeightSubrepresentationRequest"
-    assert operation.result_type.__name__ == "PolynomialWeightSubrepresentationResult"
+    assert operation.request_type is PolynomialWeightSubrepresentationRequest
+    assert operation.result_type is PolynomialWeightSubrepresentationResult
     parsed = PolynomialWeightSubrepresentationRequest.model_validate(
         {
             "action": {"variables": ["x"], "weights": [3]},
@@ -106,39 +92,29 @@ def test_support_is_admitted_before_projection_and_catalog_publishes_operation()
     assert operation.run(parsed).weights == (3,)
 
 
-def test_weight_action_is_catalogued_with_valid_example() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.math.polynomials.derivations._tools import TOOLS
-
-    operation_id = "algebraic_group.gm.diagonal_weight_action.compute"
-    tool = next(item for item in TOOLS if item.operation_id == operation_id)
+def _discovered_example(operation_id: str, need: str) -> Any:
+    catalog = Catalog.open()
+    found = catalog.match(OperationMatchRequest(need=need))
+    assert operation_id in {item.operation_id for item in found.matches}
+    tool = catalog.operation(operation_id)
+    assert tool is not None
     request = tool.request_type.model_validate_json(
         encode_strict_json(tool.examples[0].input), strict=True
     )
-    assert (
-        tool.run(request).weight_zero
-        == diagonal_weight_action(
-            request.action, request.polynomial, request.parameter
-        ).weight_zero
-    )
-    assert operation_id in {item.operation_id for item in TOOLS}
-    found = Catalog.open().match(OperationMatchRequest(need="diagonal integer weights"))
-    assert any(item.operation_id == operation_id for item in found.matches)
+    return tool.run(request)
 
 
-def test_operation_is_catalogued_with_usable_example() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.math.polynomials.derivations._tools import TOOLS
+def test_weight_action_keeps_only_xyz_fixed() -> None:
+    result = _discovered_example(
+        "algebraic_group.gm.diagonal_weight_action.compute", "diagonal integer weights"
+    )
+    assert result.weight_zero == _poly(("x", "y", "z"), (1, (1, 1, 1)))
 
-    operation_id = "algebraic_group.gm.invariants_through_degree.compute"
-    tool = next(item for item in TOOLS if item.operation_id == operation_id)
-    request = tool.request_type.model_validate_json(
-        encode_strict_json(tool.examples[0].input), strict=True
+
+def test_opposite_weights_include_the_degree_four_invariant() -> None:
+    result = _discovered_example(
+        "algebraic_group.gm.invariants_through_degree.compute",
+        "weight zero polynomial basis by degree",
     )
-    result = tool.run(request)
-    assert result.dimension == sum(row.dimension for row in result.hilbert_prefix)
-    assert operation_id in {item.operation_id for item in TOOLS}
-    found = Catalog.open().match(
-        OperationMatchRequest(need="weight zero polynomial basis by degree")
-    )
-    assert any(item.operation_id == operation_id for item in found.matches)
+    assert result.dimension == 3
+    assert [row.dimension for row in result.hilbert_prefix] == [1, 0, 1, 0, 1]

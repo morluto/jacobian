@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+from jsonschema import Draft202012Validator
+
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.builtins import BUILTIN_TOOLS
 from jacobian.catalog.catalog import Catalog
@@ -21,11 +23,7 @@ from jacobian.math.number_theory.sequences.core.values import IntegerSequence
 
 
 def test_sequence_core_manifest_publishes_every_recovered_operation() -> None:
-    ids = {
-        tool.operation_id
-        for tool in BUILTIN_TOOLS
-        if tool.operation_id.startswith("sequence.")
-    }
+    ids = {tool.operation_id for tool in BUILTIN_TOOLS}
     assert {
         "sequence.compute.sum",
         "sequence.compute.product",
@@ -73,11 +71,16 @@ def test_dispatch_matches_native_sum_value() -> None:
 
 
 def test_dispatch_accepts_exact_rational_autocorrelation_input() -> None:
-    dispatched = invoke_operation(
-        "sequence.autocorrelation.aperiodic.compute",
-        {"values": [{"num": "1", "den": "2"}, {"num": "1", "den": "3"}]},
-        Catalog.open(),
-    )
+    payload = {"values": [{"num": "1", "den": "2"}, {"num": "1", "den": "3"}]}
+    operation_id = "sequence.autocorrelation.aperiodic.compute"
+    catalog = Catalog.open()
+    descriptor = catalog.inspect(operation_id)
+    assert descriptor is not None
+    for schema in (FiniteSequence.model_json_schema(), descriptor.input_schema):
+        assert "CanonicalRational" in schema["$defs"]
+        Draft202012Validator(schema).validate(payload)
+
+    dispatched = invoke_operation(operation_id, payload, catalog)
 
     assert dispatched.output["convention"] == "aperiodic"
     assert dispatched.output["cells"] == [
@@ -87,14 +90,10 @@ def test_dispatch_accepts_exact_rational_autocorrelation_input() -> None:
     ]
 
 
-def _rational_sequence(values: tuple[int, ...]) -> FiniteRationalSequence:
-    return FiniteRationalSequence(
-        values=tuple(CanonicalRational(num=value, den=1) for value in values)
-    )
-
-
 def test_order_shape_native_and_catalog_paths_share_rational_carrier() -> None:
-    source = _rational_sequence((1, 3, 3, 2))
+    source = FiniteRationalSequence(
+        values=tuple(CanonicalRational(num=n, den=1) for n in (1, 3, 3, 2))
+    )
     native = sequence_order_shape(source)
     dispatched = invoke_operation(
         "sequence.order_shape.profile.compute",
@@ -123,15 +122,3 @@ def test_catalog_accepts_serialized_integer_sequence_source() -> None:
     restored = AutocorrelationResult.model_validate_json(json.dumps(result.output))
     assert isinstance(restored.source, FiniteIntegerSequence)
     assert restored.source.values == (1, 2, 3)
-
-
-def test_autocorrelation_value_schema_registers_canonical_rational_defs() -> None:
-    schema = FiniteSequence.model_json_schema()
-    assert "CanonicalRational" in json.dumps(schema)
-    catalog = Catalog.open()
-    descriptor = next(
-        operation
-        for operation in catalog.snapshot().operations
-        if operation.operation_id == "sequence.autocorrelation.aperiodic.compute"
-    )
-    assert "CanonicalRational" in json.dumps(descriptor.input_schema)

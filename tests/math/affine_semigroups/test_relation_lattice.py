@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import pytest
 
+from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.affine_semigroups._models import (
     MAX_RELATION_LATTICE_DIMENSION,
     MAX_RELATION_LATTICE_INPUT_DIGITS,
+    RelationLatticeRequest,
     RelationLatticeResult,
 )
 from jacobian.math.affine_semigroups._tools import TOOLS
@@ -20,18 +22,26 @@ def _matrix(entries: list[list[int]]) -> IntegerMatrix:
 
 
 def _product(configuration: IntegerMatrix, basis: IntegerMatrix) -> list[list[int]]:
-    rows = configuration.entries
     return [
         [
-            sum(int(a) * int(b) for a, b in zip(row, generator, strict=True))
+            sum(a * b for a, b in zip(row, generator, strict=True))
             for generator in basis.entries
         ]
-        for row in rows
+        for row in configuration.entries
     ]
 
 
 def test_one_row_configuration_has_rank_two_kernel() -> None:
+    tool = next(
+        tool
+        for tool in TOOLS
+        if tool.operation_id == "integer_configuration.relation_lattice.compute"
+    )
+    request = RelationLatticeRequest.model_validate_json(
+        encode_strict_json(tool.examples[0].input)
+    )
     result = relation_lattice(_matrix([[1, 2, 3]]))
+    assert tool.run(request) == result
 
     assert result.rank == 1
     assert result.nullity == 2
@@ -71,7 +81,7 @@ def test_zero_configuration_kernel_is_the_full_lattice() -> None:
 
     assert result.rank == 0
     assert result.nullity == 2
-    assert _product(result.configuration, result.relation_basis) == [[0, 0], [0, 0]]
+    assert result.relation_basis.entries == ((1, 0), (0, 1))
 
 
 def test_smith_invariant_factors_record_elementary_divisors() -> None:
@@ -108,10 +118,3 @@ def test_oversized_axes_are_rejected_at_native_admission() -> None:
         relation_lattice(_matrix(entries))
 
     assert "rows and columns" in excinfo.value.errors()[0]["msg"]
-
-
-def test_relation_lattice_operation_is_published() -> None:
-    assert any(
-        tool.operation_id == "integer_configuration.relation_lattice.compute"
-        for tool in TOOLS
-    )

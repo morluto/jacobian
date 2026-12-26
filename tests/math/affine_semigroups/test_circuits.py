@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from itertools import combinations
-from math import gcd
+from math import gcd, lcm
 
 import pytest
 from pydantic import ValidationError
@@ -16,7 +16,7 @@ from jacobian.math.affine_semigroups._models import (
     IntegerConfigurationCircuitsRequest,
     IntegerConfigurationCircuitsResult,
 )
-from jacobian.math.affine_semigroups._tools import TOOLS, _run_circuits
+from jacobian.math.affine_semigroups._tools import TOOLS
 from jacobian.math.matrices.values import IntegerMatrix
 
 
@@ -25,9 +25,7 @@ def _matrix(rows: list[list[int]]) -> IntegerMatrix:
 
 
 def _primitive_sign(vector: tuple[int, ...]) -> tuple[int, ...]:
-    divisor = 0
-    for value in vector:
-        divisor = gcd(divisor, abs(value))
+    divisor = gcd(*vector)
     result = tuple(value // divisor for value in vector)
     return (
         tuple(-value for value in result)
@@ -43,23 +41,12 @@ def _sympy_circuit_oracle(rows: list[list[int]]) -> tuple[tuple[int, ...], ...]:
     for size in range(1, n + 1):
         for support in combinations(range(n), size):
             submatrix = Matrix([[row[column] for column in support] for row in rows])
-            if submatrix.rank() != size - 1:
+            # A unique dependence with no zero entries uses the entire support.
+            kernel = submatrix.nullspace()
+            if len(kernel) != 1 or any(value == 0 for value in kernel[0]):
                 continue
-            if any(
-                Matrix(
-                    [
-                        [row[column] for column in support if column != removed]
-                        for row in rows
-                    ]
-                ).rank()
-                != size - 1
-                for removed in support
-            ):
-                continue
-            vector = submatrix.nullspace()[0]
-            den = 1
-            for value in vector:
-                den = den * int(value.q) // gcd(den, int(value.q))
+            vector = kernel[0]
+            den = lcm(*(int(value.q) for value in vector))
             primitive = _primitive_sign(tuple(int(value * den) for value in vector))
             full = [0] * n
             for column, value in zip(support, primitive, strict=True):
@@ -97,6 +84,7 @@ def test_circuits_have_expected_primitive_supports(
 def test_each_result_replays_and_has_minimal_support() -> None:
     rows = [[1, 0, 1, 2], [0, 1, 1, 3]]
     result = integer_configuration_circuits(_matrix(rows))
+    assert result.circuits == _sympy_circuit_oracle(rows)
     for vector in result.circuits:
         assert all(
             sum(row[column] * vector[column] for column in range(len(vector))) == 0
@@ -112,17 +100,12 @@ def test_each_result_replays_and_has_minimal_support() -> None:
 
 
 def test_circuits_are_covariant_under_row_unimodular_and_column_permutations() -> None:
-    original = [[1, 0, -1], [0, 1, -1]]
-    transformed = [[2, 1, -3], [1, 1, -2]]  # [[2,1],[1,1]] has determinant 1.
-    assert integer_configuration_circuits(_matrix(original)).circuits == (
-        integer_configuration_circuits(_matrix(transformed)).circuits
-    )
+    original = [[1, 0, -2], [0, 1, -3]]
+    transformed = [[2, 1, -7], [1, 1, -5]]
+    for rows in (original, transformed):
+        assert integer_configuration_circuits(_matrix(rows)).circuits == ((2, 3, 1),)
     permuted = [[row[index] for index in (2, 0, 1)] for row in original]
-    actual = integer_configuration_circuits(_matrix(permuted)).circuits
-    transported = tuple(
-        sorted((vector[1], vector[2], vector[0]) for vector in ((1, 1, 1),))
-    )
-    assert actual == transported
+    assert integer_configuration_circuits(_matrix(permuted)).circuits == ((1, 2, 3),)
 
 
 def test_catalog_example_and_serialized_result_replay() -> None:
@@ -136,12 +119,12 @@ def test_catalog_example_and_serialized_result_replay() -> None:
     )
     result = tool.run(request)
     assert isinstance(result, IntegerConfigurationCircuitsResult)
-    assert _run_circuits(request) == result
+    assert result.circuits == _sympy_circuit_oracle([[1, 2, 3]])
     decoded = IntegerConfigurationCircuitsResult.model_validate_json(
         result.model_dump_json()
     )
     assert decoded == result
-    assert decoded.configuration.column_count == 3
+    assert decoded.configuration == request.configuration == _matrix([[1, 2, 3]])
 
 
 def test_full_admitted_axis_and_input_limits_are_enforced() -> None:
@@ -171,10 +154,14 @@ def test_forged_native_matrix_is_bounded_before_revalidation_copy() -> None:
         integer_configuration_circuits(forged)
 
 
-def test_result_rejects_zero_misshaped_or_misbound_circuit_vectors() -> None:
-    config = _matrix([[1, 1]])
-    for circuits in (((0, 0),), ((1, 0),), ((1,),)):
-        with pytest.raises(ValidationError):
-            IntegerConfigurationCircuitsResult.model_validate(
-                {"configuration": config.model_dump(mode="json"), "circuits": circuits}
-            )
+@pytest.mark.parametrize(
+    ("vector", "reason"), [((0, 0), "sign"), ((-1, 1), "sign"), ((1,), "axis_mismatch")]
+)
+def test_decoded_circuits_require_nonzero_normalized_vectors_on_the_column_axis(
+    vector: tuple[int, ...], reason: str
+) -> None:
+    with pytest.raises(ValidationError) as error:
+        IntegerConfigurationCircuitsResult(
+            configuration=_matrix([[1, 1]]), circuits=(vector,)
+        )
+    assert error.value.errors()[0]["type"] == f"affine_semigroup.circuit_{reason}"

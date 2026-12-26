@@ -36,7 +36,7 @@ def _prepare(tmp_path: Path, submission: dict[str, object]):
     app.mkdir(parents=True)
     logs.mkdir(parents=True)
     shutil.copy2(task / "environment/input.json", app / "input.json")
-    (app / "submission.json").write_text(json.dumps({"result": submission["result"]}))
+    (app / "submission.json").write_text(json.dumps(submission))
     return task, app, logs
 
 
@@ -174,13 +174,13 @@ def test_rejects_float_point_pair_indices(tmp_path: Path) -> None:
 
 
 def test_extra_witness_key_is_rejected(tmp_path: Path) -> None:
-    submission = copy.deepcopy(_oracle())
-    task, app, logs = _prepare(tmp_path / "extra-witness", submission)
-    payload = json.loads((app / "submission.json").read_text())
-    payload["witness"] = []
-    (app / "submission.json").write_text(json.dumps(payload))
-    result = _run_verifier(task, app, logs)
-    assert result.reward == 0.0
+    submission = _oracle()
+    assert "witness" not in submission
+    submission["witness"] = []
+    result = _verify(tmp_path, submission)
+    assert result.reward == result.details["correctness"] == 0.0
+    assert result.details["protocol_compliance"] == 0.0
+    assert result.details["input_binding"] == 1.0
 
 
 def test_contract_generated_negatives_are_rejected(

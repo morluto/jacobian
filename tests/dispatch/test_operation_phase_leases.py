@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import time
 from contextlib import nullcontext
 from contextvars import copy_context
 from itertools import product
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
+from jacobian import _execution
 from jacobian._execution import (
     OperationExecutionCancelledError,
     OperationExecutionStage,
@@ -48,7 +49,7 @@ def test_repeated_leases_keep_the_enclosing_allowance_and_original_clock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = 100.0
-    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(_execution, "time", SimpleNamespace(monotonic=lambda: now))
     with request_execution(100.0) as execution:
         first = lease_operation_phases(
             10.0, admitted_response_bytes=0, validation_work=0
@@ -73,33 +74,17 @@ def test_repeated_leases_keep_the_enclosing_allowance_and_original_clock(
 def test_phase_lease_without_an_envelope_uses_the_current_clock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(time, "monotonic", lambda: 101.0)
+    monkeypatch.setattr(_execution, "time", SimpleNamespace(monotonic=lambda: 101.0))
     lease = lease_operation_phases(10.0, admitted_response_bytes=0, validation_work=0)
     assert lease.operation_deadline == 111.0
     assert lease.backend_deadline == pytest.approx(110.96)
-
-
-def test_exhausted_enclosing_reserves_raise_an_operational_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(time, "monotonic", lambda: 101.0)
-    with request_execution(100.0) as execution:
-        bind_request_deadline(101.08)
-        with pytest.raises(OperationExecutionTimeoutError) as error:
-            lease_operation_phases(
-                10.0, admitted_response_bytes=400_000, validation_work=300_000
-            )
-        assert execution.deadline == 101.08
-    assert error.value.timeout_owner is TimeoutOwner.OPERATION_WALL
-    assert error.value.configured_seconds is None
-    assert error.value.elapsed_seconds == 1.0
 
 
 @pytest.mark.parametrize("envelope_signal", [False, True])
 def test_cancellation_precedes_exhausted_reserves_in_the_current_stage(
     monkeypatch: pytest.MonkeyPatch, envelope_signal: bool
 ) -> None:
-    monkeypatch.setattr(time, "monotonic", lambda: 101.0)
+    monkeypatch.setattr(_execution, "time", SimpleNamespace(monotonic=lambda: 101.0))
     signal = Event()
     signal.set()
     with (
@@ -122,7 +107,7 @@ def test_phase_lease_preserves_the_earliest_budget_through_validation(
     # cutoffs. Mapping distinct values to their ranks preserves every comparison.
     # Three ranks therefore cover every possible ordering, including all ties.
     clock = 100.0
-    monkeypatch.setattr(time, "monotonic", lambda: clock)
+    monkeypatch.setattr(_execution, "time", SimpleNamespace(monotonic=lambda: clock))
     ranks = (1, 2, 3)
     for wall, outer, bound, outer_owner in product(
         ranks, (None, *ranks), (None, *ranks), TimeoutOwner
@@ -167,13 +152,15 @@ def test_phase_lease_preserves_the_earliest_budget_through_validation(
         clock = cutoff - 0.01
         with request_execution(
             100.0, outer_deadline=outer_deadline, timeout_owner=outer_owner
-        ):
+        ) as rejected:
             if bound is not None:
                 bind_request_deadline(100.0 + bound)
             with pytest.raises(OperationExecutionTimeoutError) as caught:
                 lease_operation_phases(
                     wall, admitted_response_bytes=400_000, validation_work=300_000
                 )
+            assert rejected.deadline == (enclosing if bound is not None else cutoff)
+            assert caught.value.elapsed_seconds == pytest.approx(clock - 100.0)
             assert (caught.value.timeout_owner, caught.value.configured_seconds) == (
                 owner,
                 configured,

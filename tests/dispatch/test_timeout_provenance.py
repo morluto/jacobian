@@ -106,7 +106,9 @@ def test_inherited_worker_deadline_does_not_invent_a_configured_allowance(
     # The worker starts later than its parent and inherits only an absolute
     # deadline. Its remaining time is not the configured full request budget.
     with request_execution(108.0):
-        bind_worker_deadline({"_deadline": 110.0})
+        payload = {"_deadline": 110.0, "n": 2}
+        bind_worker_deadline(payload)
+        assert payload == {"n": 2}
         clock[0] = 111.0
         with pytest.raises(OperationExecutionTimeoutError) as caught:
             request_checkpoint("during worker execution")

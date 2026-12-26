@@ -68,29 +68,20 @@ def test_serialized_spectral_and_inertia_verifiers_reject_forged_sources() -> No
             (_q(0, Fraction(1, 20)), _q(Fraction(1, 2))),
         )
     )
-    symmetric = symmetric_spectrum(symmetric_source)
-    decoded_symmetric = RealQuadraticSpectrum.model_validate_json(
-        symmetric.model_dump_json(), strict=True
-    )
-    assert verify_symmetric_spectrum(decoded_symmetric)
-    symmetric_payload = json.loads(symmetric.model_dump_json())
-    symmetric_payload["matrix"]["entries"][0][0]["rational_part"]["num"] = "-9"
-    forged_symmetric = RealQuadraticSpectrum.model_validate_json(
-        json.dumps(symmetric_payload), strict=True
-    )
-    assert not verify_symmetric_spectrum(forged_symmetric)
-
-    singular = singular_spectrum(symmetric_source)
-    decoded_singular = RealQuadraticSpectrum.model_validate_json(
-        singular.model_dump_json(), strict=True
-    )
-    assert verify_singular_spectrum(decoded_singular)
-    singular_payload = json.loads(singular.model_dump_json())
-    singular_payload["matrix"]["entries"][0][0]["rational_part"]["num"] = "-9"
-    forged_singular = RealQuadraticSpectrum.model_validate_json(
-        json.dumps(singular_payload), strict=True
-    )
-    assert not verify_singular_spectrum(forged_singular)
+    for produce, verify in (
+        (symmetric_spectrum, verify_symmetric_spectrum),
+        (singular_spectrum, verify_singular_spectrum),
+    ):
+        claim = produce(symmetric_source)
+        decoded = RealQuadraticSpectrum.model_validate_json(
+            claim.model_dump_json(), strict=True
+        )
+        assert verify(decoded)
+        payload = decoded.model_dump(mode="json")
+        payload["matrix"]["entries"][0][0]["rational_part"]["num"] = "-9"
+        assert not verify(
+            RealQuadraticSpectrum.model_validate_json(json.dumps(payload), strict=True)
+        )
 
     inertia_result = inertia(symmetric_source)
     decoded_inertia = RealQuadraticInertia.model_validate_json(
@@ -345,13 +336,7 @@ def test_zero_forms_get_the_explicit_zero_category(
         result.definiteness,
     ) == expected
 
-
-def test_serialized_zero_form_inertia_stays_source_bound() -> None:
-    source = _matrix(((_q(), _q()), (_q(), _q())))
-
-    payload = inertia(source).model_dump()
-
-    assert RealQuadraticInertia.model_validate(payload) == inertia(source)
+    assert RealQuadraticInertia.model_validate(result.model_dump()) == result
 
 
 def test_matrix_value_requires_one_explicit_quadratic_field() -> None:
@@ -380,14 +365,14 @@ def test_operation_specific_shape_and_work_bounds_are_preflighted() -> None:
         )
 
 
-def test_bareiss_sign_rule_survives_negative_divisors() -> None:
-    """The congruence sign divides by the previous pivot's sign.
-
-    A naive diagonal-sign reading reports (1, 1) for -I_2 because the second
-    Bareiss diagonal is (+1); the true second congruence pivot is (+1)/(-1).
-    """
-
-    result = inertia(_matrix(((_q(-1), _q()), (_q(), _q(-1)))))
+@pytest.mark.parametrize("diagonal,off_diagonal", [(-1, 0), (-2, 1)])
+def test_negative_divisors_preserve_negative_definiteness(
+    diagonal: int, off_diagonal: int
+) -> None:
+    # -I takes the diagonal path. The coupled case has Bareiss minors
+    # -2 and 3, giving congruence pivots -2 and -3/2.
+    a, b = _q(diagonal), _q(off_diagonal)
+    result = inertia(_matrix(((a, b), (b, a))))
     assert (result.n_positive, result.n_negative, result.n_zero) == (0, 2, 0)
     assert result.definiteness == "negative_definite"
 
@@ -550,18 +535,12 @@ def test_inertia_rejects_unbounded_denominator_clearing_before_kernel() -> None:
 
     from sympy import nextprime
 
-    primes = []
     prime = 10**30
-    for _ in range(120):
-        prime = int(nextprime(prime))
-        primes.append(prime)
-    denominators = iter(prime**8 for prime in primes)
     denominator_matrix = [[1] * 16 for _ in range(16)]
     for row in range(16):
         for column in range(row + 1, 16):
-            denominator_matrix[row][column] = denominator_matrix[column][row] = next(
-                denominators
-            )
+            prime = int(nextprime(prime))
+            denominator_matrix[row][column] = denominator_matrix[column][row] = prime**8
     source = _matrix(
         tuple(
             tuple(

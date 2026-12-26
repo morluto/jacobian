@@ -66,6 +66,12 @@ def test_private_error_roundtrip(
         {"stage": []},
         {"stage": "result_projection", "reason": "unknown"},
         {"stage": "operation_execution", "resource": "time"},
+        {"stage": "operation_execution", "resource": "work", "configured_seconds": 5},
+        {
+            "stage": "operation_execution",
+            "reason": "cancelled",
+            "configured_seconds": 5,
+        },
         {"stage": "operation_execution", "resource": "work", "extra": True},
         {"stage": "operation_execution", "reason": "startup", "diagnostic": 1},
         {"stage": "operation_execution", "reason": "startup", "diagnostic": "x" * 1025},
@@ -148,74 +154,6 @@ def test_other_workers_keep_their_compact_timeout_branch(
     )
 
 
-@pytest.mark.parametrize(
-    "context",
-    [
-        {"configured_seconds": None},
-        {"configured_seconds": True},
-        {"configured_seconds": -1},
-        {"configured_seconds": float("nan")},
-        {"configured_seconds": float("inf")},
-        {"configured_seconds": 10**1000},
-        {"configured_seconds": "5"},
-        {"configured_seconds": []},
-        *[
-            {"adjustable_field_path": value}
-            for value in (
-                None,
-                "wall_seconds",
-                [],
-                [None],
-                [True],
-                [-1],
-                [2**53],
-                [0.5],
-                [""],
-                ["x" * 129],
-                ["x"] * 33,
-            )
-        ],
-        {"configured_seconds": 5, "extra": True},
-        {"timeout_owner": "backend_timeout"},
-        {"elapsed_seconds": 5},
-        {"maximum_seconds": 120},
-        {"deterministic_work_remains_fixed": True},
-    ],
-)
-def test_malformed_timeout_context_is_backend_failure(
-    context: dict[str, object],
-) -> None:
-    with pytest.raises(OperationBackendError) as caught:
-        decode_worker_execution_error(
-            {
-                "kind": "execution_error",
-                "stage": "operation_execution",
-                "reason": "timeout",
-                **context,
-            }
-        )
-    assert caught.value.reason == BackendFailureReason.MALFORMED_RESPONSE
-
-
-@pytest.mark.parametrize(
-    "branch",
-    [{"reason": "cancelled"}, {"resource": "work"}],
-)
-def test_timeout_fields_do_not_expand_other_error_branches(
-    branch: dict[str, str],
-) -> None:
-    with pytest.raises(OperationBackendError) as caught:
-        decode_worker_execution_error(
-            {
-                "kind": "execution_error",
-                "stage": "operation_execution",
-                "configured_seconds": 5,
-                **branch,
-            }
-        )
-    assert caught.value.reason == BackendFailureReason.MALFORMED_RESPONSE
-
-
 def test_opted_in_encoder_refuses_invalid_context(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -271,14 +209,44 @@ class _IterableHooks:
 @pytest.mark.parametrize(
     "context",
     [
+        # Subclass hooks must never run while rejecting malformed fields.
         {"configured_seconds": _IntegerHooks(5)},
         {"configured_seconds": _FloatHooks(5)},
         {"adjustable_field_path": _ListHooks(["wall_seconds"])},
         {"adjustable_field_path": [_StringHooks("wall_seconds")]},
         {"adjustable_field_path": [_IntegerHooks(0)]},
+        {"configured_seconds": None},
+        {"configured_seconds": True},
+        {"configured_seconds": -1},
+        {"configured_seconds": float("nan")},
+        {"configured_seconds": float("inf")},
+        {"configured_seconds": 10**1000},
+        {"configured_seconds": "5"},
+        {"configured_seconds": []},
+        *[
+            {"adjustable_field_path": value}
+            for value in (
+                None,
+                "wall_seconds",
+                [],
+                [None],
+                [True],
+                [-1],
+                [2**53],
+                [0.5],
+                [""],
+                ["x" * 129],
+                ["x"] * 33,
+            )
+        ],
+        {"configured_seconds": 5, "extra": True},
+        {"timeout_owner": "backend_timeout"},
+        {"elapsed_seconds": 5},
+        {"maximum_seconds": 120},
+        {"deterministic_work_remains_fixed": True},
     ],
 )
-def test_timeout_decode_refuses_subclasses_before_evaluating_hooks(
+def test_malformed_timeout_context_is_backend_failure(
     context: dict[str, object],
 ) -> None:
     with pytest.raises(OperationBackendError) as caught:

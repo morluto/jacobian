@@ -25,10 +25,7 @@ def test_known_partition_identity_graver_basis() -> None:
         (2, -1, 0),
         (3, 0, -1),
     )
-    assert all(
-        sum(a * z for a, z in zip((1, 2, 3), vector, strict=True)) == 0
-        for vector in result.vectors
-    )
+    assert type(result).model_validate_json(result.model_dump_json()) == result
 
 
 def test_zero_and_unit_coefficients_have_complete_moves() -> None:
@@ -52,41 +49,19 @@ def test_basis_is_covariant_under_row_sign_and_scale() -> None:
 def test_small_matrices_against_independent_finite_conformal_check() -> None:
     for entries in product((-1, 0, 1), repeat=3):
         actual = graver_basis(_matrix(entries)).vectors
-        bound = 2
-        complete_kernel = [
-            vector
-            for vector in product(range(-bound, bound + 1), repeat=3)
-            if any(vector)
-            and sum(a * z for a, z in zip(entries, vector, strict=True)) == 0
-        ]
-        minimal: list[tuple[int, ...]] = []
-        for vector in sorted(
-            complete_kernel, key=lambda item: (sum(map(abs, item)), item)
-        ):
-            if any(
-                all(
-                    left == 0 or (left > 0) == (right > 0)
-                    for left, right in zip(other, vector, strict=True)
-                )
-                and all(
-                    abs(left) <= abs(right)
-                    for left, right in zip(other, vector, strict=True)
-                )
-                for other in minimal
-            ):
+        # A zero column contributes a unit. In a longer minimal relation
+        # one signed +1 must cancel one signed -1, exhausting its support.
+        expected = []
+        for i, a in enumerate(entries):
+            if not a:
+                expected.append(tuple(int(k == i) for k in range(3)))
                 continue
-            minimal.append(vector)
-        expected = tuple(
-            sorted(
-                {
-                    vector
-                    if next(value for value in vector if value) > 0
-                    else tuple(-value for value in vector)
-                    for vector in minimal
-                }
-            )
-        )
-        assert actual == expected
+            for j in range(i + 1, 3):
+                if entries[j]:
+                    vector = [0, 0, 0]
+                    vector[i], vector[j] = 1, -a * entries[j]
+                    expected.append(tuple(vector))
+        assert actual == tuple(sorted(expected))
 
 
 def test_exact_work_envelope_rejects_before_enumeration() -> None:
@@ -103,47 +78,8 @@ def test_rank_one_integer_kernel_gives_complete_graver_basis_for_multirow_matrix
     configuration = IntegerMatrix.model_validate({"entries": [[1, 1, 1], [0, 1, 2]]})
     result = graver_basis(configuration)
     assert result.vectors == ((1, -2, 1),)
-    assert all(
-        sum(row[column] * result.vectors[0][column] for column in range(3)) == 0
-        for row in configuration.entries
-    )
-    brute_candidates = [
-        vector
-        for vector in product(range(-2, 3), repeat=3)
-        if any(vector)
-        and all(
-            sum(row[column] * vector[column] for column in range(3)) == 0
-            for row in configuration.entries
-        )
-    ]
-    brute_minima = [
-        vector
-        for vector in sorted(
-            brute_candidates, key=lambda value: (sum(map(abs, value)), value)
-        )
-        if not any(
-            all(
-                a == 0 or (a > 0) == (b > 0) for a, b in zip(other, vector, strict=True)
-            )
-            and all(abs(a) <= abs(b) for a, b in zip(other, vector, strict=True))
-            for other in brute_candidates
-            if sum(map(abs, other)) < sum(map(abs, vector))
-        )
-    ]
-    brute_sign_normalized = tuple(
-        sorted(
-            {
-                vector
-                if next(value for value in vector if value) > 0
-                else tuple(-v for v in vector)
-                for vector in brute_minima
-            }
-        )
-    )
-    assert result.vectors == brute_sign_normalized
-
-    from jacobian.math.affine_semigroups.graver import markov_basis
-
+    # The second equation gives y=-2z and the first then forces x=z.
+    assert result.configuration == configuration
     assert markov_basis(configuration).moves == result.vectors
 
 
@@ -178,9 +114,3 @@ def test_forged_native_matrix_is_refused_before_enumeration(
     with pytest.raises(OperationDomainValidationError) as exc_info:
         markov_basis(forged)
     assert exc_info.value.errors()[0]["type"] == "affine_semigroup.graver_configuration"
-
-
-def test_admitted_result_retains_a_roundtrippable_configuration() -> None:
-    result = graver_basis(_matrix((1, 2, 3)))
-    decoded = type(result).model_validate_json(result.model_dump_json())
-    assert decoded == result

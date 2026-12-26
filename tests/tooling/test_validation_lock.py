@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import subprocess
+import os
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -19,59 +18,41 @@ def _worktree(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_status_reports_free_worktree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(_worktree(tmp_path))
-
+def _assert_free(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["status"]) == 0
+    assert capsys.readouterr().out.strip() == "validation lease: free"
 
 
 def test_second_broad_run_is_rejected_while_lock_is_held(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(_worktree(tmp_path))
-    holder = subprocess.Popen(
-        [
-            sys.executable,
-            str(LOCK),
-            "run",
-            "--target",
-            "test-full",
-            "--",
-            sys.executable,
-            "-c",
-            "import os\n"
-            "import time\n"
-            "with open('held', 'w') as marker:\n"
-            "    marker.write('1')\n"
-            "while not os.path.exists('release'):\n"
-            "    time.sleep(0.01)\n",
-        ],
-        cwd=tmp_path,
+    _assert_free(capsys)
+    # Run the contender as the locked command so the processes always overlap.
+    contender = [
+        sys.executable,
+        str(LOCK),
+        "run",
+        "--target",
+        "test-exhaustive",
+        "--",
+        sys.executable,
+        "-c",
+        "pass",
+    ]
+    assert main(["run", "--target", "test-full", "--", *contender]) == 1
+    assert (
+        f"already running broad validation 'test-full' (pid {os.getpid()})"
+        in capsys.readouterr().err
     )
-    try:
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if (tmp_path / "held").exists():
-                break
-            time.sleep(0.05)
-        else:
-            raise AssertionError("holder did not take the validation lock")
-        with pytest.raises(SystemExit, match="already running broad validation"):
-            main(["run", "--target", "test-exhaustive", "--", "true"])
-    finally:
-        (tmp_path / "release").write_text("1", encoding="utf-8")
-        holder.wait(timeout=15)
-    assert holder.returncode == 0
+    _assert_free(capsys)
 
 
 def test_timed_out_command_releases_the_validation_lock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(_worktree(tmp_path))
     monkeypatch.setattr(validation_lock, "_VALIDATION_TIMEOUT_SECONDS", 0.2)
-
     result = main(
         [
             "run",
@@ -84,33 +65,28 @@ def test_timed_out_command_releases_the_validation_lock(
         ]
     )
 
-    assert result != 0
-    assert main(["status"]) == 0
+    assert result == 124
+    capsys.readouterr()
+    _assert_free(capsys)
 
 
-@pytest.mark.parametrize(
-    ("variable", "value"),
-    [("PYTEST_ARGS", "--junitxml=pytest.xml"), ("MATH_WORKERS", "2")],
-)
 def test_run_forwards_validation_controls_to_the_locked_command(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, value: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.chdir(_worktree(tmp_path))
-    monkeypatch.setenv(variable, value)
-
-    result = main(
-        [
-            "run",
-            "--target",
-            "test-scale",
-            "--",
-            sys.executable,
-            "-c",
-            "from pathlib import Path; import os, sys; "
-            "Path('args').write_text(os.environ[sys.argv[1]])",
-            variable,
-        ]
+    nested = _worktree(tmp_path) / "nested"
+    nested.mkdir()
+    monkeypatch.chdir(nested)
+    monkeypatch.setenv("PYTEST_ARGS", "--junitxml=pytest.xml")
+    monkeypatch.setenv("MATH_WORKERS", "2")
+    check = (
+        "import os; print(os.getcwd()); "
+        "print(os.environ['PYTEST_ARGS']); print(os.environ['MATH_WORKERS'])"
     )
-
-    assert result == 0
-    assert (tmp_path / "args").read_text(encoding="utf-8") == value
+    assert (
+        main(["run", "--target", "test-scale", "--", sys.executable, "-c", check]) == 0
+    )
+    assert capsys.readouterr().out.splitlines() == [
+        str(tmp_path.resolve()),
+        "--junitxml=pytest.xml",
+        "2",
+    ]

@@ -5,15 +5,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from fractions import Fraction
 from itertools import pairwise
+from math import lcm
 
 import pytest
 from pydantic import ValidationError
-from sympy import nextprime
 from tests.integration.linear._support import linear_validation_error
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
-    OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
 from jacobian.math.optimization import general_linear_program
@@ -27,7 +26,7 @@ def q(numerator: int, denominator: int = 1) -> CanonicalRational:
     return CanonicalRational.from_integer_ratio(numerator, denominator)
 
 
-pytestmark = pytest.mark.requires_backend("flint")
+pytestmark = pytest.mark.requires_backend("ppl")
 
 
 def _program(
@@ -68,7 +67,11 @@ def _row(
 
 def _run(program: dict[str, object]) -> GeneralRationalLinearProgramResult:
     request = GeneralRationalLinearProgramRequest.model_validate({"program": program})
-    return general_linear_program(request.program)
+    result = general_linear_program(request.program)
+    assert result.program == request.program
+    if result.status == "OPTIMAL":
+        assert result.primal_objective == result.dual_objective
+    return result
 
 
 def _fractions(
@@ -204,42 +207,23 @@ def test_general_lp_replays_source_farkas_and_free_unbounded_ray() -> None:
     assert _fractions(unbounded.recession_direction) == (Fraction(1),)
 
 
-def test_general_lp_rejects_invalid_bound_order() -> None:
+@pytest.mark.parametrize(
+    ("variable", "objective", "reason"),
+    [
+        (_variable("x", q(2), q(1)), [q(1)], "bound_order"),
+        (_variable("x-y"), [q(1)], "variable_identifier"),
+        (_variable("x"), [q(1), q(2)], "objective_length"),
+    ],
+)
+def test_invalid_source_reports_owner_code(
+    variable: dict[str, object], objective: list[CanonicalRational], reason: str
+) -> None:
     invalid = _program(
-        variables=[_variable("x", q(2), q(1))],
-        sense="MINIMIZE",
-        objective=[q(1)],
-        constraints=[],
+        variables=[variable], sense="MINIMIZE", objective=objective, constraints=[]
     )
     with pytest.raises(ValidationError) as caught:
         GeneralRationalLinearProgramRequest.model_validate({"program": invalid})
-    assert caught.value.errors()[0]["type"] == "general_linear_program.bound_order"
-
-
-def test_general_lp_model_validation_uses_owner_codes_for_source_shape_errors() -> None:
-    invalid_name = _program(
-        variables=[_variable("x-y")],
-        sense="MINIMIZE",
-        objective=[q(1)],
-        constraints=[],
-    )
-    with pytest.raises(ValidationError) as caught:
-        GeneralRationalLinearProgramRequest.model_validate({"program": invalid_name})
-    assert (
-        caught.value.errors()[0]["type"] == "general_linear_program.variable_identifier"
-    )
-
-    invalid_objective = _program(
-        variables=[_variable("x")],
-        sense="MINIMIZE",
-        objective=[q(1), q(2)],
-        constraints=[],
-    )
-    with pytest.raises(ValidationError) as caught:
-        GeneralRationalLinearProgramRequest.model_validate(
-            {"program": invalid_objective}
-        )
-    assert caught.value.errors()[0]["type"] == "general_linear_program.objective_length"
+    assert caught.value.errors()[0]["type"] == f"general_linear_program.{reason}"
 
 
 def test_general_lp_raw_limits_precede_nested_rational_parsing(
@@ -269,7 +253,7 @@ def test_general_lp_preflights_private_sign_split_and_slack_expansion() -> None:
     variables = [_variable(f"x{index}") for index in range(16)]
     objective = [q(0) for _ in variables]
     constraints = [_row("one_more_slack", [q(0) for _ in variables], "LE", q(0))]
-    with pytest.raises(OperationDomainValidationError):
+    with pytest.raises(OperationResourceAdmissionError) as error:
         _run(
             _program(
                 variables=variables,
@@ -278,6 +262,7 @@ def test_general_lp_preflights_private_sign_split_and_slack_expansion() -> None:
                 constraints=constraints,
             )
         )
+    assert error.value.errors()[0]["type"] == "optimization.linear.normalized_columns"
 
 
 @pytest.mark.parametrize(
@@ -351,9 +336,9 @@ def test_general_lp_rejects_variables_beyond_the_public_envelope() -> None:
         objective=[q(1) for _ in variables],
         constraints=[],
     )
-    GeneralRationalLinearProgramRequest.model_validate({"program": program})
+    request = GeneralRationalLinearProgramRequest.model_validate({"program": program})
     with pytest.raises(OperationResourceAdmissionError) as error:
-        _run(program)
+        general_linear_program(request.program)
     assert error.value.errors()[0]["type"] == "optimization.linear.solver_shape_bound"
 
 
@@ -374,7 +359,7 @@ def test_general_lp_defers_free_split_admission_to_the_normalized_columns() -> N
     )
 
     # Coupled constraints still require normalized-column admission.
-    with pytest.raises(OperationDomainValidationError):
+    with pytest.raises(OperationResourceAdmissionError) as error:
         _run(
             _program(
                 variables=variables,
@@ -383,6 +368,7 @@ def test_general_lp_defers_free_split_admission_to_the_normalized_columns() -> N
                 constraints=[_row("coupled", [q(1) for _ in variables], "EQ", q(0))],
             )
         )
+    assert error.value.errors()[0]["type"] == "optimization.linear.normalized_columns"
 
 
 def test_general_lp_admits_sixty_four_trivial_equalities_within_the_row_envelope() -> (
@@ -414,9 +400,9 @@ def test_general_lp_rejects_constraints_beyond_the_public_row_envelope() -> None
         objective=[q(1)],
         constraints=constraints,
     )
-    GeneralRationalLinearProgramRequest.model_validate({"program": program})
+    request = GeneralRationalLinearProgramRequest.model_validate({"program": program})
     with pytest.raises(OperationResourceAdmissionError) as error:
-        _run(program)
+        general_linear_program(request.program)
     assert error.value.errors()[0]["type"] == "optimization.linear.solver_shape_bound"
 
 
@@ -458,15 +444,15 @@ def test_general_lp_admits_generated_intermediates_from_admitted_source_heights(
 
 
 def test_general_lp_still_rejects_expansions_beyond_the_derived_envelope() -> None:
-    prime = 10**127 + 283
-    constraints = []
-    for row_index in range(10):
-        coefficients = []
-        for _ in range(16):
-            prime = nextprime(prime)
-            coefficients.append(q(1, prime))
-        constraints.append(_row(f"dense_{row_index}", coefficients, "EQ", q(0)))
-    with pytest.raises(OperationDomainValidationError):
+    # Pairwise coprime 128-digit denominators. A common prime would divide
+    # the index difference, hence the step, but each denominator is 1 mod step.
+    step = lcm(*range(1, 161))
+    first = (10**127 // step + 1) * step + 1
+    values = [q(1, first + i * step) for i in range(160)]
+    constraints = [
+        _row(f"dense_{i}", values[16 * i : 16 * (i + 1)], "EQ", q(0)) for i in range(10)
+    ]
+    with pytest.raises(OperationResourceAdmissionError) as error:
         _run(
             _program(
                 variables=[_variable(f"x{index}") for index in range(16)],
@@ -475,6 +461,7 @@ def test_general_lp_still_rejects_expansions_beyond_the_derived_envelope() -> No
                 constraints=constraints,
             )
         )
+    assert error.value.errors()[0]["type"] == "optimization.linear.result_height"
 
 
 _TALL_PRIMES = (

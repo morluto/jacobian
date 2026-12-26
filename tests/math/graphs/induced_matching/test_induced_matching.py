@@ -44,30 +44,16 @@ def test_source_edge_and_endpoint_axes_ignore_input_row_order() -> None:
         edges=(("e", "f"), ("a", "b"), ("c", "d")),
     )
     result = maximum_induced_matching(graph)
+    expected = (("a", "b"), ("c", "d"), ("e", "f"))
     assert tuple(binding.edge_id for binding in result.source_edges) == (
         "e0",
         "e1",
         "e2",
     )
-    assert tuple(binding.endpoints for binding in result.source_edges) == (
-        ("a", "b"),
-        ("c", "d"),
-        ("e", "f"),
-    )
+    assert tuple(binding.endpoints for binding in result.source_edges) == expected
     assert result.selected_edge_ids == ("e0", "e1", "e2")
-    assert result.induced_endpoint_graph.vertices == (
-        "a",
-        "b",
-        "c",
-        "d",
-        "e",
-        "f",
-    )
-    assert result.induced_endpoint_graph.edges == (
-        ("a", "b"),
-        ("c", "d"),
-        ("e", "f"),
-    )
+    assert result.induced_endpoint_graph.vertices == tuple("abcdef")
+    assert result.induced_endpoint_graph.edges == expected
 
 
 def test_lexicographically_smallest_maximum_witness_is_returned() -> None:
@@ -203,57 +189,65 @@ def test_disjoint_union_additivity_and_complete_endpoint_subgraph() -> None:
     assert result.induced_endpoint_graph.edges == (("a", "b"), ("c", "d"))
 
 
-def test_result_rejects_incomplete_endpoint_subgraph() -> None:
-    graph = SimpleUndirectedGraph(
-        vertices=("a", "b", "c", "d"),
-        edges=(("a", "b"), ("c", "d")),
-    )
-    result = maximum_induced_matching(graph)
-    payload = result.model_dump(mode="python")
-    payload["induced_endpoint_graph"] = {
-        "vertices": ["a", "b"],
-        "edges": [],
+def _matching_payload(*, cross_edge: bool = False) -> dict[str, Any]:
+    edges: tuple[tuple[str, str], ...] = (("a", "b"), ("c", "d"))
+    if cross_edge:
+        edges = (edges[0], ("a", "c"), edges[1])
+    graph = SimpleUndirectedGraph(vertices=tuple("abcd"), edges=edges)
+    return {
+        "graph": graph,
+        "source_edges": tuple(
+            {"edge_id": f"e{i}", "endpoints": edge} for i, edge in enumerate(edges)
+        ),
+        "status": "EXACT",
+        "cardinality": 2,
+        "lower_bound": 2,
+        "upper_bound": 2,
+        "selected_edge_ids": ("e0", f"e{len(edges) - 1}"),
+        "induced_endpoint_graph": graph,
     }
-    with pytest.raises(ValidationError):
+
+
+def _reject(payload: dict[str, Any], reason: str) -> None:
+    with pytest.raises(ValidationError) as error:
         MaximumInducedMatchingResult.model_validate(payload)
+    assert error.value.errors()[0]["type"] == f"graph.induced_matching.{reason}"
+
+
+def test_result_rejects_incomplete_endpoint_subgraph() -> None:
+    payload = _matching_payload()
+    MaximumInducedMatchingResult.model_validate(payload)
+    for vertices, edges in (
+        ("ab", ()),
+        ("abcd", (("a", "b"),)),
+        ("abcde", (("a", "b"), ("c", "d"))),
+    ):
+        payload["induced_endpoint_graph"] = SimpleUndirectedGraph(
+            vertices=tuple(vertices), edges=edges
+        )
+        _reject(payload, "endpoint_graph_must_be_complete")
 
 
 def test_result_rejects_cross_edges_between_selected_edges() -> None:
-    graph = SimpleUndirectedGraph(
-        vertices=("a", "b", "c", "d"),
-        edges=(("a", "b"), ("a", "c"), ("c", "d")),
+    _reject(
+        _matching_payload(cross_edge=True), "selected_edges_must_induce_no_cross_edges"
     )
-    payload = maximum_induced_matching(graph).model_dump(mode="python")
-    payload["status"] = "EXACT"
-    payload["selected_edge_ids"] = ["e0", "e2"]
-    payload["cardinality"] = 2
-    payload["lower_bound"] = 2
-    payload["upper_bound"] = 2
-    payload["induced_endpoint_graph"] = {
-        "vertices": ["a", "b", "c", "d"],
-        "edges": [["a", "b"], ["a", "c"], ["c", "d"]],
-    }
-    with pytest.raises(ValidationError):
-        MaximumInducedMatchingResult.model_validate(payload)
 
 
 def test_unknown_result_must_use_source_edge_count_as_upper_bound() -> None:
-    graph = SimpleUndirectedGraph(
-        vertices=("a", "b", "c", "d"),
-        edges=(("a", "b"), ("c", "d")),
+    payload = _matching_payload()
+    payload.update(
+        status="UNKNOWN",
+        selected_edge_ids=("e0",),
+        cardinality=1,
+        lower_bound=1,
+        induced_endpoint_graph=SimpleUndirectedGraph(
+            vertices=("a", "b"), edges=(("a", "b"),)
+        ),
     )
-    payload = maximum_induced_matching(graph).model_dump(mode="python")
-    payload["status"] = "UNKNOWN"
-    payload["selected_edge_ids"] = ["e0"]
-    payload["cardinality"] = 1
-    payload["lower_bound"] = 1
+    MaximumInducedMatchingResult.model_validate(payload)
     payload["upper_bound"] = 1
-    payload["induced_endpoint_graph"] = {
-        "vertices": ["a", "b"],
-        "edges": [["a", "b"]],
-    }
-    with pytest.raises(ValidationError):
-        MaximumInducedMatchingResult.model_validate(payload)
+    _reject(payload, "unknown_upper_bound_must_be_source_edge_count")
 
 
 def test_double_digit_conflict_ids_are_canonically_oriented() -> None:
@@ -282,5 +276,6 @@ def test_oversized_conflict_graph_is_rejected_before_expansion() -> None:
         vertices=vertices,
         edges=tuple((vertices[0], vertex) for vertex in vertices[1:]),
     )
-    with pytest.raises(OperationResourceAdmissionError):
+    with pytest.raises(OperationResourceAdmissionError) as error:
         maximum_induced_matching(graph)
+    assert error.value.errors()[0]["type"] == "graph.induced_matching.source_edge_bound"

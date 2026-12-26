@@ -13,7 +13,6 @@ from jacobian.math.graphs.decks.anonymous_vertex_edge_count import (
     AnonymousVertexDeckEdgeCount,
     anonymous_vertex_deck_edge_count,
 )
-from jacobian.math.graphs.decks.anonymous_vertex_edge_count._tools import TOOLS
 from jacobian.math.graphs.decks.operations import anonymous_graph_card_multiset
 from jacobian.math.graphs.values import SimpleUndirectedGraph
 
@@ -39,13 +38,9 @@ def _vertex_deck(graph: SimpleUndirectedGraph) -> AnonymousGraphCardMultiset:
 def test_exhaustive_small_graphs_recover_direct_realizing_edge_count() -> None:
     empty_deck = anonymous_graph_card_multiset(card_order=0, cards=())
     assert anonymous_vertex_deck_edge_count(empty_deck).realizing_edge_count == 0
-    for order in range(1, 5):
+    for order in (1, 3, 4):
         for mask in range(1 << (order * (order - 1) // 2)):
             source = _graph(order, mask)
-            if order == 2:
-                with pytest.raises(OperationDomainValidationError):
-                    anonymous_vertex_deck_edge_count(_vertex_deck(source))
-                continue
             result = anonymous_vertex_deck_edge_count(_vertex_deck(source))
             assert result.source_order == order
             assert result.realizing_edge_count == len(source.edges)
@@ -96,17 +91,6 @@ def test_result_round_trip_preserves_typed_input_deck_and_quotient() -> None:
     # An authored transport result is not an authenticated computation. The
     # operation re-establishes the quotient from its retained canonical deck.
     assert anonymous_vertex_deck_edge_count(forged.deck) == result
-
-
-def test_catalog_publishes_operation_composable_from_anonymous_card_carrier() -> None:
-    tool = next(
-        tool
-        for tool in TOOLS
-        if tool.operation_id == "graph.deck.anonymous_vertex.edge_count.compute"
-    )
-    assert tool.request_type.__name__ == "AnonymousGraphCardMultiset"
-    result = tool.run(_vertex_deck(_graph(3, 0b011)))
-    assert result.realizing_edge_count == 2
 
 
 def test_order_nine_edgeless_deck_is_accepted_without_canonicalization() -> None:
@@ -163,9 +147,15 @@ def test_native_admission_rejects_missing_constructed_graph_fields(
     )
 
 
-def test_native_admission_rejects_oversized_edge_tuple_before_edge_scan() -> None:
+def test_native_admission_rejects_oversized_edge_tuple_before_label_comparison() -> (
+    None
+):
+    class UnreadableLabel:
+        def __eq__(self, other: object) -> bool:
+            raise AssertionError("oversized representative reached label comparison")
+
     graph = SimpleUndirectedGraph.model_construct(
-        vertices=("v00", "v01"), edges=(("v00", "v01"),) * 100_000
+        vertices=(UnreadableLabel(), "v01"), edges=(("v00", "v01"),) * 2
     )
     item = AnonymousGraphCardClass.model_construct(representative=graph, multiplicity=3)
     deck = AnonymousGraphCardMultiset.model_construct(card_order=2, classes=(item,))

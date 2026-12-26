@@ -18,92 +18,50 @@ from jacobian.math.algebra.affine_map_word_collision.operations import (
 )
 
 
-def test_two_identity_maps() -> None:
-    """Two copies of x->x+1 at depth 1: one collision class with 2 words."""
-    result = compute_word_collision_profile(
-        [(Fraction(1), Fraction(1)), (Fraction(1), Fraction(1))], 1
-    )
-    assert len(result.rows) == 1
-    assert result.rows[0].multiplicity == 2
-    assert result.rows[0].map.slope.as_fraction() == Fraction(1)
-    assert result.rows[0].map.intercept.as_fraction() == Fraction(1)
+@pytest.mark.parametrize(
+    ("coefficients", "depth"),
+    [
+        ([(1, 1), (1, 1)], 1),
+        ([(2, 0), (3, 1)], 1),
+        ([(2, 1)], 2),
+        ([(2, 1), (3, 5)], 3),
+        ([(2, 1), (1, 3)], 2),
+        ([(2, 0), (3, 1)], 2),
+        ([(2, 1), (-1, 3), (0, 5)], 4),
+    ],
+    ids=[
+        "duplicate",
+        "distinct",
+        "singleton",
+        "depth-three",
+        "translation",
+        "noncommuting",
+        "reset",
+    ],
+)
+def test_partition_by_images_of_zero_and_one(
+    coefficients: list[tuple[int, int]], depth: int
+) -> None:
+    generators = [(Fraction(a), Fraction(b)) for a, b in coefficients]
+    result = compute_word_collision_profile(generators, depth)
 
-
-def test_distinct_maps_no_collision() -> None:
-    """Two distinct maps at depth 1: no collision."""
-    result = compute_word_collision_profile(
-        [(Fraction(2), Fraction(0)), (Fraction(3), Fraction(1))], 1
-    )
-    assert len(result.rows) == 2
-    assert all(r.multiplicity == 1 for r in result.rows)
-
-
-def test_one_generator() -> None:
-    """One generator at depth 2: only one word, no collision."""
-    result = compute_word_collision_profile([(Fraction(2), Fraction(1))], 2)
-    assert len(result.rows) == 1
-    assert result.rows[0].multiplicity == 1
-
-
-def test_word_replay() -> None:
-    """Replay: each word composes to its claimed (slope, intercept)."""
-    gens = [(Fraction(2), Fraction(1)), (Fraction(3), Fraction(5))]
-    result = compute_word_collision_profile(gens, 2)
-    for row in result.rows:
-        for word in row.words:
-            a, b = Fraction(1), Fraction(0)
-            for idx in word:
-                ga, gb = gens[idx]
-                a, b = ga * a, ga * b + gb
-            assert a == row.map.slope.as_fraction()
-            assert b == row.map.intercept.as_fraction()
-
-
-def test_prefix_traversal_matches_independent_full_word_composition() -> None:
-    generators = (
-        (Fraction(2), Fraction(1)),
-        (Fraction(-1), Fraction(3)),
-        (Fraction(0), Fraction(5)),
-    )
-    result = compute_word_collision_profile(generators, 4)
-    observed = {
-        word: (row.map.slope.as_fraction(), row.map.intercept.as_fraction())
-        for row in result.rows
-        for word in row.words
-    }
-    expected: dict[tuple[int, ...], tuple[Fraction, Fraction]] = {}
-    for word in product(range(len(generators)), repeat=4):
-        slope, intercept = Fraction(1), Fraction(0)
+    # Two point images determine an affine map, including a constant map.
+    expected: dict[tuple[int, int], set[tuple[int, ...]]] = {}
+    for word in product(range(len(coefficients)), repeat=depth):
+        zero, one = 0, 1
         for index in word:
-            generator_slope, generator_intercept = generators[index]
-            slope, intercept = (
-                generator_slope * slope,
-                generator_slope * intercept + generator_intercept,
-            )
-        expected[word] = (slope, intercept)
+            a, b = coefficients[index]
+            zero, one = a * zero + b, a * one + b
+        expected.setdefault((zero, one), set()).add(word)
 
-    assert observed == expected
-
-
-def test_multiplicity_sum() -> None:
-    """Sum of multiplicities equals r^d."""
-    gens = [(Fraction(2), Fraction(1)), (Fraction(3), Fraction(5))]
-    d = 3
-    result = compute_word_collision_profile(gens, d)
-    total = sum(r.multiplicity for r in result.rows)
-    assert total == len(gens) ** d
-
-
-def test_partition_completeness() -> None:
-    """Every word appears exactly once across all rows."""
-    gens = [(Fraction(2), Fraction(1)), (Fraction(1), Fraction(3))]
-    result = compute_word_collision_profile(gens, 2)
-    all_words = set()
+    assert len(result.rows) == len(expected)
     for row in result.rows:
-        for word in row.words:
-            assert word not in all_words
-            all_words.add(word)
-    assert len(all_words) == 4  # 2^2
+        offset = row.map.intercept.as_fraction()
+        image = offset + row.map.slope.as_fraction()
+        assert offset.denominator == image.denominator == 1
+        words = expected.pop((offset.numerator, image.numerator))
+        assert set(row.words) == words
+        assert row.multiplicity == len(row.words) == len(words)
 
 
 def test_rational_coefficients() -> None:
@@ -129,25 +87,15 @@ def test_rejects_depth_zero() -> None:
         )
 
 
-def test_non_commuting_maps() -> None:
-    """Non-commuting maps produce different results in different word orders."""
-    f = (Fraction(2), Fraction(0))
-    g = (Fraction(3), Fraction(1))
-    result = compute_word_collision_profile([f, g], 2)
-    # Words (0,1) and (1,0) should generally produce different maps
-    assert len(result.rows) >= 2
-
-
 def test_word_order_matches_documented_composition() -> None:
     """The first generator is applied first: word (0, 1) is f_1 o f_0."""
     f = (Fraction(2), Fraction(1))
     g = (Fraction(3), Fraction(5))
     result = compute_word_collision_profile((f, g), 2)
-    row = next(row for row in result.rows if (0, 1) in row.words)
-    assert (row.map.slope.as_fraction(), row.map.intercept.as_fraction()) == (
-        Fraction(6),
-        Fraction(8),
-    )
+    maps = {word: row.map for row in result.rows for word in row.words}
+    for word, intercept in [((0, 1), 8), ((1, 0), 11)]:
+        assert maps[word].slope.as_fraction() == 6
+        assert maps[word].intercept.as_fraction() == intercept
 
 
 def test_native_admission_rejects_excessive_word_enumeration() -> None:
@@ -165,12 +113,17 @@ def test_duplicate_maps_can_exceed_legacy_word_count() -> None:
     assert result.rows[0].multiplicity == 2**14
 
 
-def test_mixed_constant_family_preserves_reset_bound() -> None:
+@pytest.mark.parametrize("depth", [1, 2])
+def test_mixed_constant_family_preserves_reset_bound(depth: int) -> None:
     huge = Fraction(10**32767)
     result = compute_word_collision_profile(
-        ((Fraction(0), huge), (Fraction(1), Fraction(0))), 1
+        ((Fraction(0), huge), (Fraction(1), Fraction(0))), depth
     )
     assert len(result.rows) == 2
+    reset, identity = sorted(result.rows, key=lambda row: row.map.slope.as_fraction())
+    assert reset.map.intercept.as_fraction() == huge
+    assert reset.multiplicity == 2**depth - 1
+    assert identity.words == ((1,) * depth,)
 
 
 def test_canonical_map_rows_compose_as_native_input() -> None:
@@ -196,14 +149,6 @@ def test_kernel_projection_uses_native_rationals_and_json_round_trips() -> None:
     assert type(affine_map.intercept.num) is int
     assert affine_map.intercept.num == intercept
     assert AffineMapSpec.model_validate_json(affine_map.model_dump_json()) == affine_map
-
-
-def test_identity_after_constant_reset_preserves_bound() -> None:
-    huge = Fraction(10**32767)
-    result = compute_word_collision_profile(
-        ((Fraction(0), huge), (Fraction(1), Fraction(0))), 2
-    )
-    assert len(result.rows) == 2
 
 
 def test_native_admission_rejects_rational_growth_before_enumeration() -> None:

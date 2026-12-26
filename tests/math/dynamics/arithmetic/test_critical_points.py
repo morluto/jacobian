@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from copy import deepcopy
 from fractions import Fraction
 
 import pytest
@@ -99,11 +98,6 @@ class TestKnownAnswers:
         assert result.distinct_finite_critical_points == 0
         assert result.total_multiplicity == 0
 
-    def test_critical_multiplier_is_exactly_zero(self) -> None:
-        result = compute_critical_points(CriticalPointsRequest(polynomial=_p(0, 0, 1)))
-
-        assert result.finite_critical_multiplier.as_fraction() == 0
-
 
 class TestDefiningInvariants:
     @pytest.mark.parametrize("degree", [1, 2, 3, 5, 8])
@@ -113,6 +107,7 @@ class TestDefiningInvariants:
             CriticalPointsRequest(polynomial=_p(*coefficients))
         )
 
+        assert result.finite_critical_multiplier.as_fraction() == 0
         assert result.degree == degree
         assert result.derivative_degree == degree - 1
         assert result.total_multiplicity == degree - 1
@@ -167,14 +162,13 @@ class TestAdmissionAndParity:
 
         assert restored == result
         assert verify_critical_points(restored)
-        forged = deepcopy(restored.model_dump(mode="json"))
-        forged["total_multiplicity"] = 0
-        with pytest.raises(ValidationError):
-            CriticalPointsResult.model_validate_json(json.dumps(forged))
-        forged_factors = deepcopy(restored.model_dump(mode="json"))
-        forged_factors["distinct_finite_critical_points"] = 5
-        with pytest.raises(ValidationError):
-            CriticalPointsResult.model_validate_json(json.dumps(forged_factors))
+        payload = restored.model_dump(mode="json")
+        for change in (
+            {"total_multiplicity": 0},
+            {"distinct_finite_critical_points": 5},
+        ):
+            with pytest.raises(ValidationError):
+                CriticalPointsResult.model_validate_json(json.dumps(payload | change))
 
     def test_degree_bound_is_a_resource_boundary(self) -> None:
         oversized = (0,) * (MAX_CRITICAL_DEGREE + 1) + (1,)

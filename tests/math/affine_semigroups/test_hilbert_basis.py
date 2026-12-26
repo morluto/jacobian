@@ -4,12 +4,10 @@ import json
 from fractions import Fraction
 from itertools import product
 from math import gcd
-from typing import cast
 
 import pytest
 
 from jacobian.catalog.models import (
-    MathTool,
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
@@ -132,11 +130,14 @@ def test_small_pointed_cones_match_direct_lattice_decomposition_oracle() -> None
 
 def test_full_admitted_determinant_boundary_and_resource_refusal() -> None:
     admitted = hilbert_basis(_configuration((1, 0), (1, MAX_HILBERT_BASIS_DETERMINANT)))
-    assert len(admitted.basis) == MAX_HILBERT_BASIS_DETERMINANT + 1
-    assert admitted.basis[0] == (1, 0)
-    assert admitted.basis[-1] == (1, MAX_HILBERT_BASIS_DETERMINANT)
-    with pytest.raises(OperationResourceAdmissionError):
+    assert admitted.basis == tuple(
+        (1, i) for i in range(MAX_HILBERT_BASIS_DETERMINANT + 1)
+    )
+    with pytest.raises(OperationResourceAdmissionError) as error:
         hilbert_basis(_configuration((1, 0), (1, MAX_HILBERT_BASIS_DETERMINANT + 1)))
+    assert (
+        error.value.errors()[0]["type"] == "affine_semigroup.hilbert_basis_determinant"
+    )
 
 
 @pytest.mark.parametrize(
@@ -150,25 +151,26 @@ def test_full_admitted_determinant_boundary_and_resource_refusal() -> None:
 def test_nonpointed_or_degenerate_configurations_are_domain_errors(
     vectors: tuple[tuple[int, int], tuple[int, int]],
 ) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(OperationDomainValidationError) as error:
         hilbert_basis(_configuration(*vectors))
+    assert error.value.errors()[0]["type"] == "affine_semigroup.hilbert_cone"
 
 
 def test_tool_example_and_result_round_trip() -> None:
-    tool = cast(
-        MathTool[AffineHilbertBasisRequest, AffineHilbertBasis],
-        next(
-            item
-            for item in TOOLS
-            if item.operation_id == "affine_semigroup.hilbert_basis.compute"
-        ),
+    tool = next(
+        item
+        for item in TOOLS
+        if item.operation_id == "affine_semigroup.hilbert_basis.compute"
     )
+    assert tool.request_type is AffineHilbertBasisRequest
+    assert tool.result_type is AffineHilbertBasis
     request = AffineHilbertBasisRequest.model_validate_json(
         json.dumps(tool.examples[0].input)
     )
     result = tool.run(request)
     decoded = tool.result_type.model_validate_json(result.model_dump_json())
     assert decoded == result
+    assert decoded.configuration == request.configuration
     assert decoded.basis == ((1, 0), (1, 1), (1, 2), (1, 3))
 
 

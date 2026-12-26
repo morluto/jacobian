@@ -4,6 +4,7 @@ import itertools
 from fractions import Fraction
 
 import pytest
+from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationResourceAdmissionError
@@ -92,24 +93,11 @@ def test_result_round_trip_retains_minimal_atom_parent_and_factorizations() -> N
     assert restored == result
     assert restored.atoms.configuration.generator_labels == ("g0",)
     assert restored.source_factorizations == ((1,), (1,), (2,))
-    for source, factors in zip(
-        restored.source.configuration.columns_vectors,
-        restored.source_factorizations,
-        strict=True,
-    ):
-        assert (
-            tuple(
-                sum(
-                    factors[i] * restored.atoms.configuration.columns_vectors[i][row]
-                    for i in range(len(factors))
-                )
-                for row in range(len(source))
-            )
-            == source
-        )
+    assert restored.atoms.configuration.columns_vectors == ((1,),)
+    assert restored.source.configuration.columns_vectors == ((1,), (1,), (2,))
 
 
-def test_result_rejects_a_source_factorization_on_the_wrong_atom_axis() -> None:
+def test_factorization_decoding_checks_axis_without_replaying_products() -> None:
     result = minimal_generators(_semigroup(((1,), (2,))))
     payload = result.model_dump(mode="python")
     payload["source_factorizations"] = ((0,), (1,))
@@ -117,6 +105,11 @@ def test_result_rejects_a_source_factorization_on_the_wrong_atom_axis() -> None:
     # Structural deserialization does not replay the computed reconstruction.
     restored = AffineMinimalGenerators.model_validate(payload)
     assert restored.source_factorizations == ((0,), (1,))
+
+    payload["source_factorizations"] = ((1,), (2, 0))
+    with pytest.raises(ValidationError) as error:
+        AffineMinimalGenerators.model_validate(payload)
+    assert error.value.errors()[0]["type"] == "affine_semigroup.atom_factorization_axis"
 
 
 def test_minimal_generators_support_positive_graded_configurations_with_negative_entries() -> (

@@ -44,6 +44,20 @@ def _request(
     )
 
 
+def _evaluate(request: SplineEvaluationRequest) -> CanonicalRational | None:
+    result = invoke_operation(
+        "polyhedral_complex.spline.evaluate.compute",
+        request.model_dump(mode="json"),
+        Catalog.open(),
+    )
+    decoded = SplineEvaluationResult.model_validate_json(
+        encode_strict_json(result.output)
+    )
+    assert decoded.complex == request.complex
+    assert decoded.point == request.point
+    return decoded.value
+
+
 @pytest.mark.parametrize("degree", (2, 3))
 def test_public_spline_repeated_cancellation_preserves_output_bound(
     degree: int,
@@ -54,25 +68,14 @@ def test_public_spline_repeated_cancellation_preserves_output_bound(
         + (CanonicalRational(num=0, den=1),) * degree,
         CanonicalRational(num=1, den=at_limit),
     )
-    payload = request.model_dump(mode="json")
-    catalog = Catalog.open()
     if degree == 3:
         with pytest.raises(OperationResourceAdmissionError) as error:
-            invoke_operation(
-                "polyhedral_complex.spline.evaluate.compute", payload, catalog
-            )
+            _evaluate(request)
         assert error.value.errors()[0]["type"] == (
             "polytopal_complex.spline_evaluation_growth"
         )
     else:
-        result = invoke_operation(
-            "polyhedral_complex.spline.evaluate.compute", payload, catalog
-        )
-        decoded = SplineEvaluationResult.model_validate_json(
-            encode_strict_json(result.output)
-        )
-        assert decoded.value == CanonicalRational(num=1, den=at_limit)
-        assert decoded.complex == request.complex
+        assert _evaluate(request) == CanonicalRational(num=1, den=at_limit)
 
 
 @pytest.mark.parametrize("constant_is_zero", (True, False))
@@ -86,14 +89,4 @@ def test_public_spline_zero_monomials_do_not_consume_output_budget(
         CanonicalRational(num=0, den=1),
     )
 
-    result = invoke_operation(
-        "polyhedral_complex.spline.evaluate.compute",
-        request.model_dump(mode="json"),
-        Catalog.open(),
-    )
-    decoded = SplineEvaluationResult.model_validate_json(
-        encode_strict_json(result.output)
-    )
-    assert decoded.value == constant
-    assert decoded.complex == request.complex
-    assert decoded.point == request.point
+    assert _evaluate(request) == constant

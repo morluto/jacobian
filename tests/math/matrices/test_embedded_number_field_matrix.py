@@ -35,6 +35,29 @@ from jacobian.math.number_theory.number_fields import (
 )
 
 
+@pytest.fixture(scope="module")
+def sqrt_two() -> RealNumberFieldEmbedding:
+    presentation = SimpleNumberFieldPresentation(coefficients_descending=(1, 0, -2))
+    embedding = embeddings(presentation).records[1].embedding
+    assert isinstance(embedding, RealNumberFieldEmbedding)
+    return embedding
+
+
+def _indexed_embedding(
+    presentation: SimpleNumberFieldPresentation, index: int
+) -> RealNumberFieldEmbedding:
+    return RealNumberFieldEmbedding.model_validate(
+        {
+            "kind": "REAL",
+            "presentation": presentation.model_dump(),
+            "root": {
+                "polynomial": presentation.coefficients_descending,
+                "real_root_index": index,
+            },
+        }
+    )
+
+
 def _rational(value: int | Fraction) -> CanonicalRational:
     return CanonicalRational.from_fraction(Fraction(value))
 
@@ -89,10 +112,9 @@ def test_common_embedding_matrix_rejects_a_foreign_entry_presentation() -> None:
     assert exc_info.value.errors()[0]["type"] == "matrix.embedding_presentation"
 
 
-def test_raw_embedded_matrix_rejects_deep_malformed_entries_without_recursing() -> None:
-    presentation = SimpleNumberFieldPresentation(coefficients_descending=(1, 0, -2))
-    embedding = embeddings(presentation).records[1].embedding
-    assert isinstance(embedding, RealNumberFieldEmbedding)
+def test_raw_embedded_matrix_rejects_deep_malformed_entries_without_recursing(
+    sqrt_two: RealNumberFieldEmbedding,
+) -> None:
     nested: object = None
     for _ in range(1_500):
         nested = {"next": nested}
@@ -101,7 +123,7 @@ def test_raw_embedded_matrix_rejects_deep_malformed_entries_without_recursing() 
         EmbeddedRealSimpleNumberFieldMatrix.model_validate(
             {
                 "domain": "EMBEDDED_REAL_SIMPLE_NUMBER_FIELD",
-                "embedding": embedding.model_dump(mode="json"),
+                "embedding": sqrt_two.model_dump(mode="json"),
                 "entries": [[nested]],
             }
         )
@@ -111,17 +133,17 @@ def test_raw_embedded_matrix_rejects_deep_malformed_entries_without_recursing() 
     )
 
 
-def test_raw_embedded_matrix_bounds_iterable_axes_before_nested_validation() -> None:
-    presentation = SimpleNumberFieldPresentation(coefficients_descending=(1, 0, -2))
-    embedding = embeddings(presentation).records[1].embedding
-    assert isinstance(embedding, RealNumberFieldEmbedding)
+def test_raw_embedded_matrix_bounds_iterable_axes_before_nested_validation(
+    sqrt_two: RealNumberFieldEmbedding,
+) -> None:
+    presentation = sqrt_two.presentation
     element = {
         "presentation": presentation.model_dump(),
         "coefficients_ascending": repeat({"num": "0", "den": "1"}),
     }
     payload = {
         "domain": "EMBEDDED_REAL_SIMPLE_NUMBER_FIELD",
-        "embedding": embedding.model_dump(mode="json"),
+        "embedding": sqrt_two.model_dump(mode="json"),
         "entries": [[element]],
     }
 
@@ -137,18 +159,16 @@ def test_raw_embedded_matrix_bounds_iterable_axes_before_nested_validation() -> 
 
 @pytest.mark.parametrize("location", ("entry", "embedding", "root"))
 def test_raw_embedded_matrix_bounds_field_polynomial_iterables(
-    location: str,
+    location: str, sqrt_two: RealNumberFieldEmbedding
 ) -> None:
-    presentation = SimpleNumberFieldPresentation(coefficients_descending=(1, 0, -2))
-    embedding = embeddings(presentation).records[1].embedding
-    assert isinstance(embedding, RealNumberFieldEmbedding)
+    presentation = sqrt_two.presentation
     element = {
         "presentation": presentation.model_dump(),
         "coefficients_ascending": [{"num": "0", "den": "1"}],
     }
     payload: dict[str, Any] = {
         "domain": "EMBEDDED_REAL_SIMPLE_NUMBER_FIELD",
-        "embedding": embedding.model_dump(mode="json"),
+        "embedding": sqrt_two.model_dump(mode="json"),
         "entries": [[element]],
     }
     if location == "entry":
@@ -179,12 +199,9 @@ def test_raw_embedded_matrix_bounds_field_polynomial_iterables(
     ),
 )
 def test_raw_embedded_matrix_validation_is_total_at_every_nested_axis(
-    malformed_part: str,
-    expected_type: str,
+    malformed_part: str, expected_type: str, sqrt_two: RealNumberFieldEmbedding
 ) -> None:
-    presentation = SimpleNumberFieldPresentation(coefficients_descending=(1, 0, -2))
-    embedding = embeddings(presentation).records[1].embedding
-    assert isinstance(embedding, RealNumberFieldEmbedding)
+    presentation = sqrt_two.presentation
     nested: object = "0"
     for _ in range(1_500):
         nested = {"next": nested}
@@ -200,7 +217,7 @@ def test_raw_embedded_matrix_validation_is_total_at_every_nested_axis(
     }
     payload: dict[str, Any] = {
         "domain": "EMBEDDED_REAL_SIMPLE_NUMBER_FIELD",
-        "embedding": embedding.model_dump(mode="json"),
+        "embedding": sqrt_two.model_dump(mode="json"),
         "entries": [[element]],
     }
     if malformed_part == "row_axis":
@@ -246,7 +263,12 @@ def test_exact_inertia_distinguishes_the_two_real_quartic_embeddings() -> None:
     )
 
     negative = compute_inertia(negative_matrix)
-    positive = compute_inertia(positive_matrix)
+    wire_request = SymmetricMatrixRequest.model_validate_json(
+        encode_strict_json({"matrix": positive_matrix.model_dump(mode="json")}),
+        strict=True,
+    )
+    assert wire_request.matrix == positive_matrix
+    positive = compute_inertia_wire(wire_request)
 
     assert (negative.n_positive, negative.n_negative, negative.n_zero) == (0, 1, 0)
     assert (positive.n_positive, positive.n_negative, positive.n_zero) == (1, 0, 0)
@@ -257,13 +279,8 @@ def test_exact_inertia_distinguishes_the_two_real_quartic_embeddings() -> None:
         )
         == positive
     )
+    assert positive.matrix == positive_matrix
     assert verify_inertia(positive)
-
-    wire_request = SymmetricMatrixRequest.model_validate_json(
-        encode_strict_json({"matrix": positive.matrix.model_dump(mode="json")}),
-        strict=True,
-    )
-    assert compute_inertia_wire(wire_request) == positive
 
 
 def test_one_worker_handles_close_quartic_power_basis_signs(
@@ -283,16 +300,7 @@ def test_one_worker_handles_close_quartic_power_basis_signs(
     presentation = SimpleNumberFieldPresentation(
         coefficients_descending=(1, 0, 0, 0, -2)
     )
-    embedding = RealNumberFieldEmbedding.model_validate(
-        {
-            "kind": "REAL",
-            "presentation": presentation.model_dump(),
-            "root": {
-                "polynomial": presentation.coefficients_descending,
-                "real_root_index": 1,
-            },
-        }
-    )
+    embedding = _indexed_embedding(presentation, 1)
     alpha_cubed_minus_five_thirds = _element(presentation, Fraction(-5, 3), 0, 0, 1)
     seven_fourths_minus_alpha_cubed = _element(presentation, Fraction(7, 4), 0, 0, -1)
     zero = _element(presentation, 0, 0, 0, 0)
@@ -316,28 +324,9 @@ def test_exact_sign_isolation_handles_the_admitted_degree_boundary() -> None:
     presentation = SimpleNumberFieldPresentation(
         coefficients_descending=(1, 0, 0, 0, 0, 0, 0, 0, -2)
     )
-    embedding = RealNumberFieldEmbedding.model_validate(
-        {
-            "kind": "REAL",
-            "presentation": presentation.model_dump(),
-            "root": {
-                "polynomial": presentation.coefficients_descending,
-                "real_root_index": 1,
-            },
-        }
-    )
+    embedding = _indexed_embedding(presentation, 1)
     # For alpha = 2^(1/8), alpha^7 > 11/6 because 128 > (11/6)^8.
-    near_positive = _element(
-        presentation,
-        Fraction(-11, 6),
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        1,
-    )
+    near_positive = _element(presentation, Fraction(-11, 6), *(0,) * 6, 1)
     result = compute_inertia(
         EmbeddedRealSimpleNumberFieldMatrix(
             embedding=embedding,
@@ -357,18 +346,23 @@ def test_exact_sign_isolation_handles_a_nonmonic_field_presentation() -> None:
     result = compute_inertia(
         EmbeddedRealSimpleNumberFieldMatrix(
             embedding=embedding,
-            entries=((positive, zero), (zero, negative)),
+            # Opposite signs alone would mask selection of the conjugate root.
+            entries=(
+                (positive, zero, zero),
+                (zero, negative, zero),
+                (zero, zero, positive),
+            ),
         )
     )
-    assert (result.n_positive, result.n_negative, result.n_zero) == (1, 1, 0)
+    assert (result.n_positive, result.n_negative, result.n_zero) == (2, 1, 0)
 
 
-def test_algebraic_inertia_obeys_caller_cancellation() -> None:
-    presentation = SimpleNumberFieldPresentation(coefficients_descending=(1, 0, -2))
-    embedding = embeddings(presentation).records[1].embedding
-    assert isinstance(embedding, RealNumberFieldEmbedding)
+def test_algebraic_inertia_obeys_caller_cancellation(
+    sqrt_two: RealNumberFieldEmbedding,
+) -> None:
+    presentation = sqrt_two.presentation
     matrix = EmbeddedRealSimpleNumberFieldMatrix(
-        embedding=embedding,
+        embedding=sqrt_two,
         entries=((_element(presentation, 0, 1),),),
     )
     cancellation = Event()
@@ -380,15 +374,15 @@ def test_algebraic_inertia_obeys_caller_cancellation() -> None:
         compute_inertia(matrix)
 
 
-def test_exact_algebraic_inertia_eliminates_a_hyperbolic_plane_with_tail() -> None:
-    presentation = SimpleNumberFieldPresentation(coefficients_descending=(1, 0, -2))
-    embedding = embeddings(presentation).records[1].embedding
-    assert isinstance(embedding, RealNumberFieldEmbedding)
+def test_exact_algebraic_inertia_eliminates_a_hyperbolic_plane_with_tail(
+    sqrt_two: RealNumberFieldEmbedding,
+) -> None:
+    presentation = sqrt_two.presentation
     zero = _element(presentation, 0, 0)
     alpha = _element(presentation, 0, 1)
     one = _element(presentation, 1, 0)
     matrix = EmbeddedRealSimpleNumberFieldMatrix(
-        embedding=embedding,
+        embedding=sqrt_two,
         entries=(
             (zero, alpha, one),
             (alpha, zero, one),
@@ -403,16 +397,7 @@ def test_exact_algebraic_inertia_eliminates_a_hyperbolic_plane_with_tail() -> No
 
 def test_inertia_rejects_a_structural_embedding_with_no_selected_real_root() -> None:
     presentation = SimpleNumberFieldPresentation(coefficients_descending=(1, 0, 1))
-    embedding = RealNumberFieldEmbedding.model_validate(
-        {
-            "kind": "REAL",
-            "presentation": presentation.model_dump(),
-            "root": {
-                "polynomial": [1, 0, 1],
-                "real_root_index": 0,
-            },
-        }
-    )
+    embedding = _indexed_embedding(presentation, 0)
     matrix = EmbeddedRealSimpleNumberFieldMatrix(
         embedding=embedding,
         entries=((_element(presentation, 1, 0),),),

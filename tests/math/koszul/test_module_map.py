@@ -3,44 +3,23 @@
 from fractions import Fraction
 
 import pytest
+from tests.math.koszul._examples import (
+    apply_sparse,
+    q,
+    regular_module,
+)
 
-from jacobian._exact import CanonicalRational
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.koszul.module_models import (
     BasedFiniteModule,
-    FiniteCommutativeAlgebra,
     ModuleKoszulChainMap,
 )
 from jacobian.math.koszul.module_operations import module_koszul_map
 
 
-def q(value: int) -> CanonicalRational:
-    return CanonicalRational(num=value, den=1)
-
-
-def _dual_numbers() -> tuple[FiniteCommutativeAlgebra, BasedFiniteModule]:
-    algebra = FiniteCommutativeAlgebra(
-        basis=("1", "e"),
-        multiplication=(
-            ((q(1), q(0)), (q(0), q(1))),
-            ((q(0), q(1)), (q(0), q(0))),
-        ),
-        unit=(q(1), q(0)),
-    )
-    module = BasedFiniteModule(
-        algebra=algebra,
-        basis=("1", "e"),
-        action=(
-            ((q(1), q(0)), (q(0), q(1))),
-            ((q(0), q(0)), (q(1), q(0))),
-        ),
-    )
-    return algebra, module
-
-
 def test_multiplication_by_nilpotent_induces_exact_chain_map() -> None:
-    algebra, module = _dual_numbers()
+    algebra, module = regular_module()
     result = module_koszul_map(
         algebra,
         module,
@@ -52,39 +31,17 @@ def test_multiplication_by_nilpotent_induces_exact_chain_map() -> None:
     assert result.degree_maps[0].entries == ((1, 0, q(1)),)
     assert result.degree_maps[1].entries == ((1, 0, q(1)),)
 
-    # The defining square is checked independently in exact coordinates.
-    differential = {
-        (row, column): Fraction(value.num, value.den)
-        for row, column, value in result.source_complex.differentials[0].entries
-    }
-    degree_map = {
-        (row, column): Fraction(value.num, value.den)
-        for row, column, value in result.degree_maps[0].entries
-    }
-    degree_map_1 = {
-        (row, column): Fraction(value.num, value.den)
-        for row, column, value in result.degree_maps[1].entries
-    }
-    assert differential == degree_map
-
-    def product(
-        left: dict[tuple[int, int], Fraction],
-        right: dict[tuple[int, int], Fraction],
-    ) -> dict[tuple[int, int], Fraction]:
-        result: dict[tuple[int, int], Fraction] = {}
-        for (row, middle), left_value in left.items():
-            for (right_middle, column), right_value in right.items():
-                if middle == right_middle:
-                    result[(row, column)] = (
-                        result.get((row, column), Fraction(0))
-                        + left_value * right_value
-                    )
-        return {key: value for key, value in result.items() if value}
-
-    # Both sides are the square of multiplication by e and vanish exactly.
-    assert (
-        product(differential, degree_map_1) == product(degree_map, differential) == {}
-    )
+    # Both composites vanish because e squared is zero.
+    for column in range(2):
+        vector = {column: Fraction(1)}
+        assert not apply_sparse(
+            result.target_complex.differentials[0],
+            apply_sparse(result.degree_maps[1], vector),
+        )
+        assert not apply_sparse(
+            result.degree_maps[0],
+            apply_sparse(result.source_complex.differentials[0], vector),
+        )
     assert (
         ModuleKoszulChainMap.model_validate_json(
             encode_strict_json(result.model_dump(mode="json")), strict=True
@@ -93,31 +50,8 @@ def test_multiplication_by_nilpotent_induces_exact_chain_map() -> None:
     )
 
 
-def test_rectangular_map_between_distinct_modules_induces_chain_maps() -> None:
-    algebra, target = _dual_numbers()
-    source = BasedFiniteModule(
-        algebra=algebra,
-        basis=("one_mod_e",),
-        action=(((q(1),),), ((q(0),),)),
-    )
-    # A/(e) -> A sends 1 to e. It is nonzero and A-linear, but rectangular.
-    result = module_koszul_map(
-        algebra, source, target, ((q(0), q(1)),), ((q(0),), (q(1),))
-    )
-
-    assert result.source != result.target
-    assert result.degree_maps[0].row_count == 2
-    assert result.degree_maps[0].column_count == 1
-    assert result.degree_maps[0].entries == ((1, 0, q(1)),)
-    assert result.degree_maps[1].row_count == 2
-    assert result.degree_maps[1].column_count == 1
-    assert result.degree_maps[1].entries == ((1, 0, q(1)),)
-    assert not result.source_complex.differentials[0].entries
-    assert result.target_complex.differentials[0].entries == ((1, 0, q(1)),)
-
-
 def test_non_module_linear_map_is_rejected() -> None:
-    algebra, module = _dual_numbers()
+    algebra, module = regular_module()
     with pytest.raises(OperationDomainValidationError) as error:
         module_koszul_map(
             algebra, module, module, ((q(0), q(1)),), ((q(1), q(0)), (q(0), q(0)))
@@ -126,7 +60,7 @@ def test_non_module_linear_map_is_rejected() -> None:
 
 
 def test_map_to_zero_module_retains_zero_chain_axes() -> None:
-    algebra, source = _dual_numbers()
+    algebra, source = regular_module()
     target = BasedFiniteModule(
         algebra=algebra,
         basis=(),

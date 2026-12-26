@@ -3,23 +3,15 @@
 from collections.abc import Iterator
 
 import pytest
+from tests.math.koszul._examples import q, scalar_module
 
 import jacobian.math.koszul as koszul
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
 
 
-def q(value: int) -> CanonicalRational:
-    return CanonicalRational(num=value, den=1)
-
-
 def test_native_map_homology_change_and_top_composition() -> None:
-    algebra = koszul.FiniteCommutativeAlgebra(
-        basis=("1",), multiplication=(((q(1),),),), unit=(q(1),)
-    )
-    module = koszul.BasedFiniteModule(
-        algebra=algebra, basis=("m",), action=(((q(1),),),)
-    )
+    algebra, module = scalar_module()
     chain = koszul.module_koszul_map(algebra, module, module, ((q(0),),), ((q(2),),))
     assert chain.degree_maps[0].entries == ((0, 0, q(2)),)
     assert chain.degree_maps[1].entries == ((0, 0, q(2)),)
@@ -36,24 +28,14 @@ def test_native_map_homology_change_and_top_composition() -> None:
 
 
 def test_native_map_reports_invalid_domain_axes() -> None:
-    algebra = koszul.FiniteCommutativeAlgebra(
-        basis=("1",), multiplication=(((q(1),),),), unit=(q(1),)
-    )
-    module = koszul.BasedFiniteModule(
-        algebra=algebra, basis=("m",), action=(((q(1),),),)
-    )
+    algebra, module = scalar_module()
     with pytest.raises(OperationDomainValidationError):
         koszul.module_koszul_map(algebra, module, module, ((q(0),),), ())
 
 
 @pytest.mark.parametrize("operation", ["map", "homology", "change", "top"])
 def test_forged_nested_module_is_revalidated(operation: str) -> None:
-    algebra = koszul.FiniteCommutativeAlgebra(
-        basis=("1",), multiplication=(((q(1),),),), unit=(q(1),)
-    )
-    module = koszul.BasedFiniteModule(
-        algebra=algebra, basis=("m",), action=(((q(1),),),)
-    )
+    algebra, module = scalar_module()
     chain = koszul.module_koszul_map(algebra, module, module, ((q(0),),), ((q(1),),))
     forged = koszul.BasedFiniteModule.model_construct(
         algebra=algebra, basis=("m",), action=()
@@ -115,12 +97,7 @@ def test_native_snapshot_shares_request_deadline() -> None:
 
     from jacobian._execution import OperationExecutionTimeoutError, request_execution
 
-    algebra = koszul.FiniteCommutativeAlgebra(
-        basis=("1",), multiplication=(((q(1),),),), unit=(q(1),)
-    )
-    module = koszul.BasedFiniteModule(
-        algebra=algebra, basis=("m",), action=(((q(1),),),)
-    )
+    algebra, module = scalar_module()
     started = monotonic()
     with (
         request_execution(started, outer_deadline=started - 1),
@@ -129,63 +106,11 @@ def test_native_snapshot_shares_request_deadline() -> None:
         koszul.module_koszul_map(algebra, module, module, (), ((q(1),),))
 
 
-def test_native_snapshot_checks_cancellation_during_sparse_copy() -> None:
-    from time import monotonic
-
-    from jacobian._execution import OperationExecutionCancelledError, request_execution
+def _dense_complex(coefficient: CanonicalRational) -> koszul.ModuleKoszulComplex:
     from jacobian.math.koszul.module_models import ModuleDifferential
 
-    class CancelDuringCopy:
-        checks = 0
-
-        def is_set(self) -> bool:
-            self.checks += 1
-            return self.checks >= 2
-
-    algebra = koszul.FiniteCommutativeAlgebra(
-        basis=("1",), multiplication=(((q(1),),),), unit=(q(1),)
-    )
-    module = koszul.BasedFiniteModule(
-        algebra=algebra, basis=("m",), action=(((q(1),),),)
-    )
-    value = koszul.ModuleKoszulComplex.model_construct(
-        algebra=algebra,
-        module=module,
-        sequence=((q(0),),),
-        basis_sizes=(64, 64),
-        differentials=(
-            ModuleDifferential.model_construct(
-                row_count=64,
-                column_count=64,
-                entries=tuple((i, j, q(1)) for i in range(64) for j in range(64)),
-            ),
-        ),
-        square_zero=True,
-    )
-    signal = CancelDuringCopy()
-    with (
-        request_execution(monotonic(), cancellation_signal=signal),
-        pytest.raises(OperationExecutionCancelledError),
-    ):
-        koszul.module_koszul_top_homology(value)
-    assert signal.checks == 2
-
-
-def test_native_snapshot_bounds_aggregate_scalar_magnitude(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.catalog.models import OperationResourceAdmissionError
-    from jacobian.math.koszul import module_operations
-    from jacobian.math.koszul.module_models import ModuleDifferential
-
-    algebra = koszul.FiniteCommutativeAlgebra(
-        basis=("1",), multiplication=(((q(1),),),), unit=(q(1),)
-    )
-    module = koszul.BasedFiniteModule(
-        algebra=algebra, basis=("m",), action=(((q(1),),),)
-    )
-    coefficient = q(10**4000)
-    value = koszul.ModuleKoszulComplex.model_construct(
+    algebra, module = scalar_module()
+    return koszul.ModuleKoszulComplex.model_construct(
         algebra=algebra,
         module=module,
         sequence=((q(0),),),
@@ -201,6 +126,37 @@ def test_native_snapshot_bounds_aggregate_scalar_magnitude(
         ),
         square_zero=True,
     )
+
+
+def test_native_snapshot_checks_cancellation_during_sparse_copy() -> None:
+    from time import monotonic
+
+    from jacobian._execution import OperationExecutionCancelledError, request_execution
+
+    class CancelDuringCopy:
+        checks = 0
+
+        def is_set(self) -> bool:
+            self.checks += 1
+            return self.checks >= 2
+
+    value = _dense_complex(q(1))
+    signal = CancelDuringCopy()
+    with (
+        request_execution(monotonic(), cancellation_signal=signal),
+        pytest.raises(OperationExecutionCancelledError),
+    ):
+        koszul.module_koszul_top_homology(value)
+    assert signal.checks == 2
+
+
+def test_native_snapshot_bounds_aggregate_scalar_magnitude(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jacobian.catalog.models import OperationResourceAdmissionError
+    from jacobian.math.koszul import module_operations
+
+    value = _dense_complex(q(10**4000))
 
     def forbidden_kernel(*args: object, **kwargs: object) -> None:
         pytest.fail("large scalar payload reached kernel validation before admission")

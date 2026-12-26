@@ -3,6 +3,11 @@
 from fractions import Fraction
 
 import pytest
+from tests.math.koszul._examples import (
+    apply_sparse,
+    q,
+    scalar_complex,
+)
 
 import jacobian.math.koszul.module_operations as operations
 from jacobian._exact import CanonicalRational
@@ -11,44 +16,12 @@ from jacobian.catalog.models import (
     OperationResourceAdmissionError,
 )
 from jacobian.math.koszul.module_models import (
-    BasedFiniteModule,
-    FiniteCommutativeAlgebra,
     ModuleChainMapMatrix,
     ModuleDifferential,
-    ModuleKoszulComplex,
-    ModuleKoszulRequest,
 )
 from jacobian.math.koszul.module_operations import (
-    module_koszul_complex,
     module_koszul_sequence_linear_change,
 )
-
-
-def q(value: int | Fraction) -> CanonicalRational:
-    return CanonicalRational.from_fraction(Fraction(value))
-
-
-def _source(sequence: tuple[tuple[CanonicalRational, ...], ...]) -> ModuleKoszulComplex:
-    algebra = FiniteCommutativeAlgebra(
-        basis=("1",), multiplication=(((q(1),),),), unit=(q(1),)
-    )
-    module = BasedFiniteModule(algebra=algebra, basis=("m",), action=(((q(1),),),))
-    return module_koszul_complex(
-        ModuleKoszulRequest(algebra=algebra, module=module, sequence=sequence)
-    )
-
-
-def _apply(
-    matrix: ModuleChainMapMatrix | ModuleDifferential, vector: dict[int, Fraction]
-) -> dict[int, Fraction]:
-    result: dict[int, Fraction] = {}
-    for row, column, coefficient in matrix.entries:
-        value = vector.get(column, Fraction(0))
-        if value:
-            result[row] = result.get(row, Fraction(0)) + value * Fraction(
-                coefficient.num, coefficient.den
-            )
-    return {index: value for index, value in result.items() if value}
 
 
 def _dense(matrix: ModuleChainMapMatrix | ModuleDifferential) -> list[list[Fraction]]:
@@ -62,10 +35,11 @@ def _dense(matrix: ModuleChainMapMatrix | ModuleDifferential) -> list[list[Fract
 
 
 def test_shear_constructs_exact_target_and_inverse_exterior_chain_maps() -> None:
-    source = _source(((q(1),), (q(0),)))
+    source = scalar_complex(((q(1),), (q(0),)))
     change = ((q(Fraction(1, 2)), q(1)), (q(0), q(1)))
     result = module_koszul_sequence_linear_change(source, change)
 
+    assert result.change_matrix == change
     assert result.target_complex.sequence == ((q(Fraction(1, 2)),), (q(0),))
     assert _dense(result.source_to_target[1]) == [
         [Fraction(2), Fraction(0)],
@@ -86,8 +60,10 @@ def test_shear_constructs_exact_target_and_inverse_exterior_chain_maps() -> None
             target_differential = to_complex.differentials[degree - 1]
             for column in range(differential.column_count):
                 basis = {column: Fraction(1)}
-                assert _apply(maps[degree - 1], _apply(differential, basis)) == _apply(
-                    target_differential, _apply(maps[degree], basis)
+                assert apply_sparse(
+                    maps[degree - 1], apply_sparse(differential, basis)
+                ) == apply_sparse(
+                    target_differential, apply_sparse(maps[degree], basis)
                 )
 
     # In each degree, the maps compose to the identity in both directions.
@@ -96,28 +72,28 @@ def test_shear_constructs_exact_target_and_inverse_exterior_chain_maps() -> None
     ):
         for column in range(forward.column_count):
             basis = {column: Fraction(1)}
-            assert _apply(backward, _apply(forward, basis)) == basis
+            assert apply_sparse(backward, apply_sparse(forward, basis)) == basis
         for column in range(backward.column_count):
             basis = {column: Fraction(1)}
-            assert _apply(forward, _apply(backward, basis)) == basis
+            assert apply_sparse(forward, apply_sparse(backward, basis)) == basis
 
 
 def test_singular_change_is_rejected() -> None:
-    source = _source(((q(1),), (q(0),)))
+    source = scalar_complex(((q(1),), (q(0),)))
     with pytest.raises(OperationDomainValidationError) as caught:
         module_koszul_sequence_linear_change(source, ((q(1), q(2)), (q(2), q(4))))
     assert caught.value.errors()[0]["type"] == "koszul.module.sequence_change_singular"
 
 
 def test_row_pivoting_preserves_the_top_exterior_sign() -> None:
-    source = _source(((q(1),), (q(0),)))
+    source = scalar_complex(((q(1),), (q(0),)))
     result = module_koszul_sequence_linear_change(source, ((q(0), q(1)), (q(1), q(0))))
     assert result.target_complex.sequence == ((q(0),), (q(1),))
     assert _dense(result.source_to_target[2]) == [[Fraction(-1)]]
 
 
 def test_empty_sequence_uses_the_empty_matrix_as_its_identity_change() -> None:
-    source = _source(())
+    source = scalar_complex(())
     result = module_koszul_sequence_linear_change(source, ())
     assert result.target_complex.sequence == ()
     assert result.source_to_target == result.target_to_source
@@ -125,7 +101,7 @@ def test_empty_sequence_uses_the_empty_matrix_as_its_identity_change() -> None:
 
 
 def test_maximum_sequence_length_accepts_the_identity_change() -> None:
-    source = _source(tuple((q(0),) for _ in range(6)))
+    source = scalar_complex(tuple((q(0),) for _ in range(6)))
     identity = tuple(
         tuple(q(int(row == column)) for column in range(6)) for row in range(6)
     )
@@ -145,7 +121,7 @@ def test_maximum_sequence_length_accepts_the_identity_change() -> None:
 def test_large_denominator_is_admitted_without_decimal_string_conversion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = _source(((q(1),),))
+    source = scalar_complex(((q(1),),))
     huge_denominator = 10**5000 + 1
     change = ((CanonicalRational(num=1, den=huge_denominator),),)
 
@@ -158,7 +134,7 @@ def test_large_denominator_is_admitted_without_decimal_string_conversion(
 
 
 def test_large_integral_change_is_not_miscounted_as_denominator_growth() -> None:
-    source = _source(((q(1),),))
+    source = scalar_complex(((q(1),),))
     large_integer = 10**3000 + 7
     result = module_koszul_sequence_linear_change(
         source, ((CanonicalRational(num=large_integer, den=1),),)
@@ -178,7 +154,7 @@ def test_large_integral_change_is_not_miscounted_as_denominator_growth() -> None
 def test_resource_bound_is_checked_before_matrix_inversion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = _source(((q(1),), (q(0),)))
+    source = scalar_complex(((q(1),), (q(0),)))
 
     def fail_if_inverted(_matrix: tuple[tuple[Fraction, ...], ...]) -> None:
         raise AssertionError("matrix inversion ran before transform admission")

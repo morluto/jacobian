@@ -1,36 +1,15 @@
-from jacobian._exact import CanonicalRational
+from tests.math.koszul._examples import q, regular_module
+
 from jacobian.math.koszul.module_models import (
-    BasedFiniteModule,
-    FiniteCommutativeAlgebra,
     ModuleKoszulDifferentialRequest,
     ModuleKoszulRequest,
 )
 from jacobian.math.koszul.module_operations import module_koszul_differential
 
 
-def q(value: int) -> CanonicalRational:
-    return CanonicalRational(num=value, den=1)
-
-
 def test_degree_two_differential_matches_independent_wedge_formula() -> None:
-    # A=QQ[x]/(x^2), basis (1,x), and the regular A-module A.
-    algebra = FiniteCommutativeAlgebra(
-        basis=("1", "x"),
-        multiplication=(
-            ((q(1), q(0)), (q(0), q(1))),
-            ((q(0), q(1)), (q(0), q(0))),
-        ),
-        unit=(q(1), q(0)),
-    )
-    module = BasedFiniteModule(
-        algebra=algebra,
-        basis=("1", "x"),
-        action=(
-            ((q(1), q(0)), (q(0), q(1))),
-            ((q(0), q(0)), (q(1), q(0))),
-        ),
-    )
-    # d_2(1 tensor e_12) = x tensor e_2 - 1 tensor e_1.
+    algebra, module = regular_module()
+    # d_2(1 tensor e_12) = e tensor e_2 - 1 tensor e_1.
     request = ModuleKoszulRequest(
         algebra=algebra,
         module=module,

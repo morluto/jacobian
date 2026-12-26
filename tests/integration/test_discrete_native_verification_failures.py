@@ -1,5 +1,7 @@
 """Native-only discrete certificate consumers preserve operational noncompletion."""
 
+from collections.abc import Callable
+from functools import partial
 from importlib import import_module
 from types import ModuleType
 
@@ -99,48 +101,46 @@ def _module(owner: str, component: str = "operations") -> ModuleType:
     return import_module("jacobian.math.combinatorics." + owner + "." + component)
 
 
-@pytest.mark.parametrize("owner,producer,verifier,args,budget_module,budget", _CASES)
+type _Target = tuple[ModuleType, str]
+type _VerifiedCase = tuple[Callable[[], bool], _Target, _Target]
+
+
+@pytest.fixture(scope="module", params=_CASES, ids=[case[0] for case in _CASES])
+def verified_case(request: pytest.FixtureRequest) -> _VerifiedCase:
+    owner, producer, verifier, args, budget_module, budget = request.param
+    module = _module(owner)
+    claim = getattr(module, producer)(*args)
+    verify = partial(getattr(module, verifier), claim)
+    assert verify()
+    return verify, (module, producer), (_module(owner, budget_module), budget)
+
+
 @pytest.mark.parametrize(
     "error_type", [RuntimeError, ValueError, TypeError, MemoryError, TimeoutError]
 )
 def test_native_verifier_preserves_backend_failure(
     monkeypatch: pytest.MonkeyPatch,
-    owner: str,
-    producer: str,
-    verifier: str,
-    args: tuple[object, ...],
-    budget_module: str,
-    budget: str,
+    verified_case: _VerifiedCase,
     error_type: type[Exception],
 ) -> None:
-    module = _module(owner)
-    claim = getattr(module, producer)(*args)
-    verify = getattr(module, verifier)
-    assert verify(claim)
+    verify, (module, producer), _ = verified_case
 
     def fail(*args: object, **kwargs: object) -> None:
         raise error_type("backend failure")
 
     monkeypatch.setattr(module, producer, fail)
     with pytest.raises(error_type, match="backend failure"):
-        verify(claim)
+        verify()
 
 
-@pytest.mark.parametrize("owner,producer,verifier,args,budget_module,budget", _CASES)
 def test_native_verifier_preserves_actual_resource_refusal(
     monkeypatch: pytest.MonkeyPatch,
-    owner: str,
-    producer: str,
-    verifier: str,
-    args: tuple[object, ...],
-    budget_module: str,
-    budget: str,
+    verified_case: _VerifiedCase,
 ) -> None:
-    module = _module(owner)
-    claim = getattr(module, producer)(*args)
-    monkeypatch.setattr(_module(owner, budget_module), budget, 0)
+    verify, _, (limits, budget) = verified_case
+    monkeypatch.setattr(limits, budget, 0)
     with pytest.raises(OperationResourceAdmissionError):
-        getattr(module, verifier)(claim)
+        verify()
 
 
 def test_single_atom_verifier_preserves_resource_refusal(

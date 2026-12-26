@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import shutil
-from copy import deepcopy
 from typing import Any
 
 import pytest
@@ -69,25 +68,16 @@ def _validate_advertised_schema(schema: dict[str, Any]) -> Draft202012Validator:
     return validator
 
 
-def test_advertised_schema_walk_rejects_bad_nested_property_example() -> None:
+def test_advertised_schema_walk_checks_each_nested_property_example() -> None:
+    examples: list[Any] = [3]
     schema = {
         "type": "object",
-        "properties": {
-            "count": {"type": "integer", "examples": [3, "three"]},
-        },
+        "properties": {"count": {"type": "integer", "examples": examples}},
     }
+    _validate_advertised_schema(schema).validate({"count": 3})
+    examples.append("three")
     with pytest.raises(ValidationError, match="three"):
         _validate_advertised_schema(schema)
-
-
-def test_advertised_schema_walk_accepts_valid_nested_property_examples() -> None:
-    schema = {
-        "type": "object",
-        "properties": {
-            "count": {"type": "integer", "examples": [3]},
-        },
-    }
-    assert isinstance(_validate_advertised_schema(schema), Draft202012Validator)
 
 
 def test_advertised_schema_walk_reaches_examples_under_local_definitions() -> None:
@@ -107,23 +97,16 @@ def test_advertised_schema_walk_reaches_examples_under_local_definitions() -> No
 
 
 def test_advertised_schema_walk_resolves_a_local_reference_on_the_example() -> None:
+    examples: list[Any] = ["alice"]
     schema = {
         "type": "object",
-        "properties": {
-            "name": {"$ref": "#/$defs/name", "examples": ["alice", 7]},
-        },
+        "properties": {"name": {"$ref": "#/$defs/name", "examples": examples}},
         "$defs": {"name": {"type": "string"}},
     }
+    _validate_advertised_schema(schema).validate({"name": "alice"})
+    examples.append(7)
     with pytest.raises(ValidationError):
         _validate_advertised_schema(schema)
-    valid = {
-        "type": "object",
-        "properties": {
-            "name": {"$ref": "#/$defs/name", "examples": ["alice"]},
-        },
-        "$defs": {"name": {"type": "string"}},
-    }
-    assert isinstance(_validate_advertised_schema(valid), Draft202012Validator)
 
 
 @pytest.mark.parametrize("operation", _builtin_operation_parameters())
@@ -134,7 +117,8 @@ def test_advertised_invocation_example_executes_when_backend_is_available(
     assert _CATALOG.operation(operation_id) is operation
     descriptor = _CATALOG.inspect(operation_id)
     assert descriptor is not None
-    examples = operation.examples
+    examples = descriptor.examples
+    assert examples == operation.examples
     assert examples, f"{operation_id} must advertise one executable example"
     request_validator = _validate_advertised_schema(descriptor.input_schema)
     result_validator = _validate_advertised_schema(descriptor.output_schema)
@@ -154,16 +138,14 @@ def test_advertised_invocation_example_executes_when_backend_is_available(
             "the published example needs the hard-memory-containment worker lane"
         )
     for invocation_example in examples:
-        # Keep each caller independent of the example stored in the catalog.
-        payload = deepcopy(invocation_example.input)
+        payload = invocation_example.input
+        before = encode_strict_json(payload)
         public_result = invoke_operation(
             operation_id,
             payload,
             _CATALOG,
         )
-        assert encode_strict_json(payload) == encode_strict_json(
-            invocation_example.input
-        )
+        assert encode_strict_json(payload) == before
         assert public_result.operation_id == operation_id
         serialized = public_result.output
         assert serialized, f"{operation_id} example produced an empty result"

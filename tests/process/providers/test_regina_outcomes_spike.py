@@ -11,13 +11,14 @@ from typing import Any, cast
 from benchmarks.tooling.providers.regina import run_spike
 from tests.process.providers._spike_support import (
     _canonical,
-    _ExpectedRunner,
     _request,
     _result,
     _run_expected,
     _runner,
     _sha256,
+    _WheelInputs,
 )
+from tools.command_runner import ToolCommandResult
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -27,36 +28,28 @@ def _base_pin() -> dict[str, Any]:
     return cast(dict[str, Any], json.loads(path.read_text(encoding="utf-8")))
 
 
-def RUN_SPIKE(**kwargs: Any) -> dict[str, Any]:  # noqa: N802
-    runner = kwargs.get("runner")
-    if not isinstance(runner, _ExpectedRunner):
-        return run_spike(cwd=PROJECT_ROOT, **kwargs)
-    python = Path(kwargs["python_executable"])
-    adapter = Path(
-        kwargs.get(
-            "adapter_source", PROJECT_ROOT / "benchmarks/tooling/providers/regina.py"
-        )
-    )
-    pin = Path(kwargs["pin_path"])
-    wheel = Path(kwargs["wheel"])
+def _run(inputs: _WheelInputs, outcome: ToolCommandResult) -> dict[str, Any]:
+    runner = _runner([outcome])
     expected = _request(
-        python,
+        inputs["python_executable"],
         (
-            str(adapter.resolve()),
+            str(inputs["adapter_source"].resolve()),
             "--worker",
             "--pin",
-            str(pin.resolve()),
+            str(inputs["pin_path"].resolve()),
             "--wheel",
-            str(wheel.resolve()),
+            str(inputs["wheel"].resolve()),
         ),
         environment={"LANG": "C", "LC_ALL": "C", "TZ": "UTC", "PYTHONPATH": "/opt"},
         cwd=PROJECT_ROOT,
-        timeout_seconds=float(kwargs.get("timeout_seconds", 20)),
+        timeout_seconds=20,
         stdout_limit_bytes=256 * 1024,
         stderr_limit_bytes=32 * 1024,
     )
     return _run_expected(
-        lambda: run_spike(cwd=PROJECT_ROOT, **kwargs), runner, (expected,)
+        lambda: run_spike(cwd=PROJECT_ROOT, runner=runner, **inputs),
+        runner,
+        (expected,),
     )
 
 
@@ -81,7 +74,7 @@ def _provider_output(
     return _canonical(payload)
 
 
-def _fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path, Path]:
+def _fixture(tmp_path: Path) -> _WheelInputs:
     tmp_path.mkdir(parents=True, exist_ok=True)
     python = tmp_path / "regina-python"
     adapter = tmp_path / "regina-spike.py"
@@ -141,22 +134,24 @@ def _fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path, Path]:
     }
     pin_path = tmp_path / "pin.json"
     pin_path.write_text(json.dumps(pin), encoding="utf-8")
-    return python, wheel, source, adapter, pin_path
+    return _WheelInputs(
+        python_executable=python,
+        wheel=wheel,
+        source_archive=source,
+        adapter_source=adapter,
+        pin_path=pin_path,
+    )
 
 
 def test_regina_spike_replays_partial_evidence_and_defers_production(
     tmp_path: Path,
 ) -> None:
-    python, wheel, source, adapter, pin = _fixture(tmp_path)
+    inputs = _fixture(tmp_path)
 
-    report = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin,
-        runner=_runner(
-            [_result(stdout=_provider_output(wheel_sha256=_sha256(wheel.read_bytes())))]
+    report = _run(
+        inputs,
+        _result(
+            stdout=_provider_output(wheel_sha256=_sha256(inputs["wheel"].read_bytes()))
         ),
     )
 
@@ -182,15 +177,10 @@ def test_regina_spike_replays_partial_evidence_and_defers_production(
 
 
 def test_absent_regina_is_an_explicit_non_conclusion(tmp_path: Path) -> None:
-    _python, wheel, source, adapter, pin = _fixture(tmp_path)
+    inputs = _fixture(tmp_path)
 
-    report = RUN_SPIKE(
-        python_executable=tmp_path / "absent-regina-python",
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin,
-    )
+    inputs["python_executable"] = tmp_path / "absent-regina-python"
+    report = run_spike(cwd=PROJECT_ROOT, runner=_runner([]), **inputs)
 
     assert report["status"] == "UNAVAILABLE"
     assert report["conclusion"] == "NO_CONCLUSION"
@@ -199,27 +189,15 @@ def test_absent_regina_is_an_explicit_non_conclusion(tmp_path: Path) -> None:
 
 
 def test_source_and_wheel_mismatch_fail_before_execution(tmp_path: Path) -> None:
-    python, wheel, source, adapter, pin = _fixture(tmp_path)
-    source.write_bytes(b"not the pinned source")
-    source_report = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin,
-    )
+    inputs = _fixture(tmp_path)
+    inputs["source_archive"].write_bytes(b"not the pinned source")
+    source_report = run_spike(cwd=PROJECT_ROOT, runner=_runner([]), **inputs)
     assert source_report["status"] == "REJECTED"
     assert source_report["diagnostic"]["code"] == "SOURCE_VERSION_MISMATCH"
 
-    python, wheel, source, adapter, pin = _fixture(tmp_path / "wheel")
-    wheel.write_bytes(b"not the pinned wheel")
-    wheel_report = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin,
-    )
+    inputs = _fixture(tmp_path / "wheel")
+    inputs["wheel"].write_bytes(b"not the pinned wheel")
+    wheel_report = run_spike(cwd=PROJECT_ROOT, runner=_runner([]), **inputs)
     assert wheel_report["status"] == "REJECTED"
     assert wheel_report["diagnostic"]["code"] == "WHEEL_VERSION_MISMATCH"
 
@@ -227,33 +205,21 @@ def test_source_and_wheel_mismatch_fail_before_execution(tmp_path: Path) -> None
 def test_malformed_source_and_wheel_are_typed_non_conclusions(
     tmp_path: Path,
 ) -> None:
-    python, wheel, source, adapter, pin_path = _fixture(tmp_path)
-    source.write_bytes(b"not-a-tar")
-    pin = json.loads(pin_path.read_text(encoding="utf-8"))
-    pin["source"]["archive_sha256"] = _sha256(source.read_bytes())
-    pin_path.write_text(json.dumps(pin), encoding="utf-8")
+    inputs = _fixture(tmp_path)
+    inputs["source_archive"].write_bytes(b"not-a-tar")
+    pin = json.loads(inputs["pin_path"].read_text(encoding="utf-8"))
+    pin["source"]["archive_sha256"] = _sha256(inputs["source_archive"].read_bytes())
+    inputs["pin_path"].write_text(json.dumps(pin), encoding="utf-8")
 
-    source_report = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin_path,
-    )
+    source_report = run_spike(cwd=PROJECT_ROOT, runner=_runner([]), **inputs)
 
-    python, wheel, source, adapter, pin_path = _fixture(tmp_path / "wheel")
-    wheel.write_bytes(b"not-a-wheel")
-    pin = json.loads(pin_path.read_text(encoding="utf-8"))
-    pin["wheel"]["sha256"] = _sha256(wheel.read_bytes())
-    pin_path.write_text(json.dumps(pin), encoding="utf-8")
+    inputs = _fixture(tmp_path / "wheel")
+    inputs["wheel"].write_bytes(b"not-a-wheel")
+    pin = json.loads(inputs["pin_path"].read_text(encoding="utf-8"))
+    pin["wheel"]["sha256"] = _sha256(inputs["wheel"].read_bytes())
+    inputs["pin_path"].write_text(json.dumps(pin), encoding="utf-8")
 
-    wheel_report = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin_path,
-    )
+    wheel_report = run_spike(cwd=PROJECT_ROOT, runner=_runner([]), **inputs)
 
     assert (source_report["status"], source_report["diagnostic"]["code"]) == (
         "REJECTED",
@@ -270,41 +236,13 @@ def test_malformed_source_and_wheel_are_typed_non_conclusions(
 def test_runtime_malformed_output_timeout_and_crash_fail_closed(
     tmp_path: Path,
 ) -> None:
-    python, wheel, source, adapter, pin = _fixture(tmp_path)
-    wrong_runtime = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin,
-        runner=_runner(
-            [_result(stdout=_provider_output(distribution_version="7.3.1.1"))]
-        ),
+    inputs = _fixture(tmp_path)
+    wrong_runtime = _run(
+        inputs, _result(stdout=_provider_output(distribution_version="7.3.1.1"))
     )
-    malformed = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin,
-        runner=_runner([_result(stdout=b"partial Regina output\n")]),
-    )
-    timed_out = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin,
-        runner=_runner([_result(timed_out=True)]),
-    )
-    crashed = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin,
-        runner=_runner([_result(returncode=9)]),
-    )
+    malformed = _run(inputs, _result(stdout=b"partial Regina output\n"))
+    timed_out = _run(inputs, _result(timed_out=True))
+    crashed = _run(inputs, _result(returncode=9))
 
     assert wrong_runtime["diagnostic"]["code"] == "PROVIDER_RUNTIME_MISMATCH"
     assert malformed["diagnostic"]["code"] == "PROVIDER_OUTPUT_MALFORMED"
@@ -325,33 +263,25 @@ def test_runtime_malformed_output_timeout_and_crash_fail_closed(
 def test_independent_replay_rejects_a_reciprocal_gluing_forgery(
     tmp_path: Path,
 ) -> None:
-    python, wheel, source, adapter, pin_path = _fixture(tmp_path)
+    inputs = _fixture(tmp_path)
     mathematical = copy.deepcopy(
         _base_pin()["reproduction"]["expected_provider_output"]
     )
     mathematical["cases"][0]["facet_gluings"][0][0]["tetrahedron"] = 0
-    pin = json.loads(pin_path.read_text(encoding="utf-8"))
+    pin = json.loads(inputs["pin_path"].read_text(encoding="utf-8"))
     pin["reproduction"]["expected_provider_output"] = mathematical
     pin["reproduction"]["expected_mathematical_output_sha256"] = _sha256(
         _canonical(mathematical)
     )
-    pin_path.write_text(json.dumps(pin), encoding="utf-8")
+    inputs["pin_path"].write_text(json.dumps(pin), encoding="utf-8")
 
-    report = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin_path,
-        runner=_runner(
-            [
-                _result(
-                    stdout=_provider_output(
-                        mathematical,
-                        wheel_sha256=_sha256(wheel.read_bytes()),
-                    )
-                )
-            ]
+    report = _run(
+        inputs,
+        _result(
+            stdout=_provider_output(
+                mathematical,
+                wheel_sha256=_sha256(inputs["wheel"].read_bytes()),
+            )
         ),
     )
 
@@ -361,25 +291,19 @@ def test_independent_replay_rejects_a_reciprocal_gluing_forgery(
 
 
 def test_incomplete_pin_is_a_typed_non_conclusion(tmp_path: Path) -> None:
-    python, wheel, source, adapter, pin_path = _fixture(tmp_path)
-    pin = json.loads(pin_path.read_text(encoding="utf-8"))
+    inputs = _fixture(tmp_path)
+    pin = json.loads(inputs["pin_path"].read_text(encoding="utf-8"))
     del pin["source"]["members"]
-    pin_path.write_text(json.dumps(pin), encoding="utf-8")
+    inputs["pin_path"].write_text(json.dumps(pin), encoding="utf-8")
 
-    report = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin_path,
-    )
+    report = run_spike(cwd=PROJECT_ROOT, runner=_runner([]), **inputs)
 
     assert report["status"] == "ERROR"
     assert report["diagnostic"]["code"] == "INVALID_SPIKE_PIN"
 
 
 def test_worker_import_failure_preserves_unavailable_status(tmp_path: Path) -> None:
-    python, wheel, source, adapter, pin_path = _fixture(tmp_path)
+    inputs = _fixture(tmp_path)
     worker_error = _canonical(
         {
             "status": "UNAVAILABLE",
@@ -388,19 +312,11 @@ def test_worker_import_failure_preserves_unavailable_status(tmp_path: Path) -> N
         }
     )
 
-    report = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin_path,
-        runner=_runner(
-            [
-                _result(
-                    stderr=b"JACOBIAN_SPIKE_ERROR " + worker_error,
-                    returncode=64,
-                )
-            ]
+    report = _run(
+        inputs,
+        _result(
+            stderr=b"JACOBIAN_SPIKE_ERROR " + worker_error,
+            returncode=64,
         ),
     )
 
@@ -409,18 +325,11 @@ def test_worker_import_failure_preserves_unavailable_status(tmp_path: Path) -> N
 
 
 def test_runtime_must_bind_to_the_pinned_wheel(tmp_path: Path) -> None:
-    python, wheel, source, adapter, pin_path = _fixture(tmp_path)
+    inputs = _fixture(tmp_path)
     payload = json.loads(_provider_output())
     payload["runtime"]["wheel_sha256"] = "sha256:" + "0" * 64
 
-    report = RUN_SPIKE(
-        python_executable=python,
-        wheel=wheel,
-        source_archive=source,
-        adapter_source=adapter,
-        pin_path=pin_path,
-        runner=_runner([_result(stdout=_canonical(payload))]),
-    )
+    report = _run(inputs, _result(stdout=_canonical(payload)))
 
     assert report["status"] == "REJECTED"
     assert report["diagnostic"]["code"] == "PROVIDER_RUNTIME_MISMATCH"

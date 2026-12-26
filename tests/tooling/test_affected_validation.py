@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import importlib.util
 import shlex
-import sys
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
 
 import pytest
+from tools import affected_validation as runner
+from tools.ci_test_plan import build_plan
 from tools.command_runner import (
     ToolCommandResult,
     ToolCommandStatus,
@@ -19,14 +18,15 @@ from tools.command_runner import (
 ROOT = Path(__file__).parents[2]
 
 
-def _load() -> ModuleType:
-    path = ROOT / "tools" / "affected_validation.py"
-    spec = importlib.util.spec_from_file_location("affected_validation", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+def _commands(paths: list[str]) -> tuple[tuple[str, ...], ...]:
+    plan = build_plan(
+        event="pull_request",
+        base_revision="a" * 40,
+        head_revision="b" * 40,
+        changed_paths=paths,
+        repository=ROOT,
+    )
+    return runner.commands_for_plan(plan, paths=iter(paths), repository=ROOT)
 
 
 @pytest.mark.parametrize("stub", ["typings/z3/__init__.pyi", "typings/removed.pyi"])
@@ -51,16 +51,8 @@ def _load() -> ModuleType:
 def test_stub_changes_typecheck_their_consumers(
     stub: str, other_paths: tuple[str, ...], outside_package: tuple[str, ...]
 ) -> None:
-    runner = _load()
     paths = [stub, *other_paths]
-    plan = runner.build_plan(
-        event="pull_request",
-        base_revision="a" * 40,
-        head_revision="b" * 40,
-        changed_paths=paths,
-        repository=ROOT,
-    )
-    commands = runner.commands_for_plan(plan, paths=iter(paths), repository=ROOT)
+    commands = _commands(paths)
     expected: list[tuple[str, ...]] = [("make", "typecheck")]
     if outside_package:
         expected.append(
@@ -70,20 +62,7 @@ def test_stub_changes_typecheck_their_consumers(
 
 
 def test_public_math_contract_selects_scoped_static_and_dispatch_evidence() -> None:
-    runner = _load()
-    plan = runner.build_plan(
-        event="pull_request",
-        base_revision="a" * 40,
-        head_revision="b" * 40,
-        changed_paths=["src/jacobian/math/combinatorics/codes/general/_models.py"],
-        repository=ROOT,
-    )
-
-    commands = runner.commands_for_plan(
-        plan,
-        paths=["src/jacobian/math/combinatorics/codes/general/_models.py"],
-        repository=ROOT,
-    )
+    commands = _commands(["src/jacobian/math/combinatorics/codes/general/_models.py"])
 
     assert commands == (
         (
@@ -112,18 +91,13 @@ def test_public_math_contract_selects_scoped_static_and_dispatch_evidence() -> N
     ],
 )
 def test_linear_owner_projects_to_non_catalog_integration_command(path: str) -> None:
-    runner = _load()
-    plan = runner.build_plan(
-        event="pull_request",
-        base_revision="a" * 40,
-        head_revision="b" * 40,
-        changed_paths=[path],
-        repository=ROOT,
-    )
-    commands = runner.commands_for_plan(plan, paths=[path], repository=ROOT)
+    commands = _commands([path])
 
+    assert ("make", "test-integration") in commands
+
+
+def test_integration_command_excludes_catalog_examples() -> None:
     command = ("make", "test-integration")
-    assert command in commands
     result = run_operator_command(
         command[0],
         (
@@ -152,20 +126,7 @@ def test_linear_owner_projects_to_non_catalog_integration_command(path: str) -> 
 
 
 def test_runtime_boundary_selection_preserves_full_math_fallback() -> None:
-    runner = _load()
-    plan = runner.build_plan(
-        event="pull_request",
-        base_revision="a" * 40,
-        head_revision="b" * 40,
-        changed_paths=["src/jacobian/mcp/tools.py"],
-        repository=ROOT,
-    )
-
-    commands = runner.commands_for_plan(
-        plan,
-        paths=["src/jacobian/mcp/tools.py"],
-        repository=ROOT,
-    )
+    commands = _commands(["src/jacobian/mcp/tools.py"])
 
     assert ("make", "test-math") in commands
     assert ("make", "test-mcp") in commands
@@ -173,20 +134,7 @@ def test_runtime_boundary_selection_preserves_full_math_fallback() -> None:
 
 
 def test_deleted_python_path_is_not_offered_to_scoped_static_tools() -> None:
-    runner = _load()
-    plan = runner.build_plan(
-        event="pull_request",
-        base_revision="a" * 40,
-        head_revision="b" * 40,
-        changed_paths=["tests/math/removed_test.py"],
-        repository=ROOT,
-    )
-
-    commands = runner.commands_for_plan(
-        plan,
-        paths=["tests/math/removed_test.py"],
-        repository=ROOT,
-    )
+    commands = _commands(["tests/math/removed_test.py"])
 
     assert all(
         command[1] not in {"lint-scoped", "typecheck-scoped"} for command in commands
@@ -195,21 +143,13 @@ def test_deleted_python_path_is_not_offered_to_scoped_static_tools() -> None:
 
 
 def test_benchmark_static_selection_keeps_independent_verifiers_out_of_mypy() -> None:
-    runner = _load()
     paths = [
         "benchmarks/datasets/public-reproductions-v1/smith-rectangular/tests/verifier_support.py",
         "benchmarks/datasets/public-reproductions-v1/smith-rank-deficient/tests/verifier_support.py",
         "benchmarks/validation/test_public_contract.py",
         "benchmarks/tooling/public_contract.py",
     ]
-    plan = runner.build_plan(
-        event="pull_request",
-        base_revision="a" * 40,
-        head_revision="b" * 40,
-        changed_paths=paths,
-        repository=ROOT,
-    )
-    commands = runner.commands_for_plan(plan, paths=paths, repository=ROOT)
+    commands = _commands(paths)
     assert commands[0] == ("make", "lint-scoped", "PATHS=" + " ".join(paths))
     assert commands[1] == (
         "make",
@@ -219,17 +159,8 @@ def test_benchmark_static_selection_keeps_independent_verifiers_out_of_mypy() ->
 
 
 def test_qepcad_owner_selects_qepcad_without_singular_replay() -> None:
-    runner = _load()
     path = "src/jacobian/math/polynomials/real_algebra/_plane_components.py"
-    plan = runner.build_plan(
-        event="pull_request",
-        base_revision="a" * 40,
-        head_revision="b" * 40,
-        changed_paths=[path],
-        repository=ROOT,
-    )
-
-    commands = runner.commands_for_plan(plan, paths=[path], repository=ROOT)
+    commands = _commands([path])
 
     assert ("make", "test-qepcad") in commands
     assert ("make", "test-singular") not in commands
@@ -238,25 +169,50 @@ def test_qepcad_owner_selects_qepcad_without_singular_replay() -> None:
 def test_changed_paths_include_worktree_and_untracked_files(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runner = _load()
 
-    def git(*arguments: str, repository: Path) -> str:
-        del repository
-        if arguments == ("rev-parse", "--verify", "origin/main"):
-            return "a" * 40
-        if arguments == ("rev-parse", "--verify", "HEAD"):
-            return "b" * 40
-        if arguments[:3] == ("diff", "--no-ext-diff", "--no-textconv"):
-            return "src/jacobian/math/graphs/_operations.py\n"
-        if arguments == ("diff", "--name-only"):
-            return "tests/math/graphs/test_graph_coloring.py\n"
-        if arguments == ("diff", "--cached", "--name-only"):
-            return "src/jacobian/math/graphs/values.py\n"
-        if arguments == ("ls-files", "--others", "--exclude-standard"):
-            return "src/jacobian/math/graphs/_new.py\n"
-        raise AssertionError(arguments)
+    base_sha, head_sha = "a" * 40, "b" * 40
+    outputs = {
+        ("rev-parse", "--verify", "origin/main"): base_sha,
+        ("rev-parse", "--verify", "HEAD"): head_sha,
+        (
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-only",
+            f"{base_sha}...{head_sha}",
+        ): "src/jacobian/math/graphs/_operations.py",
+        ("diff", "--name-only"): "tests/math/graphs/test_graph_coloring.py",
+        ("diff", "--cached", "--name-only"): "src/jacobian/math/graphs/values.py",
+        (
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+        ): "src/jacobian/math/graphs/_new.py",
+    }
 
-    monkeypatch.setattr(runner, "_git", git)
+    def git(
+        command: str,
+        arguments: tuple[str, ...],
+        *,
+        cwd: Path,
+        timeout_seconds: float,
+        stdout_limit_bytes: int,
+        stderr_limit_bytes: int,
+        environment: dict[str, str],
+    ) -> ToolCommandResult:
+        assert command == "git" and cwd == ROOT
+        assert environment["PATH"]
+        assert timeout_seconds == 30
+        assert stdout_limit_bytes == 4 * 1024 * 1024
+        assert stderr_limit_bytes == 1024 * 1024
+        return ToolCommandResult(
+            status=ToolCommandStatus.EXITED,
+            exit_code=0,
+            stdout=(outputs[arguments] + "\n").encode(),
+            stderr=b"",
+        )
+
+    monkeypatch.setattr(runner, "run_operator_command", git)
 
     base, head, paths = runner.changed_paths(base="origin/main", repository=ROOT)
 
@@ -270,45 +226,12 @@ def test_changed_paths_include_worktree_and_untracked_files(
     )
 
 
-def test_git_metadata_queries_use_the_bounded_operator_runner(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    runner = _load()
-    observed: list[tuple[str, tuple[str, ...], Path, float]] = []
-
-    def run_operator(
-        command: str,
-        arguments: tuple[str, ...],
-        *,
-        cwd: Path,
-        timeout_seconds: float,
-        stdout_limit_bytes: int,
-        stderr_limit_bytes: int,
-        environment: dict[str, str],
-    ) -> ToolCommandResult:
-        assert environment["PATH"]
-        assert stdout_limit_bytes == 4 * 1024 * 1024
-        assert stderr_limit_bytes == 1024 * 1024
-        observed.append((command, arguments, cwd, timeout_seconds))
-        return ToolCommandResult(
-            status=ToolCommandStatus.EXITED,
-            exit_code=0,
-            stdout=b"deadbeef\n",
-            stderr=b"",
-        )
-
-    monkeypatch.setattr(runner, "run_operator_command", run_operator)
-
-    assert runner._git("rev-parse", "HEAD", repository=ROOT) == "deadbeef"
-    assert observed == [("git", ("rev-parse", "HEAD"), ROOT, 30.0)]
-
-
 def test_selected_commands_use_the_bounded_operator_runner(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    runner = _load()
     monkeypatch.setenv("MATH_WORKERS", "2")
+    monkeypatch.setenv("PRIVATE_TOKEN", "not-for-subprocess")
     observed: list[tuple[str, tuple[str, ...], Path, float]] = []
 
     def run_operator(
@@ -324,13 +247,14 @@ def test_selected_commands_use_the_bounded_operator_runner(
         stderr_sink: Callable[[bytes], None],
     ) -> ToolCommandResult:
         assert environment["PATH"]
+        assert "PRIVATE_TOKEN" not in environment
         assert environment["MATH_WORKERS"] == "2"
         assert stdout_limit_bytes == stderr_limit_bytes == 64 * 1024 * 1024
         observed.append((command, arguments, cwd, timeout_seconds))
         stdout_sink(b"selected output\n")
         stderr_sink(b"selected diagnostics\n")
         live = capsys.readouterr()
-        assert "[1/1] + make test-math" in live.out
+        assert f"[{len(observed)}/3] + make {arguments[0]}" in live.out
         assert "selected output" in live.out
         assert "selected diagnostics" in live.err
         return ToolCommandResult(
@@ -342,14 +266,21 @@ def test_selected_commands_use_the_bounded_operator_runner(
 
     monkeypatch.setattr(runner, "run_operator_command", run_operator)
 
-    runner._run((("make", "test-math"),), repository=ROOT)
+    runner._run(
+        (("make", "test-math"), ("make", "test-mcp"), ("make", "test-process")),
+        repository=ROOT,
+    )
 
-    assert observed == [("make", ("test-math",), ROOT, 30 * 60)]
+    assert observed == [
+        ("make", ("test-math",), ROOT, 30 * 60),
+        ("make", ("test-mcp",), ROOT, 80 * 60),
+        ("make", ("test-process",), ROOT, 80 * 60),
+    ]
     captured = capsys.readouterr()
     assert "selected output" not in captured.out
     assert "selected diagnostics" not in captured.err
-    assert "[1/1] passed in" in captured.out
-    assert "Validation complete: 1 commands passed" in captured.out
+    assert "[3/3] passed in" in captured.out
+    assert "Validation complete: 3 commands passed" in captured.out
 
 
 @pytest.mark.parametrize(
@@ -362,7 +293,6 @@ def test_failed_command_stops_the_plan(
     status: ToolCommandStatus,
     exit_code: int | None,
 ) -> None:
-    runner = _load()
     calls = []
 
     def run_operator(
@@ -385,7 +315,6 @@ def test_reproduction_preserves_quoted_selectors_and_overrides(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    runner = _load()
     monkeypatch.setenv("MATH_WORKERS", "1")
     monkeypatch.setenv("PYTEST_ARGS", "-k 'slow or exact'")
     monkeypatch.setenv("PRIVATE_TOKEN", "not-for-output")

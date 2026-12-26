@@ -7,43 +7,39 @@ from jacobian.dispatch import OperationRequestValidationError, invoke_operation
 
 
 @pytest.mark.parametrize(
-    ("operation_id", "context"),
-    (
-        (
-            "formal_context.attributes.derivation.compute",
-            {
-                "objects": ["o0", "o1"],
-                "attributes": ["a0"],
-                "incidence": [[0, 0], [1, 0]],
-            },
-        ),
-        (
-            "formal_context.concept.from_attributes.compute",
-            {
-                "objects": ["o0", "o1"],
-                "attributes": ["a0"],
-                "incidence": [[0, 0], [1, 0]],
-            },
-        ),
-        (
-            "formal_context.objects.derivation.compute",
-            {
-                "objects": ["o0"],
-                "attributes": ["a0", "a1"],
-                "incidence": [[0, 0], [0, 1]],
-            },
-        ),
-    ),
+    ("operation", "side"),
+    [
+        ("attributes.derivation", "ATTRIBUTE"),
+        ("concept.from_attributes", "ATTRIBUTE"),
+        ("objects.derivation", "OBJECT"),
+    ],
 )
-def test_public_operations_reject_indices_outside_their_axis(
-    operation_id: str, context: dict[str, object]
+def test_public_subset_boundary_uses_the_selected_axis(
+    operation: str, side: str
 ) -> None:
-    with pytest.raises(OperationRequestValidationError):
-        invoke_operation(
-            operation_id,
-            {"context": context, "subset": [1]},
-            Catalog.open(),
-        )
+    # Index 1 exists only on the opposite axis.
+    context = (
+        {"objects": ["o0", "o1"], "attributes": ["a0"], "incidence": [[0, 0], [1, 0]]}
+        if side == "ATTRIBUTE"
+        else {
+            "objects": ["o0"],
+            "attributes": ["a0", "a1"],
+            "incidence": [[0, 0], [0, 1]],
+        }
+    )
+    catalog = Catalog.open()
+    operation_id = f"formal_context.{operation}.compute"
+    result = invoke_operation(
+        operation_id, {"context": context, "subset": [0]}, catalog
+    )
+    assert result.output["side"] == side
+    assert result.output["subset"]["indices"] == [0]
+    with pytest.raises(OperationRequestValidationError) as error:
+        invoke_operation(operation_id, {"context": context, "subset": [1]}, catalog)
+    assert (
+        error.value.errors()[0]["type"]
+        == "formal_concept_analysis.subset_index_out_of_range"
+    )
 
 
 def test_public_duquenne_guigues_basis_retains_complete_closure_matrix() -> None:

@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import copy
 import json
-import tarfile
 import zipfile
-from io import BytesIO
 from pathlib import Path
 from typing import Any, cast
 
 from benchmarks.tooling.providers.regina import run_spike
 from tests.process.providers._spike_support import (
+    _archive,
     _canonical,
     _request,
     _result,
@@ -33,7 +32,7 @@ def _run(inputs: _WheelInputs, outcome: ToolCommandResult) -> dict[str, Any]:
     expected = _request(
         inputs["python_executable"],
         (
-            str(inputs["adapter_source"].resolve()),
+            str(PROJECT_ROOT / "benchmarks/tooling/providers/regina.py"),
             "--worker",
             "--pin",
             str(inputs["pin_path"].resolve()),
@@ -77,9 +76,7 @@ def _provider_output(
 def _fixture(tmp_path: Path) -> _WheelInputs:
     tmp_path.mkdir(parents=True, exist_ok=True)
     python = tmp_path / "regina-python"
-    adapter = tmp_path / "regina-spike.py"
     python.touch()
-    adapter.write_text("# fixture\n", encoding="utf-8")
 
     source_payloads = {
         "license": b"fixture GPL license\n",
@@ -94,51 +91,33 @@ def _fixture(tmp_path: Path) -> _WheelInputs:
         "triangulation": ("regina-7.4.1/engine/triangulation/dim3/triangulation3.h"),
         "normal_surfaces": "regina-7.4.1/engine/surface/normalsurfaces.h",
     }
-    with tarfile.open(source, mode="w:gz") as archive:
-        for role, name in members.items():
-            payload = source_payloads[role]
-            info = tarfile.TarInfo(name)
-            info.size = len(payload)
-            info.mtime = 0
-            archive.addfile(info, BytesIO(payload))
+    _archive(source, {path: source_payloads[role] for role, path in members.items()})
 
     metadata = (
         b"Name: regina\nVersion: 7.4.1\nLicense: GPLv2+\nRequires-Python: >=3.6\n"
     )
     wheel_metadata = b"Wheel-Version: 1.0\nTag: cp312-cp312-manylinux_2_28_x86_64\n"
-    wheel = tmp_path / _base_pin()["wheel"]["filename"]
+    pin = _base_pin()
+    wheel = tmp_path / pin["wheel"]["filename"]
     with zipfile.ZipFile(wheel, mode="w") as archive:
-        archive.writestr(_base_pin()["wheel"]["metadata_member"], metadata)
-        archive.writestr(_base_pin()["wheel"]["wheel_member"], wheel_metadata)
+        archive.writestr(pin["wheel"]["metadata_member"], metadata)
+        archive.writestr(pin["wheel"]["wheel_member"], wheel_metadata)
 
-    pin = {
-        **_base_pin(),
-        "adapter_source_sha256": _sha256(adapter.read_bytes()),
-        "source": {
-            **_base_pin()["source"],
-            "archive_sha256": _sha256(source.read_bytes()),
-            "members": {
-                role: {
-                    "path": members[role],
-                    "sha256": _sha256(source_payloads[role]),
-                }
-                for role in members
-            },
-        },
-        "wheel": {
-            **_base_pin()["wheel"],
-            "sha256": _sha256(wheel.read_bytes()),
-            "metadata_sha256": _sha256(metadata),
-            "wheel_sha256": _sha256(wheel_metadata),
-        },
+    pin["source"]["archive_sha256"] = _sha256(source.read_bytes())
+    pin["wheel"]["sha256"] = _sha256(wheel.read_bytes())
+    pin["source"]["members"] = {
+        role: {"path": path, "sha256": _sha256(source_payloads[role])}
+        for role, path in members.items()
     }
+    pin["wheel"].update(
+        metadata_sha256=_sha256(metadata), wheel_sha256=_sha256(wheel_metadata)
+    )
     pin_path = tmp_path / "pin.json"
     pin_path.write_text(json.dumps(pin), encoding="utf-8")
     return _WheelInputs(
         python_executable=python,
         wheel=wheel,
         source_archive=source,
-        adapter_source=adapter,
         pin_path=pin_path,
     )
 

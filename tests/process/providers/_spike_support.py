@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tarfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -18,8 +20,16 @@ class _WheelInputs(TypedDict):
     python_executable: Path
     wheel: Path
     source_archive: Path
-    adapter_source: Path
     pin_path: Path
+
+
+def _archive(path: Path, members: dict[str, bytes]) -> None:
+    with tarfile.open(path, mode="w:xz" if path.suffix == ".xz" else "w:gz") as archive:
+        for name, payload in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            info.mtime = 0
+            archive.addfile(info, BytesIO(payload))
 
 
 def _sha256(payload: bytes) -> str:

@@ -1,22 +1,20 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import math
-import tarfile
-from copy import deepcopy
-from io import BytesIO
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from benchmarks.tooling.providers.nauty import run_spike
 from tests.process.providers._spike_support import (
+    _archive,
     _ExpectedRunner,
     _request,
     _result,
     _run_expected,
     _runner,
+    _sha256,
 )
 from tools.command_runner import ToolCommandRequest, ToolCommandResult
 
@@ -50,74 +48,64 @@ def _labelg_output() -> bytes:
     ).encode()
 
 
-def RUN_SPIKE(**kwargs: Any) -> dict[str, Any]:  # noqa: N802
-    runner = kwargs.get("runner")
-    if not isinstance(runner, _ExpectedRunner):
-        return run_spike(cwd=PROJECT_ROOT, **kwargs)
-    pin = json.loads(Path(kwargs["pin_path"]).read_text(encoding="utf-8"))
-    geng = Path(kwargs["geng"])
-    labelg = Path(kwargs["labelg"])
-    timeout = float(kwargs.get("timeout_seconds", 5))
+def _run(
+    *,
+    geng: Path,
+    labelg: Path,
+    source_archive: Path,
+    pin_path: Path,
+    runner: _ExpectedRunner,
+) -> dict[str, Any]:
+    pin = json.loads(pin_path.read_text(encoding="utf-8"))
     canonical_input = (
         "\n".join(pin["canonicalization"]["input_graph6"]) + "\n"
     ).encode("ascii")
-    requests = (
+    requests = tuple(
         _request(
-            geng,
-            ("-help",),
+            executable,
+            arguments,
             environment={"LANG": "C", "LC_ALL": "C", "TZ": "UTC"},
             cwd=PROJECT_ROOT,
-            timeout_seconds=timeout,
-            stdout_limit_bytes=16_384,
+            timeout_seconds=5,
+            stdin_bytes=stdin,
+            stdout_limit_bytes=limit,
             stderr_limit_bytes=16_384,
-        ),
-        _request(
-            labelg,
-            ("-help",),
-            environment={"LANG": "C", "LC_ALL": "C", "TZ": "UTC"},
-            cwd=PROJECT_ROOT,
-            timeout_seconds=timeout,
-            stdout_limit_bytes=16_384,
-            stderr_limit_bytes=16_384,
-        ),
-        _request(
-            geng,
-            tuple(pin["reproduction"]["command"][1:]),
-            environment={"LANG": "C", "LC_ALL": "C", "TZ": "UTC"},
-            cwd=PROJECT_ROOT,
-            timeout_seconds=timeout,
-            stdout_limit_bytes=4096,
-            stderr_limit_bytes=16_384,
-        ),
-        _request(
-            labelg,
-            tuple(pin["canonicalization"]["command"][1:]),
-            environment={"LANG": "C", "LC_ALL": "C", "TZ": "UTC"},
-            cwd=PROJECT_ROOT,
-            timeout_seconds=timeout,
-            stdin_bytes=canonical_input,
-            stdout_limit_bytes=4096,
-            stderr_limit_bytes=16_384,
-        ),
+        )
+        for executable, arguments, stdin, limit in (
+            (geng, ("-help",), b"", 16_384),
+            (labelg, ("-help",), b"", 16_384),
+            (geng, tuple(pin["reproduction"]["command"][1:]), b"", 4096),
+            (
+                labelg,
+                tuple(pin["canonicalization"]["command"][1:]),
+                canonical_input,
+                4096,
+            ),
+        )
     )
     return _run_expected(
-        lambda: run_spike(cwd=PROJECT_ROOT, **kwargs), runner, requests
+        lambda: run_spike(
+            cwd=PROJECT_ROOT,
+            geng=geng,
+            labelg=labelg,
+            source_archive=source_archive,
+            pin_path=pin_path,
+            runner=runner,
+        ),
+        runner,
+        requests,
     )
 
 
 def _source_archive(tmp_path: Path) -> Path:
     archive_path = tmp_path / "nauty2_9_3.tar.gz"
-    copyright_notice = b"Licensed under the Apache License, Version 2.0 (the License)\n"
-    version_header = b"/* nauty version 2.9.3 */\n"
-    with tarfile.open(archive_path, mode="w:gz") as archive:
-        for name, payload in (
-            ("nauty2_9_3/COPYRIGHT", copyright_notice),
-            ("nauty2_9_3/gtools.h", version_header),
-        ):
-            info = tarfile.TarInfo(name)
-            info.size = len(payload)
-            info.mtime = 0
-            archive.addfile(info, BytesIO(payload))
+    _archive(
+        archive_path,
+        {
+            "nauty2_9_3/COPYRIGHT": b"Licensed under the Apache License, Version 2.0 (the License)\n",
+            "nauty2_9_3/gtools.h": b"/* nauty version 2.9.3 */\n",
+        },
+    )
     return archive_path
 
 
@@ -134,9 +122,7 @@ def _pin_file(tmp_path: Path, pin: dict[str, Any] | None = None) -> Path:
     payload = _base_pin() if pin is None else pin
     archive = tmp_path / "nauty2_9_3.tar.gz"
     if pin is None and archive.exists():
-        payload["archive_sha256"] = (
-            "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()
-        )
+        payload["archive_sha256"] = _sha256(archive.read_bytes())
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
 
@@ -156,7 +142,7 @@ def test_spike_records_exact_reproduction_and_defers_production(
     archive = _source_archive(tmp_path)
     geng, labelg = _files(tmp_path)
 
-    report = RUN_SPIKE(
+    report = _run(
         geng=geng,
         labelg=labelg,
         source_archive=archive,
@@ -184,7 +170,9 @@ def test_absent_explicit_executable_is_an_isolated_non_conclusion(
     archive = _source_archive(tmp_path)
     _geng, labelg = _files(tmp_path)
 
-    report = RUN_SPIKE(
+    report = run_spike(
+        cwd=PROJECT_ROOT,
+        runner=_runner([]),
         geng=tmp_path / "absent-geng",
         labelg=labelg,
         source_archive=archive,
@@ -209,7 +197,9 @@ def test_source_version_mismatch_fails_closed_before_execution(
     archive = _source_archive(tmp_path)
     geng, labelg = _files(tmp_path)
 
-    report = RUN_SPIKE(
+    report = run_spike(
+        cwd=PROJECT_ROOT,
+        runner=_runner([]),
         geng=geng,
         labelg=labelg,
         source_archive=archive,
@@ -220,25 +210,14 @@ def test_source_version_mismatch_fails_closed_before_execution(
     assert report["diagnostic"]["code"] == "SOURCE_VERSION_MISMATCH"
 
 
-def test_invalid_timeout_fails_before_provider_inspection(tmp_path: Path) -> None:
-    report = RUN_SPIKE(
-        geng=tmp_path / "absent-geng",
-        labelg=tmp_path / "absent-labelg",
-        source_archive=tmp_path / "absent-nauty.tar.gz",
-        timeout_seconds=0,
-    )
-
-    assert report["status"] == "ERROR"
-    assert report["conclusion"] == "NO_CONCLUSION"
-    assert report["diagnostic"]["code"] == "INVALID_TIMEOUT"
-
-
-@pytest.mark.parametrize("timeout_seconds", [math.inf, math.nan])
-def test_nonfinite_timeout_fails_before_provider_inspection(
+@pytest.mark.parametrize("timeout_seconds", [0, math.inf, math.nan])
+def test_invalid_timeout_fails_before_provider_inspection(
     tmp_path: Path,
     timeout_seconds: float,
 ) -> None:
-    report = RUN_SPIKE(
+    report = run_spike(
+        cwd=PROJECT_ROOT,
+        runner=_runner([]),
         geng=tmp_path / "absent-geng",
         labelg=tmp_path / "absent-labelg",
         source_archive=tmp_path / "absent-nauty.tar.gz",
@@ -251,10 +230,12 @@ def test_nonfinite_timeout_fails_before_provider_inspection(
 
 
 def test_malformed_nested_pin_fails_as_json_safe_non_conclusion(tmp_path: Path) -> None:
-    pin = deepcopy(_base_pin())
+    pin = _base_pin()
     pin["reproduction"] = {"command": ["geng", "-q", "4"]}
 
-    report = RUN_SPIKE(
+    report = run_spike(
+        cwd=PROJECT_ROOT,
+        runner=_runner([]),
         geng=tmp_path / "absent-geng",
         labelg=tmp_path / "absent-labelg",
         source_archive=tmp_path / "absent-nauty.tar.gz",
@@ -269,12 +250,12 @@ def test_malformed_nested_pin_fails_as_json_safe_non_conclusion(tmp_path: Path) 
 def test_spike_executes_the_command_profile_recorded_by_the_pin(tmp_path: Path) -> None:
     archive = _source_archive(tmp_path)
     geng, labelg = _files(tmp_path)
-    pin = deepcopy(_base_pin())
-    pin["archive_sha256"] = "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()
+    pin = _base_pin()
+    pin["archive_sha256"] = _sha256(archive.read_bytes())
     pin["reproduction"]["command"] = ["geng", "--frozen-profile", "4"]
     runner = _runner(_successful_outcomes())
 
-    report = RUN_SPIKE(
+    report = _run(
         geng=geng,
         labelg=labelg,
         source_archive=archive,
@@ -301,7 +282,7 @@ def test_changed_executable_digest_rejects_the_success_report(tmp_path: Path) ->
 
     runner.on_call = mutate_after_last_call
 
-    report = RUN_SPIKE(
+    report = _run(
         geng=geng,
         labelg=labelg,
         source_archive=archive,
@@ -323,7 +304,7 @@ def test_malformed_generation_output_is_not_a_partial_result(tmp_path: Path) -> 
         _result(stdout=b"not-graph6\n"),
     ]
 
-    report = RUN_SPIKE(
+    report = _run(
         geng=geng,
         labelg=labelg,
         source_archive=archive,
@@ -341,14 +322,14 @@ def test_timeout_and_crash_remain_distinct_non_conclusions(tmp_path: Path) -> No
     geng, labelg = _files(tmp_path)
     pin_path = _pin_file(tmp_path)
 
-    timed_out = RUN_SPIKE(
+    timed_out = _run(
         geng=geng,
         labelg=labelg,
         source_archive=archive,
         runner=_runner([_result(timed_out=True)]),
         pin_path=pin_path,
     )
-    crashed = RUN_SPIKE(
+    crashed = _run(
         geng=geng,
         labelg=labelg,
         source_archive=archive,

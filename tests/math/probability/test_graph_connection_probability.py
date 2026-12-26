@@ -42,6 +42,16 @@ def test_operation_preserves_the_complete_triangle_ledger() -> None:
     )
     assert result.connection_probability.as_fraction() == Fraction(5, 8)
     assert result.visited_states == 8
+    assert [s.state_index for s in result.states if s.terminals_connected] == [
+        2,
+        3,
+        5,
+        6,
+        7,
+    ]
+    assert [s.state_probability.as_fraction() for s in result.states] == [
+        Fraction(1, 8)
+    ] * 8
     assert reparsed == result
     assert result.source.graph == request.graph
     assert verify_graph_connection_probability(reparsed)

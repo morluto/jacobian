@@ -56,24 +56,25 @@ def _probability(result: DirectedBondConnectionProbabilityResult) -> Fraction:
     return result.connection_probability.as_fraction()
 
 
-def test_single_directed_arc_has_its_open_probability() -> None:
+@pytest.mark.parametrize(("size", "u", "v"), [(2, 0, 1), (17, 3, 16), (100, 63, 64)])
+def test_single_directed_arc_has_its_open_probability(
+    size: int, u: int, v: int
+) -> None:
     result = _directed_bond_connection_probability(
         _request(
-            vertex_count=2,
-            arcs=((0, 1),),
+            vertex_count=size,
+            arcs=((u, v),),
             probabilities=(Fraction(2, 7),),
-            source=0,
-            target=1,
+            source=u,
+            target=v,
         )
     )
-
     assert _probability(result) == Fraction(2, 7)
     assert result.visited_states == 2
-    assert tuple(state.open_arcs for state in result.states) == ((), ((0, 1),))
-    assert tuple(state.source_reaches_target for state in result.states) == (
-        False,
-        True,
-    )
+    assert [
+        (r.open_arcs, r.source_reaches_target, r.state_probability.as_fraction())
+        for r in result.states
+    ] == [((), False, Fraction(5, 7)), (((u, v),), True, Fraction(2, 7))]
 
 
 def test_reverse_arc_does_not_create_forward_directed_connection() -> None:
@@ -89,20 +90,6 @@ def test_reverse_arc_does_not_create_forward_directed_connection() -> None:
 
     assert _probability(result) == 0
     assert all(not state.source_reaches_target for state in result.states)
-
-
-def test_two_arc_directed_series_multiplies_exact_probabilities() -> None:
-    result = _directed_bond_connection_probability(
-        _request(
-            vertex_count=3,
-            arcs=((0, 1), (1, 2)),
-            probabilities=(Fraction(2, 3), Fraction(3, 5)),
-            source=0,
-            target=2,
-        )
-    )
-
-    assert _probability(result) == Fraction(2, 5)
 
 
 def test_independent_directed_routes_use_exact_union_mass() -> None:
@@ -173,113 +160,9 @@ def test_component_order_is_canonical_and_does_not_change_result() -> None:
 
     expected = _directed_bond_connection_probability(canonical)
     actual = _directed_bond_connection_probability(permuted)
+    assert _probability(actual) == Fraction(2, 5)
     assert actual == expected
     assert actual.source.graph.edges == ((0, 1), (1, 2))
-
-
-def test_sparse_graph_above_sixteen_vertices_is_admitted() -> None:
-    """The derived work budget, not a fixed vertex ceiling, bounds vertices."""
-    result = _directed_bond_connection_probability(
-        _request(
-            vertex_count=17,
-            arcs=((3, 16),),
-            probabilities=(Fraction(2, 7),),
-            source=3,
-            target=16,
-        )
-    )
-
-    assert _probability(result) == Fraction(2, 7)
-    assert result.visited_states == 2
-
-
-def test_edgeless_graph_above_the_shared_vertex_cap_is_admitted() -> None:
-    """A 257-vertex edgeless source stays inside the derived work budget."""
-    result = _directed_bond_connection_probability(
-        _request(vertex_count=257, arcs=(), probabilities=(), source=0, target=1)
-    )
-
-    assert _probability(result) == 0
-    assert result.arc_count == 0
-    assert result.visited_states == 1
-
-
-def test_single_arc_above_the_shared_vertex_cap_is_admitted() -> None:
-    """Sparse sources above 64 vertices are not rejected by the shared graph."""
-    result = _directed_bond_connection_probability(
-        _request(
-            vertex_count=100,
-            arcs=((63, 64),),
-            probabilities=(Fraction(2, 7),),
-            source=63,
-            target=64,
-        )
-    )
-
-    assert _probability(result) == Fraction(2, 7)
-    assert result.visited_states == 2
-
-
-def test_edgeless_graph_has_exact_zero_connection_probability() -> None:
-    """Zero arcs keep the complete single-state ledger with probability zero."""
-    result = _directed_bond_connection_probability(
-        _request(vertex_count=2, arcs=(), probabilities=(), source=0, target=1)
-    )
-
-    assert _probability(result) == 0
-    assert result.arc_count == 0
-    assert result.visited_states == 1
-    assert tuple(state.open_arcs for state in result.states) == ((),)
-    assert tuple(state.source_reaches_target for state in result.states) == (False,)
-    assert tuple(state.state_probability.as_fraction() for state in result.states) == (
-        Fraction(1),
-    )
-
-
-def test_ledger_estimate_bounds_subset_numerator_growth_not_per_state_maxima() -> None:
-    """A tall-numerator chain is charged by subset occurrence, not per state."""
-    denominator = int("9" * 90)
-    probability = Fraction(denominator - 1, denominator)
-    arcs = tuple((index, index + 1) for index in range(12))
-    result = _directed_bond_connection_probability(
-        _request(
-            vertex_count=13,
-            arcs=arcs,
-            probabilities=(probability,) * len(arcs),
-            source=0,
-            target=12,
-        )
-    )
-
-    assert _probability(result) == probability**12
-    assert result.visited_states == 4096
-
-
-def test_probability_bound_rejects_thirteenth_arc_before_enumeration() -> None:
-    arcs = tuple((index, index + 1) for index in range(13))
-    with pytest.raises(ValidationError):
-        _request(
-            vertex_count=14,
-            arcs=arcs,
-            probabilities=(Fraction(1, 2),) * len(arcs),
-            source=0,
-            target=13,
-        )
-
-
-def test_logical_work_bound_covers_one_producer_pass() -> None:
-    """The 12-arc envelope charges its one subset-enumeration pass."""
-    per_state_kernel_work = (
-        6 * MAX_DIRECTED_BOND_RELIABILITY_ARCS
-        + 4 * MAX_DIRECTED_BOND_RELIABILITY_RELEVANT_VERTICES
-    )
-    per_state_record_work = MAX_DIRECTED_BOND_RELIABILITY_ARCS + 3
-
-    assert (
-        MAX_DIRECTED_BOND_RELIABILITY_STATES
-        * (per_state_kernel_work + per_state_record_work)
-        + 8
-    ) == MAX_DIRECTED_BOND_RELIABILITY_LOGICAL_WORK
 
 
 def test_successful_compute_enumerates_each_arc_subset_once(
@@ -307,7 +190,9 @@ def test_successful_compute_enumerates_each_arc_subset_once(
         return original(**kwargs)
 
     monkeypatch.setattr(reliability_module, "_directed_path_exists", counted)
-    _directed_bond_connection_probability(request)
+    assert _probability(_directed_bond_connection_probability(request)) == Fraction(
+        7, 16
+    )
 
     assert call_count == 1 << len(request.graph.edges)
 
@@ -324,7 +209,16 @@ def test_large_exact_probability_products_are_not_rejected_by_json_size() -> Non
         target=12,
     )
     result = _directed_bond_connection_probability(request)
-    assert result.connection_probability.as_fraction() == large_probability ** len(arcs)
+    assert result.visited_states == 4096
+    assert (
+        result.states[0].state_probability.as_fraction()
+        == (1 - large_probability) ** 12
+    )
+    assert (
+        result.states[-1].state_probability.as_fraction()
+        == _probability(result)
+        == large_probability**12
+    )
 
 
 def test_zero_and_one_probabilities_keep_complete_state_convention() -> None:
@@ -342,85 +236,58 @@ def test_zero_and_one_probabilities_keep_complete_state_convention() -> None:
     assert result.visited_states == 4
     assert tuple(state.state_index for state in result.states) == (0, 1, 2, 3)
 
-
-def test_edgeless_million_vertex_request_matches_small_equivalent() -> None:
-    """Sparse admission prices executed work, not the declared index space."""
-
-    large = _directed_bond_connection_probability(
-        _request(
-            vertex_count=1_000_000,
-            arcs=(),
-            probabilities=(),
-            source=0,
-            target=999_999,
-        )
-    )
-    small = _directed_bond_connection_probability(
-        _request(vertex_count=2, arcs=(), probabilities=(), source=0, target=1)
-    )
-
-    assert _probability(large) == _probability(small) == 0
-    assert [
-        (
-            state.state_index,
-            state.open_arcs,
-            state.source_reaches_target,
-            state.state_probability.as_fraction(),
-        )
-        for state in large.states
-    ] == [
-        (
-            state.state_index,
-            state.open_arcs,
-            state.source_reaches_target,
-            state.state_probability.as_fraction(),
-        )
-        for state in small.states
+    assert [s.state_probability.as_fraction() for s in result.states] == [0, 1, 0, 0]
+    assert [s.source_reaches_target for s in result.states] == [
+        False,
+        False,
+        False,
+        True,
     ]
-    replay = DirectedBondConnectionProbabilityResult.model_validate_json(
-        large.model_dump_json()
-    )
-    assert replay == large
 
 
-def test_edgeless_source_at_the_declared_vertex_bound_stays_exact() -> None:
-    """Sparse admission materializes terminals, not every declared vertex."""
-
+@pytest.mark.parametrize(
+    "size", [2, 257, 1_000_000, MAX_DIRECTED_BOND_RELIABILITY_DECLARED_VERTICES]
+)
+def test_edgeless_graph_preserves_one_state_and_declared_size(size: int) -> None:
     result = _directed_bond_connection_probability(
         _request(
-            vertex_count=MAX_DIRECTED_BOND_RELIABILITY_DECLARED_VERTICES,
-            arcs=(),
-            probabilities=(),
-            source=0,
-            target=MAX_DIRECTED_BOND_RELIABILITY_DECLARED_VERTICES - 1,
+            vertex_count=size, arcs=(), probabilities=(), source=0, target=size - 1
         )
     )
-
+    assert result.source.graph.vertex_count == size
     assert _probability(result) == 0
     assert result.arc_count == 0
     assert result.visited_states == 1
-    assert tuple(state.source_reaches_target for state in result.states) == (False,)
-    replay = DirectedBondConnectionProbabilityResult.model_validate_json(
-        result.model_dump_json()
+    assert [
+        (
+            s.state_index,
+            s.open_arcs,
+            s.source_reaches_target,
+            s.state_probability.as_fraction(),
+        )
+        for s in result.states
+    ] == [(0, (), False, Fraction(1))]
+    assert (
+        DirectedBondConnectionProbabilityResult.model_validate_json(
+            result.model_dump_json()
+        )
+        == result
     )
-    assert replay == result
 
 
-def test_dense_source_at_the_relevant_vertex_bound_is_admitted() -> None:
-    """Twelve disjoint arcs plus outside terminals fill the relevant set."""
-
+def test_disjoint_arcs_and_outside_terminals_fill_the_work_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     arcs = tuple((2 * index, 2 * index + 1) for index in range(12))
     vertex_count = MAX_DIRECTED_BOND_RELIABILITY_RELEVANT_VERTICES
-    result = _directed_bond_connection_probability(
-        _request(
-            vertex_count=vertex_count,
-            arcs=arcs,
-            probabilities=(Fraction(1, 2),) * len(arcs),
-            source=vertex_count - 2,
-            target=vertex_count - 1,
-        )
+    request = _request(
+        vertex_count=vertex_count,
+        arcs=arcs,
+        probabilities=(Fraction(1, 2),) * len(arcs),
+        source=vertex_count - 2,
+        target=vertex_count - 1,
     )
-
+    result = _directed_bond_connection_probability(request)
     assert result.arc_count == MAX_DIRECTED_BOND_RELIABILITY_ARCS
     assert result.visited_states == MAX_DIRECTED_BOND_RELIABILITY_STATES
     assert all(not state.source_reaches_target for state in result.states)
@@ -429,6 +296,13 @@ def test_dense_source_at_the_relevant_vertex_bound_is_admitted() -> None:
         result.model_dump_json()
     )
     assert replay == result
+    monkeypatch.setattr(
+        import_module("jacobian.math.probability._directed_bond_reliability"),
+        "MAX_DIRECTED_BOND_RELIABILITY_LOGICAL_WORK",
+        MAX_DIRECTED_BOND_RELIABILITY_LOGICAL_WORK - 1,
+    )
+    with pytest.raises(OperationDomainValidationError, match="work budget"):
+        _directed_bond_connection_probability(request)
 
 
 def test_declared_vertex_admission_rejects_one_past_the_label_bound() -> None:

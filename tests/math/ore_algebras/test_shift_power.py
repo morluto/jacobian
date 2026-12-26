@@ -25,27 +25,7 @@ def _rf(value: int) -> RationalFunction:
 
 
 def _rf_polynomial(terms: tuple[tuple[int, int], ...]) -> RationalFunction:
-    return RationalFunction.model_validate(
-        {
-            "domain": "QQ",
-            "variables": ["n"],
-            "numerator": {
-                "terms": [
-                    {
-                        "coefficient": {"num": coefficient, "den": 1},
-                        "exponents": [degree],
-                    }
-                    for coefficient, degree in sorted(
-                        terms, key=lambda term: term[1], reverse=True
-                    )
-                    if coefficient
-                ]
-            },
-            "denominator": {
-                "terms": [{"coefficient": {"num": 1, "den": 1}, "exponents": [0]}]
-            },
-        }
-    )
+    return _rational_rf(tuple((c, d) for c, d in terms if c), ((1, 0),))
 
 
 def _rational_rf(
@@ -83,25 +63,12 @@ def _operator(*terms: tuple[int, int]) -> ShiftOreOperator:
     )
 
 
-def test_binomial_power_matches_independent_dictionary_oracle_and_prefix_action() -> (
-    None
-):
+def test_binomial_power_and_prefix_action() -> None:
     base = _operator((0, 1), (1, 1))
     result = shift_operator_power(base, 3)
 
-    oracle: dict[int, Fraction] = {0: Fraction(1)}
-    for _ in range(3):
-        updated: dict[int, Fraction] = {}
-        for exponent, coefficient in oracle.items():
-            updated[exponent] = updated.get(exponent, Fraction(0)) + coefficient
-            updated[exponent + 1] = updated.get(exponent + 1, Fraction(0)) + coefficient
-        oracle = {exponent: value for exponent, value in updated.items() if value}
-
-    observed = {
-        term.exponent: term.coefficient.numerator.terms[0].coefficient.as_fraction()
-        for term in result.power.terms
-    }
-    assert observed == oracle == {0: 1, 1: 3, 2: 3, 3: 1}
+    assert (result.operator, result.exponent) == (base, 3)
+    assert result.power == _operator((0, 1), (1, 3), (2, 3), (3, 1))
 
     geometric = FiniteRationalSequence(
         values=tuple(
@@ -138,18 +105,11 @@ def test_variable_coefficient_power_preflights_and_preserves_shift_commutation()
     )
 
     square = shift_operator_power(base, 2).power
-    oracle = {
-        term.exponent: {
-            poly_term.exponents[0]: poly_term.coefficient.as_fraction()
-            for poly_term in term.coefficient.numerator.terms
-        }
-        for term in square.terms
-    }
-    assert oracle == {
-        0: {2: Fraction(1)},
-        1: {1: Fraction(2), 0: Fraction(1)},
-        2: {0: Fraction(1)},
-    }
+    assert [(term.exponent, term.coefficient) for term in square.terms] == [
+        (0, _rf_polynomial(((1, 2),))),
+        (1, _rf_polynomial(((2, 1), (1, 0)))),
+        (2, _rf(1)),
+    ]
 
 
 def test_rational_function_coefficients_require_a_proved_whole_power_envelope() -> None:
@@ -221,4 +181,6 @@ def test_final_power_term_bound_uses_coefficient_carrier() -> None:
     result = shift_operator_power(base, 2).power
 
     assert len(result.terms) == 1
-    assert len(result.terms[0].coefficient.numerator.terms) == 17
+    assert result.terms[0].coefficient == _rf_polynomial(
+        tuple((9 - abs(i - 8), i) for i in range(17))
+    )

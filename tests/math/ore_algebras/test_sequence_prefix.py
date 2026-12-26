@@ -15,7 +15,6 @@ from jacobian.math.ore_algebras._models import ShiftOreOperator
 from jacobian.math.ore_algebras.operations import (
     shift_operator_apply_to_sequence_prefix,
 )
-from jacobian.math.polynomials.values import RationalFunction, SparseRationalPolynomial
 
 
 def _rf(
@@ -55,27 +54,6 @@ def _operator(terms: tuple[tuple[int, dict[str, object]], ...]) -> ShiftOreOpera
                 for exponent, coefficient in terms
             ],
         }
-    )
-
-
-def _independent_poly_eval(
-    polynomial: SparseRationalPolynomial, index: int
-) -> Fraction:
-    # Deliberately use the public coefficient payload and direct powers rather
-    # than the Ore kernel's private polynomial/evaluation helpers.
-    return sum(
-        (
-            Fraction(term.coefficient.num, term.coefficient.den)
-            * index ** term.exponents[0]
-            for term in polynomial.terms
-        ),
-        Fraction(0),
-    )
-
-
-def _independent_rf_eval(function: RationalFunction, index: int) -> Fraction:
-    return _independent_poly_eval(function.numerator, index) / _independent_poly_eval(
-        function.denominator, index
     )
 
 
@@ -131,21 +109,23 @@ def test_variable_coefficient_residual_uses_direct_rational_evaluation() -> None
     source = _sequence((2, 5, -1, 7, 9))
     result = shift_operator_apply_to_sequence_prefix(op, -2, source)
 
+    assert result.operator == op
+    assert [row.index for row in result.residuals] == [-2, -1, 0, 1]
     for offset, row in enumerate(result.residuals):
-        index = -2 + offset
-        expected = sum(
+        n = row.index
+        a, b = source.values[offset : offset + 2]
+        first, second = -n * a.as_fraction(), (n + 1) * b.as_fraction()
+        assert row.residual.as_fraction() == first + second
+        assert [
             (
-                _independent_rf_eval(term.coefficient, index)
-                * source.values[offset + term.exponent].as_fraction()
-                for term in op.terms
-            ),
-            Fraction(0),
-        )
-        assert row.residual.as_fraction() == expected
-        for contribution, term in zip(row.contributions, op.terms, strict=True):
-            assert contribution.coefficient.as_fraction() == _independent_rf_eval(
-                term.coefficient, index
+                c.exponent,
+                c.sequence_index,
+                c.coefficient.as_fraction(),
+                c.sequence_value,
+                c.value.as_fraction(),
             )
+            for c in row.contributions
+        ] == [(0, n, Fraction(-n), a, first), (1, n + 1, Fraction(n + 1), b, second)]
 
 
 def test_rational_coefficient_and_sequence_values_remain_exact() -> None:
@@ -174,7 +154,10 @@ def test_coefficient_pole_excludes_whole_index_and_tail_is_explicit() -> None:
     )
     result = shift_operator_apply_to_sequence_prefix(op, 0, _sequence((3, 4, 5, 6)))
 
-    assert [row.index for row in result.residuals] == [0, 2]
+    assert [(row.index, row.residual.as_fraction()) for row in result.residuals] == [
+        (0, Fraction(1)),
+        (2, Fraction(11)),
+    ]
     assert [(item.index, item.exponents) for item in result.coefficient_poles] == [
         (1, (0,))
     ]
@@ -202,22 +185,27 @@ def test_empty_operator_prefix_charges_each_residual_row_once(
     assert all(row.residual.as_fraction() == 0 for row in result.residuals)
 
 
-def test_work_admission_precedes_coefficient_evaluation(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "limit,reason",
+    [
+        ("MAX_SHIFT_PREFIX_EVALUATION_CELLS", "work"),
+        ("MAX_SHIFT_PREFIX_OUTPUT_WEIGHT", "output"),
+    ],
+)
+def test_admission_precedes_coefficient_evaluation(
+    monkeypatch: pytest.MonkeyPatch, limit: str, reason: str
 ) -> None:
-    monkeypatch.setattr(operations, "MAX_SHIFT_PREFIX_EVALUATION_CELLS", 0)
+    monkeypatch.setattr(operations, limit, 0)
 
     def fail(*args: object, **kwargs: object) -> NoReturn:
-        raise AssertionError("coefficient evaluation must follow admission")
+        pytest.fail("coefficient evaluation preceded admission")
 
     monkeypatch.setattr(operations, "_evaluate_rational_polynomial_at", fail)
-    with pytest.raises(OperationResourceAdmissionError) as exc_info:
+    with pytest.raises(OperationResourceAdmissionError) as error:
         shift_operator_apply_to_sequence_prefix(
-            _operator(((0, _rf(((1, 1),))),)),
-            0,
-            _sequence((1, 2)),
+            _operator(((0, _rf(((1, 1), (1, 0)))),)), 0, _sequence((1, 2))
         )
-    assert exc_info.value.errors()[0]["type"] == "ore_algebra.shift_prefix_work"
+    assert error.value.errors()[0]["type"] == f"ore_algebra.shift_prefix_{reason}"
 
 
 def test_start_index_is_explicit_and_bounded() -> None:
@@ -233,21 +221,3 @@ def test_prefix_edge_admits_last_stored_index() -> None:
 
     assert [row.index for row in result.residuals] == [100_000]
     assert result.right_boundary_indices == ()
-
-
-def test_output_admission_precedes_coefficient_evaluation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(operations, "MAX_SHIFT_PREFIX_OUTPUT_WEIGHT", 0)
-
-    def fail(*args: object, **kwargs: object) -> NoReturn:
-        raise AssertionError("coefficient evaluation must follow output admission")
-
-    monkeypatch.setattr(operations, "_evaluate_rational_polynomial_at", fail)
-    with pytest.raises(OperationResourceAdmissionError) as exc_info:
-        shift_operator_apply_to_sequence_prefix(
-            _operator(((0, _rf(((1, 0),))),)),
-            0,
-            _sequence((1,)),
-        )
-    assert exc_info.value.errors()[0]["type"] == "ore_algebra.shift_prefix_output"

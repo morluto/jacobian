@@ -1,7 +1,5 @@
 """Tests for exact shift Ore-operator multiplication."""
 
-from fractions import Fraction
-
 import pytest
 from pydantic import ValidationError
 
@@ -12,7 +10,10 @@ from jacobian.catalog.models import (
 from jacobian.math.ore_algebras._models import (
     ShiftOreOperator,
 )
-from jacobian.math.ore_algebras.operations import shift_operator_multiply
+from jacobian.math.ore_algebras.operations import (
+    shift_operator_add,
+    shift_operator_multiply,
+)
 from jacobian.math.polynomials.rational_functions.values import RationalFunctionMap
 from jacobian.math.polynomials.values import (
     RationalFunction,
@@ -58,22 +59,8 @@ def _degree_rf(degree: int, constant: int = 1) -> RationalFunction:
     return _rf(((1, 0),), ((1, degree), (constant, 0)))
 
 
-def _product_num(
-    operator: ShiftOreOperator,
-) -> tuple[tuple[int, tuple[tuple[int, Fraction], ...]], ...]:
-    rows = []
-    for term in operator.terms:
-        num = tuple(
-            (t.exponents[0], t.coefficient.as_fraction())
-            for t in term.coefficient.numerator.terms
-        )
-        rows.append((term.exponent, num))
-    return tuple(rows)
-
-
 ONE = _rf(((1, 0),))
 N = _rf(((1, 1),))
-RfPair = tuple[dict[int, Fraction], dict[int, Fraction]]
 
 
 def _shift() -> ShiftOreOperator:
@@ -83,9 +70,7 @@ def _shift() -> ShiftOreOperator:
 class TestShiftMultiplyKnownAnswers:
     def test_shift_times_coordinate(self) -> None:
         result = shift_operator_multiply(_shift(), _op(((0, N),)))
-        assert _product_num(result.product) == (
-            (1, ((1, Fraction(1)), (0, Fraction(1)))),
-        )
+        assert result.product == _op(((1, _rf(((1, 1), (1, 0)))),))
         assert len(result.ledger) == 1
         row = result.ledger[0]
         assert (row.left_exponent, row.right_exponent, row.result_exponent) == (1, 0, 1)
@@ -93,13 +78,11 @@ class TestShiftMultiplyKnownAnswers:
     def test_shift_squared_times_coordinate(self) -> None:
         square = shift_operator_multiply(_shift(), _shift()).product
         result = shift_operator_multiply(square, _op(((0, N),)))
-        assert _product_num(result.product) == (
-            (2, ((1, Fraction(1)), (0, Fraction(2)))),
-        )
+        assert result.product == _op(((2, _rf(((1, 1), (2, 0)))),))
 
     def test_coordinate_times_shift(self) -> None:
         result = shift_operator_multiply(_op(((0, N),)), _shift())
-        assert _product_num(result.product) == ((1, ((1, Fraction(1)),)),)
+        assert result.product == _op(((1, N),))
 
     def test_identity_and_zero_boundaries(self) -> None:
         identity = _op(((0, ONE),))
@@ -114,7 +97,7 @@ class TestShiftMultiplyKnownAnswers:
     def test_scalar_left_multiple(self) -> None:
         two = _rf(((2, 0),))
         result = shift_operator_multiply(_op(((0, two),)), _shift())
-        assert _product_num(result.product) == ((1, ((0, Fraction(2)),)),)
+        assert result.product == _op(((1, two),))
 
 
 class TestShiftMultiplyInvariants:
@@ -135,67 +118,44 @@ class TestShiftMultiplyInvariants:
         second = shift_operator_multiply(
             left, shift_operator_multiply(middle, right).product
         ).product
-        assert _product_num(first) == _product_num(second)
+        assert first == second
 
     def test_distributivity_over_addition(self) -> None:
-        from jacobian.math.ore_algebras.operations import (
-            _decode_rf,
-            _encode_rf,
-            _rf_add,
-        )
-
         left, middle, _ = self._fixture_operators()
-        summed_terms: dict[int, RfPair] = {}
-        for term in (*left.terms, *middle.terms):
-            decoded = _decode_rf(term.coefficient)
-            if term.exponent in summed_terms:
-                summed_terms[term.exponent] = _rf_add(
-                    summed_terms[term.exponent], decoded
-                )
-            else:
-                summed_terms[term.exponent] = decoded
-        total = _op(
-            tuple(
-                (exponent, _encode_rf(value))
-                for exponent, value in sorted(summed_terms.items())
-            )
-        )
+        total = shift_operator_add(left, middle).sum
         right = _op(((0, N),))
-        direct = _product_num(shift_operator_multiply(total, right).product)
         first = shift_operator_multiply(left, right).product
         second = shift_operator_multiply(middle, right).product
-        replay: dict[int, RfPair] = {}
-        for term in (*first.terms, *second.terms):
-            decoded = _decode_rf(term.coefficient)
-            if term.exponent in replay:
-                replay[term.exponent] = _rf_add(replay[term.exponent], decoded)
-            else:
-                replay[term.exponent] = decoded
-        combined = _op(
-            tuple(
-                (exponent, _encode_rf(value))
-                for exponent, value in sorted(replay.items())
-            )
+        assert (
+            shift_operator_multiply(total, right).product
+            == shift_operator_add(first, second).sum
         )
-        assert direct == _product_num(combined)
 
     def test_ledger_replays_product(self) -> None:
-        from jacobian.math.ore_algebras.operations import _decode_rf, _rf_add
-
-        left, middle, _ = self._fixture_operators()
-        result = shift_operator_multiply(left, middle)
-        replay: dict[int, RfPair] = {}
-        for row in result.ledger:
-            decoded = _decode_rf(row.contribution)
-            assert row.result_exponent == row.left_exponent + row.right_exponent
-            if row.result_exponent in replay:
-                replay[row.result_exponent] = _rf_add(
-                    replay[row.result_exponent], decoded
-                )
-            else:
-                replay[row.result_exponent] = decoded
-        for term in result.product.terms:
-            assert _decode_rf(term.coefficient) == replay[term.exponent]
+        # (n+S)(n-1+S) has two contributions to S. Only the
+        # right coefficient paired with S shifts by one.
+        left = _op(((0, N), (1, ONE)))
+        previous = _rf(((1, 1), (-1, 0)))
+        right = _op(((0, previous), (1, ONE)))
+        result = shift_operator_multiply(left, right)
+        assert (result.left, result.right) == (left, right)
+        falling = _rf(((1, 2), (-1, 1)))
+        assert [
+            (
+                r.left_exponent,
+                r.right_exponent,
+                r.result_exponent,
+                r.shifted_coefficient,
+                r.contribution,
+            )
+            for r in result.ledger
+        ] == [
+            (0, 0, 0, previous, falling),
+            (0, 1, 1, ONE, N),
+            (1, 0, 1, N, N),
+            (1, 1, 2, ONE, ONE),
+        ]
+        assert result.product == _op(((0, falling), (1, _rf(((2, 1),))), (2, ONE)))
 
 
 class TestShiftMultiplyAdmission:
@@ -230,51 +190,26 @@ class TestShiftMultiplyAdmission:
         with pytest.raises(OperationDomainValidationError):
             shift_operator_multiply(_op(((0, wide),)), _op(((0, ONE),)))
 
-    def test_accumulated_degree_over_128_is_rejected_before_ledger(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("reason", ["degree", "coefficient_digits"])
+    def test_resource_rejection_precedes_ledger(
+        self, monkeypatch: pytest.MonkeyPatch, reason: str
     ) -> None:
         from jacobian.math.ore_algebras._models import ShiftMultiplyLedgerRow
 
-        left_coefficient = _degree_rf(64, 1)
-        right_coefficient = _degree_rf(64, 2)
-        left = _op(((0, left_coefficient), (1, left_coefficient)))
-        right = _op(((0, right_coefficient), (1, right_coefficient)))
+        if reason == "degree":
+            a, b = _degree_rf(64, 1), _degree_rf(64, 2)
+            left, right = _op(((0, a), (1, a))), _op(((0, b), (1, b)))
+        else:
+            high = _rf(((10**63, 64), (1, 0)))
+            left, right = _op(((16, high),)), _op(((0, high),))
 
-        def fail_ledger_construction(*args: object, **kwargs: object) -> object:
-            raise AssertionError("ledger construction must follow degree admission")
+        def forbidden(*args: object, **kwargs: object) -> None:
+            pytest.fail("ledger construction preceded resource admission")
 
-        monkeypatch.setattr(
-            ShiftMultiplyLedgerRow,
-            "model_construct",
-            fail_ledger_construction,
-        )
-        with pytest.raises(OperationResourceAdmissionError) as exc_info:
+        monkeypatch.setattr(ShiftMultiplyLedgerRow, "model_construct", forbidden)
+        with pytest.raises(OperationResourceAdmissionError) as error:
             shift_operator_multiply(left, right)
-        assert exc_info.value.errors()[0]["type"] == "ore_algebra.shift_product_degree"
-
-    def test_shifted_coefficient_height_is_rejected_before_ledger(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from jacobian.math.ore_algebras._models import ShiftMultiplyLedgerRow
-
-        high_digit_coefficient = _rf(((10**63, 64), (1, 0)))
-        left = _op(((16, high_digit_coefficient),))
-        right = _op(((0, high_digit_coefficient),))
-
-        def fail_ledger_construction(*args: object, **kwargs: object) -> object:
-            raise AssertionError("ledger construction must follow height admission")
-
-        monkeypatch.setattr(
-            ShiftMultiplyLedgerRow,
-            "model_construct",
-            fail_ledger_construction,
-        )
-        with pytest.raises(OperationResourceAdmissionError) as exc_info:
-            shift_operator_multiply(left, right)
-        assert (
-            exc_info.value.errors()[0]["type"]
-            == "ore_algebra.shift_product_coefficient_digits"
-        )
+        assert error.value.errors()[0]["type"] == f"ore_algebra.shift_product_{reason}"
 
     def test_exact_littlewood_self_product_at_128_digits_is_admitted(self) -> None:
         signs = "--++--+-+-++-++--+--+-++++++-+-+++-----++---+-+-++---------+-+--"
@@ -309,16 +244,7 @@ class TestShiftMultiplyAdmission:
             _op(((1, ONE), (0, ONE)))
 
     def test_zero_coefficient_term_rejected(self) -> None:
-        zero_rf = RationalFunction.model_validate(
-            {
-                "domain": "QQ",
-                "variables": ["n"],
-                "numerator": {"terms": []},
-                "denominator": {
-                    "terms": [{"coefficient": {"num": 1, "den": 1}, "exponents": [0]}]
-                },
-            }
-        )
+        zero_rf = _rf(())
         with pytest.raises(ValidationError):
             _op(((0, zero_rf),))
 
@@ -351,6 +277,4 @@ class TestShiftMultiplyAdmission:
         request = tool.request_type.model_validate_json(
             encode_strict_json(example.input), strict=True
         )
-        assert _product_num(tool.run(request).product) == (
-            (1, ((1, Fraction(1)), (0, Fraction(1)))),
-        )
+        assert tool.run(request).product == _op(((1, _rf(((1, 1), (1, 0)))),))

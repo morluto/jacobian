@@ -63,21 +63,13 @@ def test_fibonacci_prefix_obeys_finite_declared_recurrence() -> None:
     )
     assert type(result).model_validate_json(result.model_dump_json()) == result
 
-
-def test_prefix_deserialization_enforces_interval_and_value_count() -> None:
-    result = polynomial_recurrence_generate_prefix(
-        _op([(0, [(-1, 0)]), (1, [(-1, 0)]), (2, [(1, 0)])]),
-        0,
-        FiniteRationalSequence.model_validate({"values": [0, 1]}),
-        1,
-    )
     payload = result.model_dump()
-    payload["recurrence_indices"] = [99]
+    payload["recurrence_indices"] = [0, 1, 2, 3, 99]
     with pytest.raises(ValueError) as exc_info:
         type(result).model_validate(payload)
     assert error_code(exc_info.value) == "ore_algebra.recurrence_indices"
     payload = result.model_dump()
-    payload["values"]["values"] = [0, 1]
+    payload["values"]["values"] = [0, 1, 1, 2, 3, 5]
     with pytest.raises(ValueError) as exc_info:
         type(result).model_validate(payload)
     assert error_code(exc_info.value) == "ore_algebra.prefix_value_count"
@@ -96,26 +88,26 @@ def test_rationally_scaled_fibonacci_has_linear_height_bound() -> None:
 
 
 def test_joint_initial_denominator_is_admitted_before_recurrence_expansion() -> None:
-    from math import gcd
+    from math import ceil, log10
 
-    denominators = []
-    for prime in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47):
-        exponent = 1
-        while len(str(prime**exponent)) < 2_500:
-            exponent += 1
-        denominators.append(prime**exponent)
-    assert all(
-        gcd(left, right) == 1
-        for index, left in enumerate(denominators)
-        for right in denominators[index + 1 :]
-    )
+    # Powers of distinct primes are pairwise coprime. Check their size
+    # exactly without repeatedly converting thousands of digits to text.
+    denominators = [
+        p ** ceil(2499 / log10(p))
+        for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47)
+    ]
+    assert all(10**2499 <= d < 10**2501 for d in denominators)
     operator = _op([(exponent, [(1, 0)]) for exponent in (*range(15), 16)])
     initial_values = FiniteRationalSequence.model_validate(
         {"values": [{"num": 1, "den": value} for value in denominators] + [0]}
     )
 
-    with pytest.raises(OperationResourceAdmissionError):
+    with pytest.raises(OperationResourceAdmissionError) as error:
         polynomial_recurrence_generate_prefix(operator, 0, initial_values, 1)
+    assert (
+        error.value.errors()[0]["type"] == "ore_algebra.recurrence_coefficient_growth"
+    )
+    assert error.value.errors()[0]["loc"] == ("steps",)
 
 
 def test_prefix_deserialization_rejects_nonrecurrence_operator() -> None:
@@ -147,6 +139,17 @@ def test_alternating_recurrence_preserves_rational_values() -> None:
         Fraction(2, 3),
     ]
     assert result.recurrence_indices == (-2, -1, 0, 1)
+
+
+def test_nonconstant_coefficient_uses_declared_index() -> None:
+    # f(n+1) = n f(n), starting at n = 2.
+    result = polynomial_recurrence_generate_prefix(
+        _op([(0, [(-1, 1)]), (1, [(1, 0)])]),
+        2,
+        FiniteRationalSequence.model_validate({"values": [1]}),
+        3,
+    )
+    assert [v.as_fraction() for v in result.values.values] == [1, 2, 6, 24]
 
 
 def test_singular_leading_coefficient_rejected_for_whole_finite_interval() -> None:

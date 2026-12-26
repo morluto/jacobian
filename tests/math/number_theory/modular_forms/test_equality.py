@@ -1,6 +1,5 @@
-from typing import Literal, cast
-
 import pytest
+from tests.math.number_theory.modular_forms._typing import BasisId
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
@@ -13,26 +12,17 @@ from jacobian.math.number_theory.modular_forms.values import (
     ModularFormSpace,
 )
 
-BasisId = Literal[
-    "level-one-e4-e6-monomials-v1",
-    "gamma0-two-weight-2-4-monomials-v1",
-    "gamma0-three-weight-2-4-6-hypersurface-v1",
-    "gamma0-four-weight-2-generators-v1",
-    "gamma0-four-chi4-weight-one-v1",
-    "gamma0-four-chi4-weight-three-v1",
-]
-
 
 def _form(level: int, weight: int, coords: tuple[int, ...]) -> ModularFormCoordinates:
     space = ModularFormSpace(level=level, weight=weight, kind="M")
-    basis_ids = {
+    basis_ids: dict[tuple[int, int], BasisId] = {
         (1, 4): "level-one-e4-e6-monomials-v1",
         (1, 12): "level-one-e4-e6-monomials-v1",
         (2, 4): "gamma0-two-weight-2-4-monomials-v1",
     }
     return ModularFormCoordinates(
         space=space,
-        basis_id=cast(BasisId, basis_ids[level, weight]),
+        basis_id=basis_ids[level, weight],
         coordinates=tuple(CanonicalRational(num=value, den=1) for value in coords),
     )
 

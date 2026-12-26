@@ -1,15 +1,14 @@
 """Catalog-to-kernel regressions for composable operation contracts."""
 
 import pytest
+import sympy
 from tests.support.rationals import rational_payload as q
 
-from jacobian._exact import CanonicalRational
+from jacobian.catalog.catalog import Catalog
 from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.dispatch import invoke_operation
+from jacobian.math.finite_dim_algebras._models import CenterResult
 from jacobian.math.lattices._models import IntegerLattice
-
-
-def _truth_table(values: list[int]) -> tuple[CanonicalRational, ...]:
-    return tuple(CanonicalRational(num=v, den=1) for v in values)
 
 
 def _lattice(ambient: int, basis: list[list[int]]) -> IntegerLattice:
@@ -23,23 +22,25 @@ def _lattice(ambient: int, basis: list[list[int]]) -> IntegerLattice:
 
 @pytest.mark.parametrize("n", [0, 10, 11, 12])
 def test_walsh_conventions_have_exact_affine_relationship(n: int) -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
     values = [x.bit_count() % 2 for x in range(1 << n)]
     catalog = Catalog.open()
     signs = invoke_operation(
         "boolean.fourier.walsh_transform.compute", {"truth_table": values}, catalog
     ).output
+    table = [q(v) for v in values]
     raw = invoke_operation(
         "boolean.fourier_spectrum.compute",
-        {"truth_table": [c.model_dump(mode="json") for c in _truth_table(values)]},
+        {"truth_table": table},
         catalog,
     ).output
     assert signs["variable_count"] == n
     assert signs["ordering"] == "HADAMARD"
     assert signs["convention"] == "BOOLEAN_SIGN"
-    assert len(raw["source"]["values"]) == 1 << n
+    assert raw["source"]["values"] == table
+    assert raw["convention"] == "BOOLEAN_VALUES"
+    assert all(v["den"] == "1" for v in raw["spectrum"]["values"])
+    # The parity sign character has support only on the all-ones mask.
+    assert [int(v) for v in signs["spectrum"]] == [0] * ((1 << n) - 1) + [1 << n]
     assert [int(v) for v in signs["spectrum"]] == [
         ((1 << n) if i == 0 else 0) - 2 * int(v["num"])
         for i, v in enumerate(raw["spectrum"]["values"])
@@ -48,9 +49,6 @@ def test_walsh_conventions_have_exact_affine_relationship(n: int) -> None:
 
 @pytest.mark.parametrize("count", [257, 688, 1100])
 def test_forced_cover_beyond_recursive_depth(count: int) -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
     items = [f"p{i:04}" for i in range(count)]
     payload = {
         "instance": {
@@ -67,7 +65,9 @@ def test_forced_cover_beyond_recursive_depth(count: int) -> None:
     ).output
     assert result["status"] == "FOUND"
     assert result["selected_row_ids"] == [f"r{i:04}" for i in range(count)]
-    assert all(item["multiplicity"] == 1 for item in result["item_multiplicities"])
+    assert result["item_multiplicities"] == [
+        {"item_id": item, "kind": "PRIMARY", "multiplicity": 1} for item in items
+    ]
     payload["search_node_limit"] = count
     assert (
         invoke_operation(
@@ -78,10 +78,6 @@ def test_forced_cover_beyond_recursive_depth(count: int) -> None:
 
 
 def test_exact_cover_prices_primary_mask_width_even_with_few_rows() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.catalog.models import OperationDomainValidationError
-    from jacobian.dispatch import invoke_operation
-
     items = [f"p{i:04}" for i in range(4096)]
     instance = {
         "primary_items": items,
@@ -107,10 +103,6 @@ def test_exact_cover_prices_primary_mask_width_even_with_few_rows() -> None:
 
 
 def test_center_retains_parent_and_rejects_noncanonical_residue() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-    from jacobian.math.finite_dim_algebras._models import CenterResult
-
     algebra = {"dimension": 1, "field_order": 3, "multiplication": [[[0]]]}
     output = invoke_operation(
         "algebra.center.compute", {"algebra": algebra}, Catalog.open()
@@ -125,9 +117,6 @@ def test_center_retains_parent_and_rejects_noncanonical_residue() -> None:
 
 @pytest.mark.parametrize("embedding", [[[3]], [[-2]]])
 def test_sublattice_index_rejects_false_inclusion(embedding: list[list[int]]) -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
     with pytest.raises(OperationDomainValidationError) as exc_info:
         invoke_operation(
             "lattice.sublattice_index.compute",
@@ -142,20 +131,15 @@ def test_sublattice_index_rejects_false_inclusion(embedding: list[list[int]]) ->
 
 
 def test_symbolic_characteristic_support_collects_raw_products() -> None:
-    import sympy
-
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
-    q = [[4, -1, -1, -1], [1, 4, -1, 1], [1, 1, 4, -1], [1, -1, 1, 4]]
+    block = [[4, -1, -1, -1], [1, 4, -1, 1], [1, 1, 4, -1], [1, -1, 1, 4]]
     c = [
         [
-            q[i][j - 4] if i < 4 <= j else q[j][i - 4] if j < 4 <= i else 0
+            block[i][j - 4] if i < 4 <= j else block[j][i - 4] if j < 4 <= i else 0
             for j in range(8)
         ]
         for i in range(8)
     ]
-    assert sympy.Matrix(q) * sympy.Matrix(q).T == 19 * sympy.eye(4)
+    assert sympy.Matrix(block) * sympy.Matrix(block).T == 19 * sympy.eye(4)
 
     def entry(value: int, diagonal: bool) -> dict[str, object]:
         return {
@@ -163,19 +147,14 @@ def test_symbolic_characteristic_support_collects_raw_products() -> None:
             "numerator": {
                 "terms": [
                     {
-                        "coefficient": {
-                            "num": str(1 if diagonal else value),
-                            "den": "1",
-                        },
+                        "coefficient": q(1 if diagonal else value),
                         "exponents": [int(diagonal)],
                     }
                 ]
                 if diagonal or value
                 else []
             },
-            "denominator": {
-                "terms": [{"coefficient": {"num": "1", "den": "1"}, "exponents": [0]}]
-            },
+            "denominator": {"terms": [{"coefficient": q(1), "exponents": [0]}]},
         }
 
     result = invoke_operation(
@@ -191,6 +170,11 @@ def test_symbolic_characteristic_support_collects_raw_products() -> None:
         Catalog.open(),
     ).output
     t, lam = sympy.symbols("t lambda")
+    assert all(
+        coefficient["denominator"]
+        == {"terms": [{"coefficient": q(1), "exponents": [0]}]}
+        for coefficient in result["coefficients_descending"]
+    )
     coefficients = [
         sum(
             sympy.Rational(term["coefficient"]["num"], term["coefficient"]["den"])
@@ -205,9 +189,6 @@ def test_symbolic_characteristic_support_collects_raw_products() -> None:
 
 
 def test_disconnected_lp_returns_source_coordinate_optimum() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
     n = 32
     program = {
         "variables": [f"x{i}" for i in range(n)],
@@ -228,10 +209,6 @@ def test_disconnected_lp_returns_source_coordinate_optimum() -> None:
 
 
 def test_quotient_noncongruence_is_domain_rejection() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.catalog.models import OperationDomainValidationError
-    from jacobian.dispatch import invoke_operation
-
     with pytest.raises(OperationDomainValidationError) as caught:
         invoke_operation(
             "universal_algebra.quotient.compute",

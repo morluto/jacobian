@@ -19,8 +19,11 @@ from jacobian.math.analysis.approximation._models import (
     LagrangeInterpolationResult,
     RationalNodeSet,
 )
+from jacobian.math.analysis.approximation._tools import (
+    _run_lagrange_basis,
+    _run_lagrange_interpolation,
+)
 from jacobian.math.analysis.approximation.operations import (
-    lagrange_basis,
     lagrange_interpolate,
     lagrange_interpolation,
     verify_lagrange_basis,
@@ -31,19 +34,6 @@ from jacobian.math.polynomials.values import (
     RationalPolynomialTerm,
     SparseRationalPolynomial,
 )
-
-
-def compute_lagrange_basis(request: LagrangeBasisRequest) -> LagrangeBasisResult:
-    return lagrange_basis(request.nodes)
-
-
-def compute_lagrange_interpolation(
-    request: LagrangeInterpolationRequest,
-) -> LagrangeInterpolationResult:
-    return LagrangeInterpolationResult(
-        source=LagrangeInterpolationData(nodes=request.nodes, values=request.values),
-        polynomial=lagrange_interpolate(request.nodes.nodes, request.values),
-    )
 
 
 class RationalWire(TypedDict):
@@ -132,7 +122,7 @@ class TestDerivedGrowthBudget:
         ]
         nodes = [_node(str(p), str(10**14)) for p in primes]
         request = LagrangeBasisRequest(nodes=_node_set(*nodes))
-        result = compute_lagrange_basis(request)
+        result = _run_lagrange_basis(request)
         assert result.node_count == 32
 
 
@@ -142,54 +132,30 @@ class TestLagrangeBasis:
     def test_two_nodes(self) -> None:
         """Basis for {0, 1} should give l_0 = 1 - x, l_1 = x."""
         nodes = _node_set(_node("0"), _node("1"))
-        result = compute_lagrange_basis(LagrangeBasisRequest(nodes=nodes))
+        result = _run_lagrange_basis(LagrangeBasisRequest(nodes=nodes))
         assert result.node_count == 2
         assert result.basis[0].index == 0
         assert result.basis[1].index == 1
 
-    def test_three_nodes(self) -> None:
-        """Basis for {0, 1, 2} has three polynomials of degree 2."""
-        nodes = _node_set(_node("0"), _node("1"), _node("2"))
-        result = compute_lagrange_basis(LagrangeBasisRequest(nodes=nodes))
-        assert result.node_count == 3
-        for bp in result.basis:
-            assert (
-                max(term.exponents[0] for term in bp.polynomial.polynomial.terms) == 2
-            )
+        assert [_polynomial_terms(bp.polynomial) for bp in result.basis] == [
+            {(0,): Fraction(1), (1,): Fraction(-1)},
+            {(1,): Fraction(1)},
+        ]
 
-    def test_barycentric_weights(self) -> None:
-        """Barycentric weights for {0, 1, 2} are 1/2, -1, 1/2."""
+    def test_three_node_cardinal_basis_and_weights(self) -> None:
         nodes = _node_set(_node("0"), _node("1"), _node("2"))
-        result = compute_lagrange_basis(LagrangeBasisRequest(nodes=nodes))
+        result = _run_lagrange_basis(LagrangeBasisRequest(nodes=nodes))
+        assert result.node_count == 3
         weights = [bp.barycentric_weight.as_fraction() for bp in result.basis]
         assert weights == [Fraction(1, 2), Fraction(-1), Fraction(1, 2)]
-
-    def test_basis_partition_of_unity(self) -> None:
-        """Sum of basis polynomials equals 1."""
-        nodes = _node_set(_node("0"), _node("1"), _node("2"))
-        result = compute_lagrange_basis(LagrangeBasisRequest(nodes=nodes))
-        total: dict[tuple[int, ...], Fraction] = {}
-        for bp in result.basis:
-            for exponents, coefficient in _polynomial_terms(bp.polynomial).items():
-                total[exponents] = total.get(exponents, Fraction(0)) + coefficient
-        assert total[(0,)] == 1
-        assert all(
-            coefficient == 0
-            for exponents, coefficient in total.items()
-            if exponents != (0,)
-        )
-
-    def test_cardinal_property(self) -> None:
-        nodes = _node_set(_node("0"), _node("1"), _node("2"))
-        result = compute_lagrange_basis(LagrangeBasisRequest(nodes=nodes))
-        points = tuple(node.as_fraction() for node in nodes.nodes)
+        assert [bp.index for bp in result.basis] == [0, 1, 2]
         for basis in result.basis:
-            for index, point in enumerate(points):
-                value = sum(
-                    term.coefficient.as_fraction() * point ** term.exponents[0]
-                    for term in basis.polynomial.polynomial.terms
-                )
-                assert value == (1 if index == basis.index else 0)
+            terms = _polynomial_terms(basis.polynomial)
+            assert max(terms) == (2,)
+            for index, node in enumerate(nodes.nodes):
+                value = sum(c * node.as_fraction() ** k for (k,), c in terms.items())
+                assert value == int(index == basis.index)
+        # The sum has degree at most two and equals one at all three nodes.
 
 
 class TestLagrangeInterpolation:
@@ -199,9 +165,13 @@ class TestLagrangeInterpolation:
         """Interpolate through (0, 1), (1, 2) → x + 1."""
         nodes = _node_set(_node("0"), _node("1"))
         values = _canonical_values(_node("1"), _node("2"))
-        result = compute_lagrange_interpolation(
+        result = _run_lagrange_interpolation(
             LagrangeInterpolationRequest(nodes=nodes, values=values)
         )
+        assert result.polynomial.variables == ("x",)
+        assert result.source == LagrangeInterpolationData(nodes=nodes, values=values)
+        assert LagrangeInterpolationResult.model_validate(result.model_dump()) == result
+        assert result.polynomial == lagrange_interpolate(nodes.nodes, values)
         assert _polynomial_terms(result.polynomial) == {
             (0,): Fraction(1),
             (1,): Fraction(1),
@@ -211,7 +181,7 @@ class TestLagrangeInterpolation:
         """Interpolate through (0, 1), (1, 3), (2, 9) → 2x^2 + 1."""
         nodes = _node_set(_node("0"), _node("1"), _node("2"))
         values = _canonical_values(_node("1"), _node("3"), _node("9"))
-        result = compute_lagrange_interpolation(
+        result = _run_lagrange_interpolation(
             LagrangeInterpolationRequest(nodes=nodes, values=values)
         )
         assert _polynomial_terms(result.polynomial) == {
@@ -223,7 +193,7 @@ class TestLagrangeInterpolation:
         """Interpolate through (0, 0), (1/2, 1/4), (1, 1) → x^2."""
         nodes = _node_set(_node("0"), _node("1", "2"), _node("1"))
         values = _canonical_values(_node("0"), _node("1", "4"), _node("1"))
-        result = compute_lagrange_interpolation(
+        result = _run_lagrange_interpolation(
             LagrangeInterpolationRequest(nodes=nodes, values=values)
         )
         assert _polynomial_terms(result.polynomial) == {(2,): Fraction(1)}
@@ -232,7 +202,7 @@ class TestLagrangeInterpolation:
         """Interpolate constant values → constant polynomial."""
         nodes = _node_set(_node("0"), _node("1"), _node("2"))
         values = _canonical_values(_node("5"), _node("5"), _node("5"))
-        result = compute_lagrange_interpolation(
+        result = _run_lagrange_interpolation(
             LagrangeInterpolationRequest(nodes=nodes, values=values)
         )
         assert _polynomial_terms(result.polynomial) == {(0,): Fraction(5)}
@@ -267,16 +237,6 @@ class TestLagrangeInterpolation:
 
 
 class TestLagrangeInterpolationAxisBinding:
-    def test_produced_result_uses_x_axis(self) -> None:
-        nodes = _node_set(_node("0"), _node("1"))
-        result = compute_lagrange_interpolation(
-            LagrangeInterpolationRequest(
-                nodes=nodes, values=_canonical_values(_node("1"), _node("2"))
-            )
-        )
-        assert result.polynomial.variables == ("x",)
-        LagrangeInterpolationResult.model_validate(result.model_dump())
-
     def test_foreign_variable_axis_rejected(self) -> None:
         """A revalidated result cannot carry a different parent ring."""
         from jacobian.math.polynomials.values import (
@@ -315,7 +275,7 @@ class TestLagrangeBasisSourceBinding:
     @pytest.mark.parametrize("count", [1, 2, 3, 5])
     def test_genuine_result_round_trips(self, count: int) -> None:
         nodes = self._nodes(*(str(i) for i in range(count)))
-        result = compute_lagrange_basis(LagrangeBasisRequest(nodes=nodes))
+        result = _run_lagrange_basis(LagrangeBasisRequest(nodes=nodes))
         assert result.nodes.nodes == nodes.nodes and result.node_count == count
         encoded = result.model_dump_json()
         assert json.loads(encoded)["node_count"] == str(count)
@@ -323,7 +283,7 @@ class TestLagrangeBasisSourceBinding:
 
     def test_duplicate_index_rejected(self) -> None:
         request = LagrangeBasisRequest(nodes=self._nodes("0", "1"))
-        genuine = compute_lagrange_basis(request)
+        genuine = _run_lagrange_basis(request)
         payload = json.loads(genuine.model_dump_json())
         payload["basis"][1]["index"] = 0
         with pytest.raises(ValidationError) as exc_info:
@@ -333,16 +293,14 @@ class TestLagrangeBasisSourceBinding:
     def test_missing_node_set_rejected(self) -> None:
         """A result without the retained nodes cannot revalidate."""
         request = LagrangeBasisRequest(nodes=self._nodes("0", "1"))
-        genuine = compute_lagrange_basis(request)
+        genuine = _run_lagrange_basis(request)
         payload = genuine.model_dump()
         del payload["nodes"]
         with pytest.raises(ValidationError):
             LagrangeBasisResult.model_validate_json(json.dumps(payload))
 
     def test_serialized_claim_verifier_rejects_forged_basis(self) -> None:
-        result = compute_lagrange_basis(
-            LagrangeBasisRequest(nodes=self._nodes("0", "1"))
-        )
+        result = _run_lagrange_basis(LagrangeBasisRequest(nodes=self._nodes("0", "1")))
         decoded = LagrangeBasisResult.model_validate_json(result.model_dump_json())
         assert verify_lagrange_basis(decoded)
         payload = result.model_dump(mode="json")

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -29,7 +28,10 @@ from jacobian.process import bounded_process_cancellation
 
 
 def _sleeping_worker(path: Path) -> Path:
-    path.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    path.write_text(
+        "import time\nfrom pathlib import Path\nPath(__file__).with_suffix('.ready').touch()\ntime.sleep(30)\n",
+        encoding="utf-8",
+    )
     return path
 
 
@@ -70,19 +72,15 @@ def test_cancellation_kills_the_smith_worker(
         "_SMITH_WORKER",
         _sleeping_worker(tmp_path / "sleeping_smith.py"),
     )
-    cancellation = threading.Event()
-    timer = threading.Timer(0.2, cancellation.set)
+    # Cancellation is possible only once the real child has entered its script.
+    ready = tmp_path / "sleeping_smith.ready"
     started = time.monotonic()
-    timer.start()
-    try:
-        with (
-            bounded_process_cancellation(cancellation),
-            pytest.raises(OperationExecutionCancelledError, match="cancelled"),
-        ):
-            _run_smith(started + 20)
-    finally:
-        timer.cancel()
-
+    with (
+        bounded_process_cancellation(SimpleNamespace(is_set=ready.exists)),
+        pytest.raises(OperationExecutionCancelledError, match="cancelled"),
+    ):
+        _run_smith(started + 20)
+    assert ready.exists()
     assert time.monotonic() - started < 3
 
 
@@ -107,38 +105,27 @@ def test_deadline_kills_an_active_smith_worker(
     assert time.monotonic() - started < 3
 
 
+@pytest.mark.parametrize("after_setup", [10.0, 10.1])
 def test_worker_setup_consumes_the_inherited_absolute_deadline(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, after_setup: float
 ) -> None:
+    now = 9.0
+
     @contextmanager
     def delayed_directory(*args: Any, **kwargs: Any) -> Iterator[str]:
-        del args, kwargs
-        time.sleep(0.2)
+        nonlocal now
+        now = after_setup
         yield str(tmp_path)
 
-    monkeypatch.setattr(_smith_process, "TemporaryDirectory", delayed_directory)
-
-    with pytest.raises(OperationExecutionTimeoutError, match="before launching"):
-        _run_smith(time.monotonic() + 0.1)
-
-
-def test_launch_race_reports_typed_timeout_before_process_call(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ticks = iter((9.0, 10.0))
-    launched = False
-
     def forbidden_launch(*args: Any, **kwargs: Any) -> Any:
-        nonlocal launched
-        launched = True
-        raise AssertionError("expired allowance reached the process supervisor")
+        pytest.fail("expired allowance reached the process supervisor")
 
-    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(_smith_process, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(_smith_process, "TemporaryDirectory", delayed_directory)
     monkeypatch.setattr("jacobian.process.run_bounded_process", forbidden_launch)
 
     with pytest.raises(OperationExecutionTimeoutError, match="before launching"):
         _run_smith(10.0)
-    assert not launched
 
 
 def test_worker_projection_is_bound_to_the_admitted_source() -> None:

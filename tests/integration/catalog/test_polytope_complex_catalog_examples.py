@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from fractions import Fraction
+from typing import Any
+
+import pytest
 
 from jacobian._exact import CanonicalRational
 from jacobian.canonical import encode_strict_json
@@ -15,12 +17,8 @@ from jacobian.math.geometry.polytopes._models import (
     RationalVPolytope,
 )
 from jacobian.math.geometry.polytopes.complexes import (
-    polytopal_complex_affine_transform,
     polytopal_complex_closure,
     spline_dimension,
-)
-from jacobian.math.geometry.polytopes.complexes import (
-    polytopal_complex_affine_transform as exported_affine_transform,
 )
 from jacobian.math.geometry.polytopes.complexes._models import (
     PiecewisePolynomialResult,
@@ -29,10 +27,15 @@ from jacobian.math.geometry.polytopes.complexes._models import (
 )
 from jacobian.math.polynomials.values import RationalPolynomial
 
-_OPERATION_ID = "polytope.face_lattice.compute"
+
+def _example(operation_id: str) -> dict[str, Any]:
+    catalog = Catalog.open()
+    operation = catalog.operation(operation_id)
+    assert operation is not None
+    return invoke_operation(operation_id, operation.examples[0].input, catalog).output
 
 
-def _coefficient_map(polynomial: RationalPolynomial):
+def _coefficient_map(polynomial: RationalPolynomial) -> dict[tuple[int, ...], Fraction]:
     return {
         term.exponents: term.coefficient.as_fraction()
         for term in polynomial.polynomial.terms
@@ -52,66 +55,52 @@ def _interval(left: int, right: int, prefix: str) -> RationalVPolytope:
     )
 
 
-def test_common_refinement_catalog_example_is_composable():
-    catalog = Catalog.open()
-    operation = catalog.operation("polytopal_complex.common_refinement.compute")
-    example = operation.examples[0]
-    result = invoke_operation(operation.operation_id, example.input, catalog)
-    assert result.output["cell_pairs"][0]["refined_cell_id"] == "M0"
+def test_common_refinement_retains_both_source_cells() -> None:
+    refinement = _example("polytopal_complex.common_refinement.compute")
+    assert refinement["cell_pairs"] == [
+        {"left_cell_id": "M0", "right_cell_id": "M0", "refined_cell_id": "M0"}
+    ]
 
 
-def test_affine_transform_catalog_example_roundtrips():
-    catalog = Catalog.open()
-    operation = catalog.operation("polytopal_complex.affine_transform.compute")
-    result = invoke_operation(
-        operation.operation_id, operation.examples[0].input, catalog
-    )
-    target = result.output["target"]
+def test_affine_transform_transports_the_segment() -> None:
+    result = _example("polytopal_complex.affine_transform.compute")
+    target = result["target"]
     assert target["maximal_cells"][0]["vertices"] == [
         {"coordinates": [{"num": "3", "den": "1"}]},
         {"coordinates": [{"num": "5", "den": "1"}]},
     ]
-    assert len(result.output["cell_transport"]) == 1
-    assert exported_affine_transform is polytopal_complex_affine_transform
+    assert result["cell_transport"] == [
+        {"source_cell_id": "M0", "target_cell_id": "M0"}
+    ]
 
 
-def test_face_lattice_operation_is_catalogued_and_runs_its_example() -> None:
-    catalog = Catalog.open()
-    operation = catalog.operation(_OPERATION_ID)
-    assert operation is not None
-    result = invoke_operation(_OPERATION_ID, operation.examples[0].input, catalog)
-    assert result.output["faces"]
-    assert len(result.output["covers"]) == 32
+def test_tetrahedron_face_lattice_example() -> None:
+    result = _example("polytope.face_lattice.compute")
+    assert [face["dimension"] for face in result["faces"]] == [-1] + [0] * 4 + [
+        1
+    ] * 6 + [2] * 4 + [3]
+    assert len(result["covers"]) == 32
 
 
-def test_catalog_addition_example_executes_through_typed_contract():
-    catalog = Catalog.open()
-    operation = catalog.operation("piecewise_polynomial.add.compute")
-    assert operation is not None and operation.examples
-    result = invoke_operation(
-        operation.operation_id, operation.examples[0].input, catalog
-    )
-    validated = PiecewisePolynomialResult.model_validate_json(json.dumps(result.output))
-    assert validated.status == "COMPATIBLE"
-    assert _coefficient_map(validated.pieces[0].polynomial) == {(0,): Fraction(3)}
+@pytest.mark.parametrize(
+    ("operation", "expected"),
+    [
+        ("add", {(0,): Fraction(3)}),
+        ("multiply", {(2,): Fraction(1), (1,): Fraction(1)}),
+    ],
+)
+def test_piecewise_arithmetic_on_segment(
+    operation: str, expected: dict[tuple[int, ...], Fraction]
+) -> None:
+    output = _example(f"piecewise_polynomial.{operation}.compute")
+    result = PiecewisePolynomialResult.model_validate_json(encode_strict_json(output))
+    assert result.status == "COMPATIBLE"
+    (piece,) = result.pieces
+    assert piece.cell_id == "M0"
+    assert _coefficient_map(piece.polynomial) == expected
 
 
-def test_catalog_piecewise_multiplication_example_executes():
-    catalog = Catalog.open()
-    operation = catalog.operation("piecewise_polynomial.multiply.compute")
-    assert operation is not None and operation.examples
-    result = invoke_operation(
-        operation.operation_id, operation.examples[0].input, catalog
-    )
-    validated = PiecewisePolynomialResult.model_validate_json(json.dumps(result.output))
-    assert validated.status == "COMPATIBLE"
-    assert _coefficient_map(validated.pieces[0].polynomial) == {
-        (2,): Fraction(1),
-        (1,): Fraction(1),
-    }
-
-
-def test_one_cell_zero_row_dimension_roundtrips_and_catalog_invokes():
+def test_one_cell_zero_row_dimension_roundtrips_and_catalog_invokes() -> None:
     complex_value = polytopal_complex_closure((_interval(0, 1, "a"),))
     request = SplineDimensionRequest(complex=complex_value, degree=5, smoothness=1)
 

@@ -14,7 +14,7 @@ from jacobian.math.analysis.boolean.fourier import (
 )
 
 
-def _polynomial(n: int) -> RationalWalshPolynomial:
+def _polynomial(n: int, *extra: WalshTerm) -> RationalWalshPolynomial:
     return RationalWalshPolynomial(
         variable_count=n,
         terms=(
@@ -23,6 +23,7 @@ def _polynomial(n: int) -> RationalWalshPolynomial:
             WalshTerm(
                 character=(0, 1, 2, 3), coefficient=CanonicalRational(num=-5, den=1)
             ),
+            *extra,
         ),
     )
 
@@ -30,7 +31,8 @@ def _polynomial(n: int) -> RationalWalshPolynomial:
 @pytest.mark.parametrize("n", [4, 5, 8])
 @pytest.mark.parametrize("order", [1, 2])
 def test_fixed_weight_matches_enumeration(n: int, order: Literal[1, 2]) -> None:
-    polynomial = _polynomial(n)
+    odd = WalshTerm(character=(2,), coefficient=CanonicalRational(num=-1, den=3))
+    polynomial = _polynomial(n, odd)
     for weight in range(n + 1):
         values = []
         for selected in combinations(range(n), weight):

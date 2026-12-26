@@ -59,27 +59,22 @@ def _action(
     )
 
 
-def _first_order_product(
-    left: DifferentialOreOperator,
-    right: DifferentialOreOperator,
-    x: sp.Symbol,
-) -> dict[int, sp.Expr]:
-    """Independent coefficient formula from D*a = a*D + a'."""
-    left_coefficients = {
-        term.order: rational_function_to_sympy(term.coefficient, symbols=(x,))
-        for term in left.terms
-    }
-    right_coefficients = {
-        term.order: rational_function_to_sympy(term.coefficient, symbols=(x,))
-        for term in right.terms
-    }
-    p0, p1 = left_coefficients.get(0, 0), left_coefficients.get(1, 0)
-    q0, q1 = right_coefficients.get(0, 0), right_coefficients.get(1, 0)
-    return {
-        0: sp.cancel(p1 * sp.diff(q0, x) + p0 * q0),
-        1: sp.cancel(p1 * sp.diff(q1, x) + p1 * q0 + p0 * q1),
-        2: sp.cancel(p1 * q1),
-    }
+@pytest.mark.parametrize("swap", [False, True])
+def test_absent_constant_coefficient_is_zero(swap: bool) -> None:
+    derivative = _operator((1, [(0, 1)]))
+    plus_one = _operator((0, [(0, 1)]), (1, [(0, 1)]))
+    left, right = (plus_one, derivative) if swap else (derivative, plus_one)
+    result = differential_first_order_lclm(left, right)
+    expected = _operator((1, [(0, 1)]), (2, [(0, 1)]))
+    assert (result.left, result.right) == (left, right)
+    assert result.common_left_multiple == expected
+    assert (
+        differential_operator_multiply(result.left_multiplier, left).product == expected
+    )
+    assert (
+        differential_operator_multiply(result.right_multiplier, right).product
+        == expected
+    )
 
 
 def test_weyl_relation_xd_equals_dx_minus_one() -> None:
@@ -110,17 +105,15 @@ def test_first_order_lclm_witnesses_both_products_and_is_minimal() -> None:
 
     assert left_product == right_product == result.common_left_multiple
     x = sp.Symbol("x")
-    left_oracle = _first_order_product(result.left_multiplier, result.left, x)
-    right_oracle = _first_order_product(result.right_multiplier, result.right, x)
-    common_oracle = {
-        term.order: rational_function_to_sympy(term.coefficient, symbols=(x,))
-        for term in result.common_left_multiple.terms
-    }
-    assert all(
-        sp.cancel(left_oracle.get(order, 0) - right_oracle.get(order, 0)) == 0
-        and sp.cancel(left_oracle.get(order, 0) - common_oracle.get(order, 0)) == 0
-        for order in range(3)
-    )
+    # Apply both compositions to an arbitrary function, including
+    # derivatives of the inner coefficients.
+    f = sp.Function("f")(x)
+    common = _action(result.common_left_multiple, f, x)
+    for multiplier, source in (
+        (result.left_multiplier, left),
+        (result.right_multiplier, right),
+    ):
+        assert sp.simplify(_action(multiplier, _action(source, f, x), x) - common) == 0
     assert result.common_left_multiple.order == 2
     assert sp.simplify(_action(result.common_left_multiple, sp.exp(x**2 / 2), x)) == 0
     assert (
@@ -151,30 +144,29 @@ def test_first_order_lclm_rejects_nonpolynomial_coefficients_and_wrong_order() -
             {"coefficient": {"num": 1, "den": 1}, "exponents": [0]},
         ]
     }
-    rational = _operator(
-        (0, [(0, -1)]),
-        (1, [(0, 1)]),
-    )
-    rational = DifferentialOreOperator.model_validate(
-        {
-            "variable": "x",
-            "terms": [
-                {
-                    "order": 0,
-                    "coefficient": _coefficient(
-                        [(0, -1)], denominator=rational_denominator
-                    ),
-                },
-                rational.terms[1].model_dump(),
-            ],
-        }
-    )
     first_order = _operator((0, [(0, -1)]), (1, [(0, 1)]))
+    payload = first_order.model_dump()
+    payload["terms"][0]["coefficient"] = _coefficient(
+        [(0, -1)], denominator=rational_denominator
+    )
+    rational = DifferentialOreOperator.model_validate(payload)
     with pytest.raises(OperationDomainValidationError) as exc_info:
         differential_first_order_lclm(rational, first_order)
     assert (
         exc_info.value.errors()[0]["type"]
         == "ore_algebra.first_order_lclm_polynomial_domain"
+    )
+
+    # A common factor is noncanonical even though the quotient is 1.
+    payload["terms"][0]["coefficient"] = _coefficient(
+        [(1, 1), (0, 1)], denominator=rational_denominator
+    )
+    malformed = DifferentialOreOperator.model_validate(payload)
+    with pytest.raises(OperationDomainValidationError) as exc_info:
+        differential_first_order_lclm(malformed, first_order)
+    assert (
+        exc_info.value.errors()[0]["type"]
+        == "ore_algebra.first_order_lclm_noncanonical_coefficient"
     )
 
     second_order = _operator((0, [(0, 1)]), (2, [(0, 1)]))
@@ -207,27 +199,3 @@ def test_lclm_product_preflight_does_not_repeat_generic_multiply_admission() -> 
     # declared two-digit input envelope; operation preflight owns admission.
     result = differential_first_order_lclm(left, right)
     assert result.common_left_multiple.order == 2
-
-
-def test_noncanonical_rational_input_is_a_domain_error() -> None:
-    denominator = {
-        "terms": [
-            {"coefficient": {"num": 1, "den": 1}, "exponents": [1]},
-            {"coefficient": {"num": 1, "den": 1}, "exponents": [0]},
-        ]
-    }
-    shared_factor = _operator((0, [(1, 1)]), (1, [(0, 1)]))
-    malformed = DifferentialOreOperator.model_validate(
-        {
-            "variable": "x",
-            "terms": [
-                {
-                    "order": 0,
-                    "coefficient": _coefficient([(1, 1)], denominator=denominator),
-                },
-                shared_factor.terms[1].model_dump(),
-            ],
-        }
-    )
-    with pytest.raises(OperationDomainValidationError):
-        differential_first_order_lclm(malformed, shared_factor)

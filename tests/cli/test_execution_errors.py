@@ -75,18 +75,17 @@ def test_cli_lp_beyond_old_basis_allowance_returns_exact_result() -> None:
 def test_cli_separates_invalid_requests_and_invalid_result_diagnostics(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class Request(StrictModel):
-        value: StrictInt
-
-    class Result(StrictModel):
+    class Integer(StrictModel):
         value: StrictInt
 
     sentinel = "unprojected-result-" + "q" * 240
 
-    def compute(request: Request) -> Result:
+    def compute(request: Integer) -> Integer:
+        if request.value == 0:
+            raise ValueError("backend failed")
         if request.value < 0:
-            return Result.model_validate({"value": sentinel})
-        return Result(value=request.value**2)
+            return Integer.model_validate({"value": sentinel})
+        return Integer(value=request.value**2)
 
     catalog = Catalog(
         (
@@ -94,16 +93,21 @@ def test_cli_separates_invalid_requests_and_invalid_result_diagnostics(
                 operation_id="test.integer.square",
                 title="Square an integer",
                 description="Return the integer square.",
-                request_type=Request,
-                result_type=Result,
+                request_type=Integer,
+                result_type=Integer,
                 run=compute,
             ),
         )
     )
     monkeypatch.setattr(Catalog, "open", lambda: catalog)
     runner = CliRunner()
-    cases = (("3", None), ('"bad"', "INVALID_ARGUMENT"), ("-3", "COMMAND_FAILED"))
-    for raw, code in cases:
+    cases = (
+        ("3", None, None),
+        ('"bad"', "INVALID_ARGUMENT", None),
+        ("0", "COMMAND_FAILED", "backend failed"),
+        ("-3", "COMMAND_FAILED", "operation returned an invalid typed result"),
+    )
+    for raw, code, message in cases:
         result = runner.invoke(
             app, ["run", "test.integer.square", "--json", '{"value":' + raw + "}"]
         )
@@ -116,5 +120,5 @@ def test_cli_separates_invalid_requests_and_invalid_result_diagnostics(
         diagnostic = json.loads(result.stderr)["error"]
         assert diagnostic["code"] == code
         assert "unprojected-result-" not in diagnostic["message"]
-        if code == "COMMAND_FAILED":
-            assert diagnostic["message"] == "operation returned an invalid typed result"
+        if message is not None:
+            assert diagnostic["message"] == message

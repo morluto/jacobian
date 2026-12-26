@@ -1,4 +1,4 @@
-"""Independent exhaustive checks for finite CSP domain consistency."""
+"""Independent scan and boundary checks for finite CSP domain consistency."""
 
 from __future__ import annotations
 
@@ -15,6 +15,9 @@ from jacobian.math.logic.relational_structures.consistency._models import (
     CspDomainRequest,
 )
 from jacobian.math.logic.relational_structures.consistency._tools import TOOLS
+from jacobian.math.logic.relational_structures.consistency._tools import (
+    _run_generalized_arc_consistency as _gac,
+)
 from jacobian.math.logic.relational_structures.consistency.operations import (
     generalized_arc_consistency,
 )
@@ -22,11 +25,6 @@ from jacobian.math.logic.relational_structures.values import (
     FiniteRelationalStructure,
     FiniteRelationSymbol,
 )
-
-
-def _gac(request: CspDomainRequest) -> CspDomainConsistency:
-    """Call the kernel the way the published runner does."""
-    return generalized_arc_consistency(request.instance, request.domains)
 
 
 def _instance(
@@ -99,7 +97,7 @@ def _scan_oracle(
 
 
 def test_worklist_matches_independent_scan_on_cascading_and_degenerate_cases() -> None:
-    # x!=y and y=z force z and then x after the initial restriction.
+    # Each constraint advances one step around the directed three-cycle.
     instance = _instance(
         3,
         (2,),
@@ -115,6 +113,7 @@ def test_worklist_matches_independent_scan_on_cascading_and_degenerate_cases() -
     for domains in cases:
         request = CspDomainRequest(instance=instance, domains=domains)
         result = _gac(request)
+        assert result.initial_domains == domains
         assert result.domains == _scan_oracle(instance, domains)
         assert (
             CspDomainConsistency.model_validate_json(result.model_dump_json()) == result
@@ -140,16 +139,16 @@ def test_repeated_constraint_occurrences_share_exact_support_work(
 ) -> None:
     from jacobian.math.logic.relational_structures.consistency import operations
 
-    instance = _instance(
-        2,
-        (2,),
-        (((0, 1),),),
-        2,
-        ((0, (0, 1)), (0, (0, 1))),
-    )
     monkeypatch.setattr(operations, "MAX_GAC_CANDIDATE_ROWS", 1)
-    result = _gac(CspDomainRequest(instance=instance, domains=((0, 1), (0, 1))))
-    assert result.domains == ((0,), (1,))
+
+    def request(second: tuple[int, int]) -> CspDomainRequest:
+        instance = _instance(2, (2,), (((0, 1),),), 2, ((0, (0, 1)), (0, second)))
+        return CspDomainRequest(instance=instance, domains=((0, 1),) * 2)
+
+    assert _gac(request((0, 1))).domains == ((0,), (1,))
+    with pytest.raises(OperationResourceAdmissionError) as error:
+        _gac(request((1, 0)))
+    assert error.value.errors()[0]["type"] == "relational.csp.consistency.work_bound"
 
 
 def test_arc_consistency_does_not_claim_global_satisfiability() -> None:
@@ -175,17 +174,6 @@ def test_zero_variable_true_nullary_and_domain_validation() -> None:
         CspDomainRequest(instance=instance, domains=((0,),))
 
 
-def test_candidate_expansion_is_admitted_before_kernel_work(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from jacobian.math.logic.relational_structures.consistency import operations
-
-    monkeypatch.setattr(operations, "MAX_GAC_CANDIDATE_ROWS", 0)
-    instance = _instance(2, (1,), (((0,),),), 1, ((0, (0,)),))
-    with pytest.raises(OperationResourceAdmissionError):
-        _gac(CspDomainRequest(instance=instance, domains=((0, 1),)))
-
-
 def test_native_call_rejects_noncanonical_constructed_instance() -> None:
     from jacobian.catalog.models import OperationDomainValidationError
 
@@ -202,9 +190,8 @@ def test_native_call_rejects_noncanonical_constructed_instance() -> None:
         variable_count=1,
         constraints=canonical.constraints,
     )
-    request = CspDomainRequest.model_construct(instance=malformed, domains=((0, 1),))
     with pytest.raises(OperationDomainValidationError) as error:
-        _gac(request)
+        generalized_arc_consistency(malformed, ((0, 1),))
     assert (
         error.value.errors()[0]["type"] == "relational.csp.consistency.instance_shape"
     )

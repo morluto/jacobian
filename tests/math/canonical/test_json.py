@@ -51,14 +51,13 @@ def test_strict_json_encoding_preserves_unreduced_rationals_and_unicode() -> Non
 
 
 def test_canonical_encoding_enforces_only_a_caller_supplied_byte_limit() -> None:
-    value = {"value": "longer than this boundary"}
-
-    assert encode_strict_json(value)
-    assert canonicalize_json(value)
-    with pytest.raises(CanonicalizationError, match="configured size limit"):
-        encode_strict_json(value, limits=CanonicalLimits(max_output_bytes=8))
-    with pytest.raises(CanonicalizationError, match="configured size limit"):
-        canonicalize_json(value, limits=CanonicalLimits(max_output_bytes=8))
+    value = {"é": 0}
+    expected = '{"é":0}'.encode()
+    for encode in (encode_strict_json, canonicalize_json):
+        assert encode(value) == expected
+        assert encode(value, limits=CanonicalLimits(max_output_bytes=8)) == expected
+        with pytest.raises(CanonicalizationError, match="configured size limit"):
+            encode(value, limits=CanonicalLimits(max_output_bytes=7))
 
 
 @pytest.mark.parametrize(
@@ -79,21 +78,11 @@ def test_strict_json_object_size_matches_encoded_empty_single_and_escaped_keys(
 
 
 @pytest.mark.parametrize(
-    "value",
-    [
-        {"weight": 0.5},
-        '{"x": 1, "x": 2}',
-        {"weight": {"num": "1", "den": "0"}},
-    ],
-)
-def test_ambiguous_or_inexact_json_is_rejected(value: object) -> None:
-    with pytest.raises(CanonicalizationError, match=r"not allowed|duplicate|zero"):
-        canonicalize_json(value)
-
-
-@pytest.mark.parametrize(
     ("value", "message"),
     [
+        ({"weight": 0.5}, "JSON floating-point numbers are not allowed"),
+        ({"weight": {"num": "1", "den": "0"}}, "rational denominator cannot be zero"),
+        (b'\xef\xbb\xbf{"value":1}', "JSON input must not contain a UTF-8 BOM"),
         ('{"value": NaN}', "non-finite JSON value is not allowed"),
         (
             '{"secret": 1, "secret": 2}',
@@ -110,8 +99,6 @@ def test_canonical_errors_preserve_only_repair_relevant_context(
         canonicalize_json(value)
 
     assert str(raised.value) == message
-    assert "NaN" not in str(raised.value)
-    assert "tuple" not in str(raised.value)
 
 
 def test_canonical_rational_wire_model_rejects_unreduced_input() -> None:
@@ -182,9 +169,7 @@ def test_negative_zero_is_not_a_canonical_integer_encoding() -> None:
 
 
 def test_num_den_is_a_reserved_exact_rational_shape() -> None:
-    assert canonicalize_json({"num": "2", "den": "4"}) == canonicalize_json(
-        {"num": "1", "den": "2"}
-    )
+    assert canonicalize_json({"num": "2", "den": "4"}) == b'{"den":"2","num":"1"}'
 
 
 def test_num_den_schema_property_map_is_regular_json() -> None:
@@ -196,13 +181,6 @@ def test_num_den_schema_property_map_is_regular_json() -> None:
     )
 
     assert encoded == b'{"den":{"type":"string"},"num":{"type":"string"}}'
-
-
-def test_unicode_bom_and_non_json_tuples_are_rejected() -> None:
-    with pytest.raises(CanonicalizationError, match=r"BOM"):
-        canonicalize_json(b'\xef\xbb\xbf{"value":1}')
-    with pytest.raises(CanonicalizationError, match=r"unsupported JSON value type"):
-        canonicalize_json({"value": (1, 2)})
 
 
 def test_nesting_beyond_the_configured_limit_is_rejected() -> None:

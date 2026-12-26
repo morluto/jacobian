@@ -103,9 +103,10 @@ def test_nested_model_uses_its_own_fields() -> None:
 def test_scalar_storage_is_opaque_and_left_for_scalar_validation() -> None:
     hostile = HostileList()
     raw = {"children": [], "own": [], "scalar": hostile}
-    assert project_owned_containers(raw, Root)["scalar"] is hostile
+    projected = project_owned_containers(raw, Root)
+    assert projected["scalar"] is hostile
     with pytest.raises(ValidationError) as error:
-        Root.model_validate(project_owned_containers(raw, Root), strict=True)
+        Root.model_validate(projected, strict=True)
     assert error.value.errors()[0]["type"] == "int_type"
 
 

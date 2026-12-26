@@ -98,6 +98,7 @@ def test_face_curvature_preserves_orientation_and_table_product() -> None:
     group, index = _s3()
     _, field, complex_value = _triangle(group, index)
     result = finite_group_gauge_curvature(complex_value, field)
+    assert (result.field, result.complex) == (field, complex_value)
     identity = group.identity
     to_permutation = {value: key for key, value in index.items()}
 
@@ -234,28 +235,8 @@ def test_parent_table_repetition_is_admitted_before_face_values_are_built() -> N
 
 
 def test_a_face_free_complex_is_vacuously_flat() -> None:
-    """A complex may represent no 2-cells, and that is not a malformed complex.
-
-    The canonical degenerate complex has an empty curvature family and is
-    vacuously flat. Requiring at least one face excluded it from the carrier,
-    from ``_admit_faces``, and from the curvature result, so the whole face-free
-    case was unreachable.
-    """
     group, index = _s3()
-    lattice = GaugeLattice(
-        vertices=("a", "b"),
-        edges=(GaugeEdge(edge_id="ab", tail="a", head="b"),),
-    )
-    field = FiniteGroupGaugeField(
-        lattice=lattice,
-        group=group,
-        edge_values=(
-            FiniteGroupGaugeEdgeLabel(
-                edge_id="ab",
-                value=FiniteGroupTableElement(group=group, index=index[(1, 0, 2)]),
-            ),
-        ),
-    )
+    lattice, field, _ = _triangle(group, index)
     face_free = construct_finite_group_gauge_complex(lattice, group, ())
     assert face_free.faces == ()
 
@@ -265,5 +246,4 @@ def test_a_face_free_complex_is_vacuously_flat() -> None:
 
     # The empty row family must also survive decoding, not just construction.
     decoded = FiniteGroupGaugeCurvatureResult.model_validate(result.model_dump())
-    assert decoded.face_values == ()
-    assert decoded.flat is True
+    assert decoded == result

@@ -6,23 +6,21 @@ import pytest
 from pydantic import ValidationError
 
 from jacobian.catalog.models import (
+    MathTools,
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
 from jacobian.math.gauge import (
     FiniteGroupGaugeEdgeLabel,
     FiniteGroupGaugeField,
-    FiniteGroupGaugeHolonomyResult,
     GaugeEdge,
     GaugeLattice,
     GaugePathStep,
     OrientedGaugePath,
+    finite_group_gauge_holonomy,
 )
 from jacobian.math.gauge import finite_group as finite_group_kernel
-from jacobian.math.gauge import (
-    finite_group_gauge_holonomy as native_finite_group_gauge_holonomy,
-)
-from jacobian.math.gauge._models import FiniteGroupGaugeHolonomyRequest
+from jacobian.math.gauge._tools import TOOLS
 from jacobian.math.groups._table_models import (
     FiniteGroupTable,
     FiniteGroupTableElement,
@@ -33,22 +31,15 @@ from jacobian.math.groups._tools import construct_finite_group_table
 type Permutation = tuple[int, ...]
 
 
-def finite_group_gauge_holonomy(
-    request: FiniteGroupGaugeHolonomyRequest,
-) -> FiniteGroupGaugeHolonomyResult:
-    """Exercise a decoded wire envelope through the request-free kernel."""
-    return native_finite_group_gauge_holonomy(request.field, request.path)
-
-
-def _s3() -> tuple[FiniteGroupTable, dict[Permutation, int]]:
-    elements = tuple(permutations(range(3)))
+def _symmetric_group(size: int = 3) -> tuple[FiniteGroupTable, dict[Permutation, int]]:
+    elements = tuple(permutations(range(size)))
 
     def compose(first: Permutation, second: Permutation) -> Permutation:
-        return tuple(second[first[i]] for i in range(3))
+        return tuple(second[first[i]] for i in range(size))
 
     index = {element: i for i, element in enumerate(elements)}
     table = tuple(tuple(index[compose(a, b)] for b in elements) for a in elements)
-    identity = index[(0, 1, 2)]
+    identity = index[tuple(range(size))]
     return construct_finite_group_table(
         FiniteGroupTableRequest(multiplication=table, identity=identity)
     ).group, index
@@ -79,19 +70,6 @@ def _field(
     )
 
 
-def _s4_group() -> FiniteGroupTable:
-    elements = tuple(permutations(range(4)))
-
-    def compose(first: Permutation, second: Permutation) -> Permutation:
-        return tuple(second[first[i]] for i in range(4))
-
-    index = {element: i for i, element in enumerate(elements)}
-    table = tuple(tuple(index[compose(a, b)] for b in elements) for a in elements)
-    return construct_finite_group_table(
-        FiniteGroupTableRequest(multiplication=table, identity=index[(0, 1, 2, 3)])
-    ).group
-
-
 def _loop_field(group: FiniteGroupTable, edge_count: int) -> FiniteGroupGaugeField:
     ids = tuple(f"edge-{i:03}" for i in range(edge_count))
     lattice = GaugeLattice(
@@ -112,7 +90,7 @@ def _loop_field(group: FiniteGroupTable, edge_count: int) -> FiniteGroupGaugeFie
 
 
 def test_noncommutative_path_order_and_serialization() -> None:
-    group, index = _s3()
+    group, index = _symmetric_group()
     field = _field(group, index)
     path = OrientedGaugePath(
         steps=(
@@ -120,24 +98,30 @@ def test_noncommutative_path_order_and_serialization() -> None:
             GaugePathStep(edge_id="e2", forward=True),
         )
     )
-    result = finite_group_gauge_holonomy(
-        FiniteGroupGaugeHolonomyRequest(field=field, path=path)
-    )
+    result = finite_group_gauge_holonomy(field, path)
     expected = group.multiplication[index[(1, 2, 0)]][index[(1, 0, 2)]]
     opposite = group.multiplication[index[(1, 0, 2)]][index[(1, 2, 0)]]
     assert expected != opposite
     assert result.holonomy.index == expected
-    assert native_finite_group_gauge_holonomy(field, path) == result
-    decoded = FiniteGroupGaugeHolonomyRequest.model_validate(
-        FiniteGroupGaugeHolonomyRequest.model_dump(
-            FiniteGroupGaugeHolonomyRequest(field=field, path=path)
-        )
+    assert (result.start, result.end) == ("a", "c")
+    assert [(c.edge_id, c.forward, c.value) for c in result.contributions] == [
+        (label.edge_id, True, label.value) for label in field.edge_values
+    ]
+    tools: MathTools = TOOLS
+    tool = next(
+        t
+        for t in tools
+        if t.operation_id == "lattice_gauge.finite_group.holonomy.compute"
     )
-    assert finite_group_gauge_holonomy(decoded).holonomy == result.holonomy
+    request = tool.request_type.model_validate(
+        {"field": field.model_dump(), "path": path.model_dump()}
+    )
+    assert tool.run(request) == result
+    assert type(result).model_validate_json(result.model_dump_json()) == result
 
 
 def test_backtracking_is_identity_and_reverse_path_inverts_product() -> None:
-    group, index = _s3()
+    group, index = _symmetric_group()
     field = _field(group, index)
     backtrack = OrientedGaugePath(
         steps=(
@@ -145,9 +129,7 @@ def test_backtracking_is_identity_and_reverse_path_inverts_product() -> None:
             GaugePathStep(edge_id="e1", forward=False),
         )
     )
-    identity = finite_group_gauge_holonomy(
-        FiniteGroupGaugeHolonomyRequest(field=field, path=backtrack)
-    )
+    identity = finite_group_gauge_holonomy(field, backtrack)
     assert identity.holonomy.index == group.identity
     path = OrientedGaugePath(
         steps=(
@@ -161,31 +143,25 @@ def test_backtracking_is_identity_and_reverse_path_inverts_product() -> None:
             GaugePathStep(edge_id="e1", forward=False),
         )
     )
-    forward_value = finite_group_gauge_holonomy(
-        FiniteGroupGaugeHolonomyRequest(field=field, path=path)
-    ).holonomy.index
-    reverse_value = finite_group_gauge_holonomy(
-        FiniteGroupGaugeHolonomyRequest(field=field, path=reverse)
-    ).holonomy.index
+    forward_value = finite_group_gauge_holonomy(field, path).holonomy.index
+    reverse_value = finite_group_gauge_holonomy(field, reverse).holonomy.index
     assert reverse_value == group.inverse[forward_value]
 
 
 def test_malformed_constructed_group_is_rejected_structurally() -> None:
-    group, _ = _s3()
+    group, index = _symmetric_group()
     malformed_group = type(group).model_construct(identity=0, inverse=group.inverse)
-    field = _field(group, _s3()[1])
+    field = _field(group, index)
     malformed_field = FiniteGroupGaugeField.model_construct(
         lattice=field.lattice, group=malformed_group, edge_values=field.edge_values
     )
-    request = FiniteGroupGaugeHolonomyRequest.model_construct(
-        field=malformed_field, path=OrientedGaugePath(steps=(), basepoint="a")
-    )
+    path = OrientedGaugePath(steps=(), basepoint="a")
     with pytest.raises(OperationDomainValidationError):
-        finite_group_gauge_holonomy(request)
+        finite_group_gauge_holonomy(malformed_field, path)
 
 
 def test_bypass_constructed_nested_carriers_are_rejected_structurally() -> None:
-    group, index = _s3()
+    group, index = _symmetric_group()
     field = _field(group, index)
     path = OrientedGaugePath(steps=(), basepoint="a")
     malformed_edges = GaugeLattice.model_construct(
@@ -218,73 +194,56 @@ def test_bypass_constructed_nested_carriers_are_rejected_structurally() -> None:
     )
     for malformed_field in malformed_fields:
         with pytest.raises(OperationDomainValidationError):
-            finite_group_gauge_holonomy(
-                FiniteGroupGaugeHolonomyRequest.model_construct(
-                    field=malformed_field, path=path
-                )
-            )
+            finite_group_gauge_holonomy(malformed_field, path)
 
     # A bypass-constructed edge value missing its table element must be
     # rejected rather than dereferenced.
     malformed_value = FiniteGroupGaugeEdgeLabel.model_construct(edge_id="e1")
     with pytest.raises(OperationDomainValidationError):
         finite_group_gauge_holonomy(
-            FiniteGroupGaugeHolonomyRequest.model_construct(
-                field=FiniteGroupGaugeField.model_construct(
-                    lattice=field.lattice,
-                    group=group,
-                    edge_values=(malformed_value, *field.edge_values[1:]),
-                ),
-                path=path,
-            )
+            FiniteGroupGaugeField.model_construct(
+                lattice=field.lattice,
+                group=group,
+                edge_values=(malformed_value, *field.edge_values[1:]),
+            ),
+            path,
         )
 
 
 def test_bypass_constructed_path_steps_are_rejected_structurally() -> None:
-    group, index = _s3()
+    group, index = _symmetric_group()
     field = _field(group, index)
     malformed_path = OrientedGaugePath.model_construct(
         steps=(GaugePathStep.model_construct(edge_id="e1"),),
         basepoint=None,
     )
     with pytest.raises(OperationDomainValidationError):
-        finite_group_gauge_holonomy(
-            FiniteGroupGaugeHolonomyRequest.model_construct(
-                field=field, path=malformed_path
-            )
-        )
+        finite_group_gauge_holonomy(field, malformed_path)
 
 
 def test_noncanonical_edge_label_is_rejected() -> None:
-    group, index = _s3()
+    group, index = _symmetric_group()
     field = _field(group, index)
     malformed_field = FiniteGroupGaugeField.model_construct(
         lattice=field.lattice,
         group=group,
         edge_values=(object(), *field.edge_values[1:]),
     )
-    request = FiniteGroupGaugeHolonomyRequest.model_construct(
-        field=malformed_field,
-        path=OrientedGaugePath(steps=(), basepoint="a"),
-    )
-    from jacobian.catalog.models import OperationDomainValidationError
+    path = OrientedGaugePath(steps=(), basepoint="a")
 
     with pytest.raises(OperationDomainValidationError):
-        finite_group_gauge_holonomy(request)
+        finite_group_gauge_holonomy(malformed_field, path)
 
 
 def test_mismatched_nonempty_path_basepoint_is_rejected() -> None:
-    group, index = _s3()
+    group, index = _symmetric_group()
     field = _field(group, index)
     path = OrientedGaugePath(
         steps=(GaugePathStep(edge_id="e1", forward=True),), basepoint="c"
     )
-    from jacobian.catalog.models import OperationDomainValidationError
 
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        finite_group_gauge_holonomy(
-            FiniteGroupGaugeHolonomyRequest(field=field, path=path)
-        )
+        finite_group_gauge_holonomy(field, path)
     assert (
         exc_info.value.errors()[0]["type"]
         == "lattice_gauge.finite_group.path_basepoint"
@@ -292,55 +251,27 @@ def test_mismatched_nonempty_path_basepoint_is_rejected() -> None:
 
 
 def test_edge_parent_substitution_is_rejected() -> None:
-    group, index = _s3()
+    group, index = _symmetric_group()
     other = construct_finite_group_table(
         FiniteGroupTableRequest(
             multiplication=((0, 1, 2), (1, 2, 0), (2, 0, 1)), identity=0
         )
     ).group
-    # Change the table parent while retaining an edge element from the original
-    # table; the typed field must reject that mismatched parent.
-    values = (
-        FiniteGroupGaugeEdgeLabel(
-            edge_id="e1",
-            value=FiniteGroupTableElement(group=group, index=index[(1, 2, 0)]),
-        ),
-        FiniteGroupGaugeEdgeLabel(
-            edge_id="e2",
-            value=FiniteGroupTableElement(group=group, index=index[(1, 0, 2)]),
-        ),
-    )
-    with pytest.raises(ValidationError):
-        FiniteGroupGaugeField.model_validate(
-            {
-                "lattice": _field(group, index).lattice.model_dump(),
-                "group": other.model_dump(),
-                "edge_values": [v.model_dump() for v in values],
-            }
-        )
+    payload = _field(group, index).model_dump()
+    payload["group"] = other.model_dump()
+    with pytest.raises(ValidationError) as error:
+        FiniteGroupGaugeField.model_validate(payload)
+    assert error.value.errors()[0]["type"] == "lattice_gauge.finite_group_value_parent"
 
 
-def test_output_expansion_is_admitted_before_contribution_construction() -> None:
-    group = _s4_group()
-    field = _loop_field(group, 1)
-    path = OrientedGaugePath.model_construct(
-        steps=tuple(GaugePathStep(edge_id="loop", forward=True) for _ in range(256)),
-        basepoint=None,
-    )
-    with pytest.raises(OperationResourceAdmissionError):
-        finite_group_gauge_holonomy(
-            FiniteGroupGaugeHolonomyRequest(field=field, path=path)
-        )
-
-
-def test_aggregate_parent_table_output_is_admitted_before_result_construction(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("edge_count", "steps"), [(1, 256), (128, 50)])
+def test_output_budget_precedes_contributions_and_result(
+    monkeypatch: pytest.MonkeyPatch, edge_count: int, steps: int
 ) -> None:
-    group = _s4_group()
-    field = _loop_field(group, 128)
-    path = OrientedGaugePath.model_construct(
-        steps=tuple(GaugePathStep(edge_id="edge-000", forward=True) for _ in range(50)),
-        basepoint=None,
+    group, _ = _symmetric_group(4)
+    field = _loop_field(group, edge_count)
+    path = OrientedGaugePath(
+        steps=(GaugePathStep(edge_id="edge-000", forward=True),) * steps
     )
 
     def output_construction_is_too_late(*args: object, **kwargs: object) -> NoReturn:
@@ -360,21 +291,18 @@ def test_aggregate_parent_table_output_is_admitted_before_result_construction(
             {"model_construct": staticmethod(output_construction_is_too_late)},
         ),
     )
-    with pytest.raises(OperationResourceAdmissionError):
-        finite_group_gauge_holonomy(
-            FiniteGroupGaugeHolonomyRequest(field=field, path=path)
-        )
+    with pytest.raises(OperationResourceAdmissionError) as error:
+        finite_group_gauge_holonomy(field, path)
+    assert error.value.errors()[0]["type"] == "lattice_gauge.finite_group.output_bound"
 
 
 def test_smaller_s4_output_boundary_is_accepted() -> None:
-    group = _s4_group()
+    group, _ = _symmetric_group(4)
     field = _loop_field(group, 1)
     path = OrientedGaugePath.model_construct(
         steps=tuple(GaugePathStep(edge_id="edge-000", forward=True) for _ in range(50)),
         basepoint=None,
     )
-    result = finite_group_gauge_holonomy(
-        FiniteGroupGaugeHolonomyRequest(field=field, path=path)
-    )
+    result = finite_group_gauge_holonomy(field, path)
     assert result.holonomy.index == group.identity
     assert len(result.contributions) == 50

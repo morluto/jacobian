@@ -250,11 +250,10 @@ def test_maximum_length_labels_are_not_rejected_by_a_serialized_size_estimate() 
     assert type(complex_).model_validate_json(complex_.model_dump_json()) == complex_
 
 
-@pytest.mark.parametrize("admission", ("native", "value"))
 @pytest.mark.parametrize("explicit_basepoint", (False, True))
 @pytest.mark.parametrize("group_order", (8, 24))
 def test_maximum_mixed_step_and_constant_faces_are_accepted(
-    admission: str, explicit_basepoint: bool, group_order: int
+    explicit_basepoint: bool, group_order: int
 ) -> None:
     """Saturated step counts can coexist with 112 constant-face basepoints."""
     vertices = tuple(f"v{i:02}" for i in range(64))
@@ -293,23 +292,17 @@ def test_maximum_mixed_step_and_constant_faces_are_accepted(
             5592 if explicit_basepoint else 5576
         )
     request = FiniteGroupGaugeComplexRequest(lattice=lattice, group=group, faces=faces)
-    if admission == "native":
-        result = construct_finite_group_gauge_complex(
-            request.lattice, request.group, request.faces
-        )
-    else:
-        result = FiniteGroupGaugeComplex.model_validate_json(request.model_dump_json())
-    assert result.lattice == lattice
-    assert result.group == group
-    assert result.faces == faces
-    assert sum(len(face.boundary.steps) for face in result.faces) == 4096
-    assert sum(not face.boundary.steps for face in result.faces) == 112
+    result = construct_finite_group_gauge_complex(
+        request.lattice, request.group, request.faces
+    )
+    decoded = FiniteGroupGaugeComplex.model_validate_json(request.model_dump_json())
+    assert (result.lattice, result.group, result.faces) == (lattice, group, faces)
+    assert decoded == result
     assert (
         FiniteGroupGaugeComplex.model_validate_json(result.model_dump_json()) == result
     )
     # The order-24 carrier exceeds curvature's independent output envelope.
     if group_order == 8:
-        decoded = FiniteGroupGaugeComplex.model_validate_json(result.model_dump_json())
         field = FiniteGroupGaugeField(
             lattice=lattice,
             group=group,
@@ -323,5 +316,7 @@ def test_maximum_mixed_step_and_constant_faces_are_accepted(
         )
         curvature = finite_group_gauge_curvature(decoded, field)
         assert curvature.flat
-        assert len(curvature.face_values) == 128
+        assert [item.face_id for item in curvature.face_values] == [
+            face.face_id for face in faces
+        ]
         assert all(face.value.index == 0 for face in curvature.face_values)

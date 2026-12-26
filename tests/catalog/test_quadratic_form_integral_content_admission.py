@@ -16,27 +16,41 @@ from jacobian.math.number_theory.quadratic_forms.general.values import (
 )
 
 
-def test_catalog_integral_content_bounds_support_before_copying(
-    monkeypatch: pytest.MonkeyPatch,
+def _diagonal(size: int, denominator: int) -> RationalQuadraticForm:
+    return RationalQuadraticForm(
+        axis=tuple(f"x{i}" for i in range(size)),
+        diagonal_coefficients=(CanonicalRational(num=1, den=denominator),) * size,
+    )
+
+
+@pytest.mark.parametrize("forged", [False, True])
+def test_unadmitted_forms_are_never_copied(
+    monkeypatch: pytest.MonkeyPatch, forged: bool
 ) -> None:
     operation = Catalog.open().operation("quadratic_form.integral_content.compute")
     assert operation is not None
-    axis = tuple(f"x{i}" for i in range(4097))
-    form = RationalQuadraticForm(
-        axis=axis,
-        diagonal_coefficients=tuple(CanonicalRational(num=1, den=1) for _ in axis),
+    expected: (
+        type[OperationDomainValidationError] | type[OperationResourceAdmissionError]
     )
-    request = operation.request_type(form=form)
+    if forged:
+        form = RationalQuadraticForm.model_construct(
+            axis=(["nested"],), diagonal_coefficients=(CanonicalRational(num=1, den=1),)
+        )
+        request = operation.request_type.model_construct(form=form)
+        expected = OperationDomainValidationError
+        code = "quadratic_form.form_structure"
+    else:
+        request = operation.request_type(form=_diagonal(4097, 1))
+        expected = OperationResourceAdmissionError
+        code = "quadratic_form.invariant_support_bound"
 
     def refuse_dump(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("over-budget forms must not be copied during catalog execution")
+        pytest.fail("unadmitted form copied before refusal")
 
     monkeypatch.setattr(RationalQuadraticForm, "model_dump", refuse_dump)
-
-    with pytest.raises(OperationResourceAdmissionError) as refusal:
+    with pytest.raises(expected) as refusal:
         operation.run(request)
-
-    assert refusal.value.errors()[0]["type"] == "quadratic_form.invariant_support_bound"
+    assert refusal.value.errors()[0]["type"] == code
 
 
 @pytest.mark.parametrize("support", [1, 4097])
@@ -45,11 +59,7 @@ def test_catalog_and_native_content_admit_support_before_integrality(
 ) -> None:
     operation = Catalog.open().operation("quadratic_form.integral_content.compute")
     assert operation is not None
-    axis = tuple(f"x{i}" for i in range(support))
-    form = RationalQuadraticForm(
-        axis=axis,
-        diagonal_coefficients=tuple(CanonicalRational(num=1, den=2) for _ in axis),
-    )
+    form = _diagonal(support, 2)
     request = operation.request_type(form=form)
     expected = (
         OperationResourceAdmissionError
@@ -69,26 +79,6 @@ def test_catalog_and_native_content_admit_support_before_integrality(
 
     assert catalog_refusal.value.errors()[0]["type"] == code
     assert native_refusal.value.errors()[0]["type"] == code
-
-
-def test_catalog_content_refuses_forged_request_form_before_copying(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    operation = Catalog.open().operation("quadratic_form.integral_content.compute")
-    assert operation is not None
-    form = RationalQuadraticForm.model_construct(
-        axis=(["nested"] * 4097,),
-        diagonal_coefficients=(CanonicalRational(num=1, den=1),),
-    )
-    request = operation.request_type.model_construct(form=form)
-
-    def refuse_dump(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("a forged wrapper must not bypass native form admission")
-
-    monkeypatch.setattr(RationalQuadraticForm, "model_dump", refuse_dump)
-    with pytest.raises(OperationDomainValidationError) as refusal:
-        operation.run(request)
-    assert refusal.value.errors()[0]["type"] == "quadratic_form.form_structure"
 
 
 def test_catalog_content_refuses_a_forged_request_missing_its_form() -> None:

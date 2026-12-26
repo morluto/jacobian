@@ -29,7 +29,10 @@ from jacobian.math.geometry.polytopes.complexes.operations import (
 from jacobian.math.matrices.operations import product_result
 from jacobian.math.matrices.values import RationalMatrix
 
+OPERATION = "polyhedral_complex.spline_dimension.compute"
 
+
+@pytest.fixture(scope="module")
 def wide_spline_complex() -> PolytopalComplexClosureResult:
     """Two 4-simplices on opposite sides of one dense rational 3-facet."""
     n = 10**31
@@ -65,14 +68,22 @@ def wide_spline_complex() -> PolytopalComplexClosureResult:
 
 @pytest.mark.parametrize("degree,smoothness", [(4, 3), (5, 4), (3, 4), (1, -1)])
 def test_wide_dimension_retains_exact_two_cell_space(
-    degree: int, smoothness: int
+    wide_spline_complex: PolytopalComplexClosureResult, degree: int, smoothness: int
 ) -> None:
-    complex_value = wide_spline_complex()
-    result = spline_dimension(
-        SplineDimensionRequest(
-            complex=complex_value, degree=degree, smoothness=smoothness
-        )
+    request = SplineDimensionRequest(
+        complex=wide_spline_complex, degree=degree, smoothness=smoothness
     )
+    result = spline_dimension(request)
+    assert (result.complex, result.degree, result.smoothness) == (
+        wide_spline_complex,
+        degree,
+        smoothness,
+    )
+    if (degree, smoothness) == (4, 3):
+        dispatched = invoke_operation(
+            OPERATION, request.model_dump(mode="json"), Catalog.open()
+        )
+        assert dispatched.output == result.model_dump(mode="json")
     monomials = comb(4 + degree, degree)
     multiples = comb(4 + degree - smoothness - 1, 4) if degree > smoothness else 0
     expected_rank = monomials - multiples if smoothness >= 0 else 0
@@ -109,26 +120,25 @@ def test_wide_dimension_retains_exact_two_cell_space(
         assert all(entry.num == 0 for row in product.product.entries for entry in row)
 
 
-@pytest.mark.parametrize(
-    "limit,index",
-    [
-        ("MAX_SPLINE_DIMENSION_INTERMEDIATE_DIGITS", 0),
-        ("MAX_SPLINE_DIMENSION_INTERMEDIATE_BYTES", 1),
-        ("MAX_SPLINE_DIMENSION_OUTPUT_DIGITS", 2),
-    ],
-)
 def test_dimension_refuses_source_growth_before_expansion(
-    monkeypatch: pytest.MonkeyPatch, limit: str, index: int
+    wide_spline_complex: PolytopalComplexClosureResult, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    complex_value = wide_spline_complex()
-    request = SplineDimensionRequest(complex=complex_value, degree=4, smoothness=3)
-    _, width, row_bound, _ = spline_kernel._admit_spline_dimension(complex_value, 4, 3)
-    bounds = spline_kernel._admit_spline_dimension_height(
-        complex_value, 4, 3, width, row_bound
+    request = SplineDimensionRequest(
+        complex=wide_spline_complex, degree=4, smoothness=3
     )
-    monkeypatch.setattr(spline_kernel, limit, bounds[index])
-    assert spline_dimension(request).nullity == 71
-    monkeypatch.setattr(spline_kernel, limit, bounds[index] - 1)
+    # Two 70-column cells, one interface with 70 - 1 independent constraints.
+    digits, storage, output = spline_kernel._admit_spline_dimension_height(
+        wide_spline_complex, 4, 3, 140, 69
+    )
+    limits = {
+        "MAX_SPLINE_DIMENSION_INTERMEDIATE_DIGITS": digits,
+        "MAX_SPLINE_DIMENSION_INTERMEDIATE_BYTES": storage,
+        "MAX_SPLINE_DIMENSION_OUTPUT_DIGITS": output,
+    }
+    with monkeypatch.context() as exact:
+        for limit, bound in limits.items():
+            exact.setattr(spline_kernel, limit, bound)
+        assert spline_dimension(request).nullity == 71
 
     def unexpected_expansion(*args: Any, **kwargs: Any) -> NoReturn:
         pytest.fail(
@@ -138,31 +148,15 @@ def test_dimension_refuses_source_growth_before_expansion(
     catalog = Catalog.open()
     monkeypatch.setattr(spline_kernel, "_spline_linear_powers", unexpected_expansion)
     monkeypatch.setattr(spline_kernel, "_spline_facet_remainders", unexpected_expansion)
-    with pytest.raises(OperationResourceAdmissionError) as error:
-        spline_dimension(request)
-    with pytest.raises(OperationResourceAdmissionError) as dispatch_error:
-        invoke_operation(
-            "polyhedral_complex.spline_dimension.compute",
-            request.model_dump(mode="json"),
-            catalog,
-        )
-    assert dispatch_error.value.errors()[0]["type"] == error.value.errors()[0]["type"]
-    suffix = "output" if index == 2 else "height"
-    assert (
-        error.value.errors()[0]["type"]
-        == f"polytopal_complex.spline_dimension_{suffix}"
-    )
-
-
-def test_wide_spline_dimension_public_dispatch() -> None:
-    complex_value = wide_spline_complex()
-    result = invoke_operation(
-        "polyhedral_complex.spline_dimension.compute",
-        {
-            "complex": complex_value.model_dump(mode="json"),
-            "degree": 4,
-            "smoothness": 3,
-        },
-        Catalog.open(),
-    )
-    assert result.output["rank"] == 69 and result.output["nullity"] == 71
+    payload = request.model_dump(mode="json")
+    for limit, bound in limits.items():
+        suffix = "output" if limit.endswith("OUTPUT_DIGITS") else "height"
+        code = f"polytopal_complex.spline_dimension_{suffix}"
+        with monkeypatch.context() as below:
+            below.setattr(spline_kernel, limit, bound - 1)
+            with pytest.raises(OperationResourceAdmissionError) as native:
+                spline_dimension(request)
+            with pytest.raises(OperationResourceAdmissionError) as dispatched:
+                invoke_operation(OPERATION, payload, catalog)
+            assert native.value.errors()[0]["type"] == code, limit
+            assert dispatched.value.errors()[0]["type"] == code, limit

@@ -1,6 +1,7 @@
 from itertools import product
 
 import pytest
+from tests.math.function_fields._examples import rational_field as _field
 
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.function_fields._models import (
@@ -10,21 +11,6 @@ from jacobian.math.function_fields._models import (
 from jacobian.math.function_fields.operations import (
     function_field_rational_places_degree_bounded,
 )
-
-
-def _field(prime: int) -> FiniteFunctionField:
-    one = PrimeFieldPolynomial(characteristic=prime, coefficients=(1,))
-    from jacobian.math.function_fields._models import (
-        FiniteFunctionField,
-        PrimeFieldRationalFunction,
-    )
-
-    return FiniteFunctionField(
-        characteristic=prime,
-        defining_polynomial=(
-            PrimeFieldRationalFunction(numerator=one, denominator=one),
-        ),
-    )
 
 
 def _divides(dividend: tuple[int, ...], divisor: tuple[int, ...], p: int) -> bool:
@@ -116,7 +102,6 @@ def test_degree_one_candidate_boundary_is_accepted_completely() -> None:
 def test_extension_field_is_rejected_instead_of_partially_enumerated() -> None:
     from jacobian.catalog.models import OperationDomainValidationError
     from jacobian.math.function_fields._models import (
-        FiniteFunctionField,
         PrimeFieldRationalFunction,
     )
 

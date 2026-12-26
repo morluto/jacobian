@@ -1,4 +1,6 @@
 import pytest
+from tests.math.function_fields._examples import affine_cubic as _field
+from tests.math.function_fields._examples import mod_five_ratio as _rf
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.function_fields._models import (
@@ -9,23 +11,6 @@ from jacobian.math.function_fields._models import (
 from jacobian.math.function_fields.hyperelliptic_affine_places import (
     enumerate_hyperelliptic_affine_places,
 )
-
-
-def _rf(coefficients: tuple[int, ...]) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(characteristic=5, coefficients=coefficients),
-        denominator=PrimeFieldPolynomial(characteristic=5, coefficients=(1,)),
-    )
-
-
-def _field() -> FiniteFunctionField:
-    # y^2 = x^3-x over GF(5), with three branch x-coordinates.
-    return FiniteFunctionField(
-        characteristic=5,
-        variable="x",
-        generator="y",
-        defining_polynomial=(_rf((0, 1, 0, 4)), _rf((0,)), _rf((1,))),
-    )
 
 
 def test_enumeration_is_complete_canonical_and_composes_with_valuation() -> None:

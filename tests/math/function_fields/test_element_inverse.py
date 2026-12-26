@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+from tests.math.function_fields._examples import artin_schreier_field as _field
+from tests.math.function_fields._examples import binary_ratio as _rf
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -10,7 +12,6 @@ from jacobian.catalog.models import (
 )
 from jacobian.math.function_fields import (
     FiniteFunctionFieldElement,
-    PrimeFieldPolynomial,
     PrimeFieldRationalFunction,
     function_field_element_inverse,
     function_field_element_multiply,
@@ -19,25 +20,6 @@ from jacobian.math.function_fields._models import FiniteFunctionField
 from jacobian.math.function_fields._tools import TOOLS
 
 OPERATION_ID = "function_field.element.inverse.compute"
-
-
-def _rf(
-    numerator: tuple[int, ...], denominator: tuple[int, ...] = (1,)
-) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(characteristic=2, coefficients=numerator),
-        denominator=PrimeFieldPolynomial(characteristic=2, coefficients=denominator),
-    )
-
-
-def _field() -> FiniteFunctionField:
-    # y^2 + y + x is irreducible and separable over GF(2)(x).
-    return FiniteFunctionField(
-        characteristic=2,
-        variable="x",
-        generator="y",
-        defining_polynomial=(_rf((0, 1)), _rf((1,)), _rf((1,))),
-    )
 
 
 def _element(

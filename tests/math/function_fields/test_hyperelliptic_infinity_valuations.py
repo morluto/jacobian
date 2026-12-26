@@ -1,4 +1,7 @@
 import pytest
+from tests.math.function_fields._examples import finite_value as _finite_value
+from tests.math.function_fields._examples import infinity_cubic as _field
+from tests.math.function_fields._examples import mod_five_ratio as _rf
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.finite_fields.values import FiniteFieldPresentation
@@ -8,32 +11,11 @@ from jacobian.math.function_fields._models import (
     FunctionFieldFiniteValuation,
     FunctionFieldPositiveInfinityValuation,
     HyperellipticInfinityPlace,
-    PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
 )
 from jacobian.math.function_fields.operations import (
     function_field_element_multiply,
     function_field_hyperelliptic_infinity_valuation,
 )
-
-
-def _rf(
-    numerator: tuple[int, ...], denominator: tuple[int, ...] = (1,)
-) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(characteristic=5, coefficients=numerator),
-        denominator=PrimeFieldPolynomial(characteristic=5, coefficients=denominator),
-    )
-
-
-def _field(branch: tuple[int, ...] = (0, 1, 0, 4)) -> FiniteFunctionField:
-    # y^2 = x^3-x by default; the quintic fixture is also smooth.
-    return FiniteFunctionField(
-        characteristic=5,
-        variable="x",
-        generator="y",
-        defining_polynomial=(_rf(tuple(-v % 5 for v in branch)), _rf((0,)), _rf((1,))),
-    )
 
 
 def _place(field: FiniteFunctionField | None = None) -> HyperellipticInfinityPlace:
@@ -44,13 +26,6 @@ def _place(field: FiniteFunctionField | None = None) -> HyperellipticInfinityPla
             characteristic=5, modulus_coefficients=(0, 1), generator="z"
         ),
     )
-
-
-def _finite_value(
-    valuation: FunctionFieldFiniteValuation | FunctionFieldPositiveInfinityValuation,
-) -> int:
-    assert isinstance(valuation, FunctionFieldFiniteValuation)
-    return valuation.value
 
 
 def _element(

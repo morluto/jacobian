@@ -1,25 +1,14 @@
 """Uniformizers checked against independent polynomial valuation arithmetic."""
 
 import pytest
+from tests.math.function_fields._examples import rational_field as _field
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.function_fields import function_field_place_uniformizer
 from jacobian.math.function_fields._models import (
-    FiniteFunctionField,
     FunctionFieldPlace,
     PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
 )
-
-
-def _field(p: int = 5) -> FiniteFunctionField:
-    one = PrimeFieldPolynomial(characteristic=p, coefficients=(1,))
-    return FiniteFunctionField(
-        characteristic=p,
-        defining_polynomial=(
-            PrimeFieldRationalFunction(numerator=one, denominator=one),
-        ),
-    )
 
 
 def _place(coefficients: tuple[int, ...]) -> FunctionFieldPlace:

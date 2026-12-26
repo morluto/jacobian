@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import pytest
+from tests.math.function_fields._examples import element as _element
+from tests.math.function_fields._examples import evaluate as _evaluate
+from tests.math.function_fields._examples import rational as _rational
+from tests.math.function_fields._examples import square_root_x as _quadratic_y_squared_x
 
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.function_fields import (
-    FiniteFunctionFieldElement,
-    PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
     function_field_element_trace,
 )
 from jacobian.math.function_fields._models import (
@@ -19,52 +20,6 @@ from jacobian.math.function_fields._models import (
 from jacobian.math.function_fields._tools import TOOLS
 
 OPERATION_ID = "function_field.element.trace.compute"
-
-
-def _rational(
-    prime: int, numerator: tuple[int, ...], denominator: tuple[int, ...] = (1,)
-) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(characteristic=prime, coefficients=numerator),
-        denominator=PrimeFieldPolynomial(
-            characteristic=prime, coefficients=denominator
-        ),
-    )
-
-
-def _quadratic_y_squared_x() -> FiniteFunctionField:
-    return FiniteFunctionField(
-        characteristic=5,
-        variable="x",
-        generator="y",
-        defining_polynomial=(
-            _rational(5, (0, 4)),
-            _rational(5, (0,)),
-            _rational(5, (1,)),
-        ),
-    )
-
-
-def _element(
-    field: FiniteFunctionField,
-    coordinates: tuple[PrimeFieldRationalFunction, ...],
-) -> FiniteFunctionFieldElement:
-    return FiniteFunctionFieldElement(field=field, coordinates=coordinates)
-
-
-def _evaluate_polynomial(coefficients: tuple[int, ...], point: int, prime: int) -> int:
-    value = 0
-    for coefficient in reversed(coefficients):
-        value = (value * point + coefficient) % prime
-    return value
-
-
-def _evaluate(value: PrimeFieldRationalFunction, point: int) -> int:
-    prime = value.characteristic
-    numerator = _evaluate_polynomial(value.numerator.coefficients, point, prime)
-    denominator = _evaluate_polynomial(value.denominator.coefficients, point, prime)
-    assert denominator
-    return numerator * pow(denominator, prime - 2, prime) % prime
 
 
 def test_quadratic_trace_matches_sum_over_specialized_conjugates() -> None:

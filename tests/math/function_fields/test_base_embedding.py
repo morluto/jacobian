@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from tests.math.function_fields._examples import artin_schreier_field as _field
+from tests.math.function_fields._examples import binary_ratio as _rf
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -22,24 +24,6 @@ from jacobian.math.function_fields.operations import (
     function_field_base_embedding_apply,
     function_field_element_multiply,
 )
-
-
-def _rf(
-    numerator: tuple[int, ...], denominator: tuple[int, ...] = (1,)
-) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(characteristic=2, coefficients=numerator),
-        denominator=PrimeFieldPolynomial(characteristic=2, coefficients=denominator),
-    )
-
-
-def _field() -> FiniteFunctionField:
-    return FiniteFunctionField(
-        characteristic=2,
-        variable="x",
-        generator="y",
-        defining_polynomial=(_rf((0, 1)), _rf((1,)), _rf((1,))),
-    )
 
 
 def test_rational_base_inclusion_is_bound_to_exact_extension() -> None:

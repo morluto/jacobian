@@ -1,4 +1,7 @@
 import pytest
+from tests.math.function_fields._examples import (
+    quadratic_extension as _hyperelliptic_field,
+)
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.function_fields._models import (
@@ -83,41 +86,6 @@ def test_genus_rejects_composite_characteristic_before_classifying_field() -> No
 
     assert error.value.errors()[0]["type"] == (
         "function_field.characteristic_not_prime"
-    )
-
-
-def _hyperelliptic_field(
-    branch: tuple[int, ...],
-    *,
-    characteristic: int = 5,
-    denominator: tuple[int, ...] = (1,),
-) -> FiniteFunctionField:
-    def rational_function(
-        coefficients: tuple[int, ...], denominator_coefficients: tuple[int, ...] = (1,)
-    ) -> PrimeFieldRationalFunction:
-        return PrimeFieldRationalFunction(
-            numerator=PrimeFieldPolynomial(
-                characteristic=characteristic, coefficients=coefficients
-            ),
-            denominator=PrimeFieldPolynomial(
-                characteristic=characteristic,
-                coefficients=denominator_coefficients,
-            ),
-        )
-
-    return FiniteFunctionField(
-        characteristic=characteristic,
-        variable="x",
-        generator="y",
-        # The field equation is y^2 - f(x) = 0.
-        defining_polynomial=(
-            rational_function(
-                tuple((-coefficient) % characteristic for coefficient in branch),
-                denominator,
-            ),
-            rational_function((0,)),
-            rational_function((1,)),
-        ),
     )
 
 

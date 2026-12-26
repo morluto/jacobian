@@ -52,11 +52,12 @@ def runtime_support(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     support = load_source_module(
         "_gf2_verifier_support", TASK_ROOT / "tests/verifier_support.py"
     )
-    # Redirect only the task contract path; exercise the real runtime loader.
+    # Validate the fixed contract once per case. Keep the real submission
+    # reader and schema derivation for every matrix in the shape sweep.
+    contract = support._load_public_contract(TASK_ROOT / "tests/public_contract.json")
+    assert contract is not None
     monkeypatch.setattr(
-        support._load_public_contract,
-        "__defaults__",
-        (TASK_ROOT / "tests/public_contract.json",),
+        support, "_load_public_contract", lambda: copy.deepcopy(contract)
     )
     return support
 
@@ -99,10 +100,10 @@ def test_each_matrix_shape_must_match_dimension(
     tmp_path: Path, runtime_support: ModuleType, n: int, field: str
 ) -> None:
     # All 7 dimensions x 3 matrices x 48 wrong public row/column pairs = 1,008.
+    submission = _construction(n)
     for rows, cols in product(DIMENSIONS, repeat=2):
         if (rows, cols) == (n, n):
             continue
-        submission = _construction(n)
         submission["result"][field] = [[0] * cols for _ in range(rows)]
         _assert_protocol_rejected(tmp_path, runtime_support, submission)
 
@@ -153,12 +154,14 @@ def test_invalid_dimension_is_rejected(
 
 @pytest.mark.parametrize("n", DIMENSIONS)
 def test_rank_corruption_fails(tmp_path: Path, n: int) -> None:
-    submission = _construction(n)
-    submission["result"]["low_rank_completion"] = submission["result"][
-        "full_rank_completion"
-    ]
-    PUBLIC_VALIDATOR.validate(submission)
-    assert _verify(tmp_path, submission).reward == 0
+    for target, source in (
+        ("low_rank_completion", "full_rank_completion"),
+        ("full_rank_completion", "low_rank_completion"),
+    ):
+        submission = _construction(n)
+        submission["result"][target] = submission["result"][source]
+        PUBLIC_VALIDATOR.validate(submission)
+        assert _verify(tmp_path / target, submission).reward == 0
 
 
 @pytest.mark.parametrize("field", ("dimension", "defects", *MATRIX_FIELDS))
@@ -170,23 +173,19 @@ def test_missing_result_field_is_rejected(
     _assert_protocol_rejected(tmp_path, runtime_support, submission)
 
 
-@pytest.mark.parametrize("location", ("envelope", "result"))
+@pytest.mark.parametrize("location", ("envelope", "result", "witness"))
 def test_unknown_fields_are_rejected(
     tmp_path: Path, runtime_support: ModuleType, location: str
 ) -> None:
     submission = _construction(8)
-    target = submission if location == "envelope" else submission["result"]
-    target["unknown"] = 0
+    if location == "witness":
+        submission["witness"] = []
+    else:
+        target = submission if location == "envelope" else submission["result"]
+        target["unknown"] = 0
     _assert_protocol_rejected(tmp_path, runtime_support, submission)
-
-
-def test_extra_witness_key_is_rejected(
-    tmp_path: Path, runtime_support: ModuleType
-) -> None:
-    submission = _construction(8)
-    submission["witness"] = []
-    _assert_protocol_rejected(tmp_path, runtime_support, submission)
-    assert _verify(tmp_path, submission).reward == 0
+    if location == "witness":
+        assert _verify(tmp_path, submission).reward == 0
 
 
 def test_public_size_domain_and_generated_artifacts_agree() -> None:

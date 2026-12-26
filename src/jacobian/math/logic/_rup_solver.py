@@ -50,15 +50,15 @@ def selection_solver(
                 "probing": False,
             }
         )
+    # Preserve clause and literal order for proof numbering. Only internal
+    # proof indices are used as symbols, never source labels.
+    terms = {i: f"v{i}" for i in variables}
+    statements = [f"(declare-const {name} Bool)" for name in terms.values()]
+    terms.update({-i: f"(not {name})" for i, name in terms.items()})
     for clause in clauses:
-        solver.add(
-            z3.Or(
-                *(
-                    variables[literal] if literal > 0 else z3.Not(variables[-literal])
-                    for literal in clause
-                )
-            )
-        )
+        literals = " ".join(terms[i] for i in clause)
+        statements.append(f"(assert (or {literals}))" if clause else "(assert false)")
+    solver.from_string("\n".join(statements))
     return solver, variables
 
 

@@ -239,24 +239,35 @@ def _successful_vf2_worker(*args: Any, **kwargs: Any) -> BoundedProcessResult:
     )
 
 
-@pytest.mark.parametrize("observed_at", [161.0, 171.0])
-def test_vf2_finishing_mapping_validation_observes_the_local_wall(
+@pytest.mark.parametrize(
+    "observed_at", [160.0, 171.0], ids=["at-local-wall", "past-outer-deadline"]
+)
+@pytest.mark.parametrize(
+    ("boundary", "stage"),
+    [
+        ("_is_isomorphism_mapping", OperationExecutionStage.OPERATION_EXECUTION),
+        ("GraphIsomorphismResult", OperationExecutionStage.RESULT_PROJECTION),
+    ],
+)
+def test_vf2_finishing_step_observes_the_local_wall(
     monkeypatch: pytest.MonkeyPatch,
     observed_at: float,
+    boundary: str,
+    stage: OperationExecutionStage,
 ) -> None:
     clock = [100.0]
     local_clock = SimpleNamespace(monotonic=lambda: clock[0])
     monkeypatch.setattr(_execution, "time", local_clock)
     monkeypatch.setattr(_vf2_process, "time", local_clock)
     monkeypatch.setattr(process, "run_bounded_process", _successful_vf2_worker)
-    validate_mapping = _vf2_process._is_isomorphism_mapping
+    original = getattr(_vf2_process, boundary)
 
-    def finish_validation(*args: Any) -> bool:
-        valid = validate_mapping(*args)
+    def finish(*args: Any, **kwargs: Any) -> Any:
+        value = original(*args, **kwargs)
         clock[0] = observed_at
-        return valid
+        return value
 
-    monkeypatch.setattr(_vf2_process, "_is_isomorphism_mapping", finish_validation)
+    monkeypatch.setattr(_vf2_process, boundary, finish)
     with request_execution(100.0, outer_deadline=170.0):
         bind_request_deadline(190.0)
         with pytest.raises(OperationExecutionTimeoutError) as caught:
@@ -264,30 +275,4 @@ def test_vf2_finishing_mapping_validation_observes_the_local_wall(
                 GraphIsomorphismRequest.model_validate(VF2_PAYLOAD)
             )
     assert caught.value.timeout_owner is TimeoutOwner.OPERATION_WALL
-
-
-@pytest.mark.parametrize("observed_at", [161.0, 171.0])
-def test_vf2_finishing_result_construction_observes_the_local_wall(
-    monkeypatch: pytest.MonkeyPatch,
-    observed_at: float,
-) -> None:
-    clock = [100.0]
-    local_clock = SimpleNamespace(monotonic=lambda: clock[0])
-    monkeypatch.setattr(_execution, "time", local_clock)
-    monkeypatch.setattr(_vf2_process, "time", local_clock)
-    monkeypatch.setattr(process, "run_bounded_process", _successful_vf2_worker)
-    real_result = _vf2_process.GraphIsomorphismResult
-
-    def delayed_result(*args: Any, **kwargs: Any) -> Any:
-        clock[0] = observed_at
-        return real_result(*args, **kwargs)
-
-    monkeypatch.setattr(_vf2_process, "GraphIsomorphismResult", delayed_result)
-    with request_execution(100.0, outer_deadline=170.0):
-        bind_request_deadline(190.0)
-        with pytest.raises(OperationExecutionTimeoutError) as caught:
-            decide_graph_isomorphism(
-                GraphIsomorphismRequest.model_validate(VF2_PAYLOAD)
-            )
-    assert caught.value.timeout_owner is TimeoutOwner.OPERATION_WALL
-    assert caught.value.stage is OperationExecutionStage.RESULT_PROJECTION
+    assert caught.value.stage is stage

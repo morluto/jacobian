@@ -1,4 +1,4 @@
-"""Tests for exact maximal-independent-set decision."""
+"""Graph coloring and maximal independent set decisions."""
 
 from __future__ import annotations
 
@@ -240,77 +240,13 @@ def test_edgeless_vertex_coloring_bypasses_the_worker(
 
 
 class TestEdgeKColorability:
-    def _petersen(self) -> SimpleUndirectedGraph:
-        from jacobian.math.graphs.values import SimpleUndirectedGraph
-
-        return SimpleUndirectedGraph(
-            vertices=("0", "1", "2", "3", "4", "5", "6", "7", "8", "9"),
-            edges=(
-                ("0", "1"),
-                ("1", "2"),
-                ("2", "3"),
-                ("3", "4"),
-                ("0", "4"),
-                ("5", "7"),
-                ("7", "9"),
-                ("6", "9"),
-                ("6", "8"),
-                ("5", "8"),
-                ("0", "5"),
-                ("1", "6"),
-                ("2", "7"),
-                ("3", "8"),
-                ("4", "9"),
-            ),
-        )
-
-    def test_petersen_not_3_edge_colorable(self) -> None:
-        from jacobian.math.graphs.coloring._models import EdgeKColorabilityRequest
-        from jacobian.math.graphs.coloring._tools import (
-            compute_edge_k_colorability,
-        )
-
-        result = compute_edge_k_colorability(
-            EdgeKColorabilityRequest(graph=self._petersen(), colors=3),
-        )
-        assert result.colorable is False
-        assert result.coloring is None
-
-    def test_petersen_4_edge_colorable_and_proper(self) -> None:
-        from jacobian.math.graphs.coloring._models import (
-            EdgeColoringCheckRequest,
-            EdgeKColorabilityRequest,
-        )
-        from jacobian.math.graphs.coloring._tools import (
-            compute_edge_coloring_check,
-            compute_edge_k_colorability,
-        )
-
-        g = self._petersen()
-        result = compute_edge_k_colorability(
-            EdgeKColorabilityRequest(graph=g, colors=4)
-        )
-        assert result.colorable is True
-        assert result.coloring is not None
-        assert result.coloring.graph == g
-        assert result.coloring.colors == 4
-        assert len(result.coloring.coloring) == 15
-        check = compute_edge_coloring_check(
-            EdgeColoringCheckRequest(assignment=result.coloring),
-        )
-        assert check.proper is True
-
     def test_triangle_needs_3_edge_colors(self) -> None:
         from jacobian.math.graphs.coloring._models import EdgeKColorabilityRequest
         from jacobian.math.graphs.coloring._tools import (
             compute_edge_k_colorability,
         )
-        from jacobian.math.graphs.values import SimpleUndirectedGraph
 
-        g = SimpleUndirectedGraph(
-            vertices=("0", "1", "2"),
-            edges=(("0", "1"), ("1", "2"), ("0", "2")),
-        )
+        g = _triangle_graph()
         assert (
             compute_edge_k_colorability(
                 EdgeKColorabilityRequest(graph=g, colors=2)
@@ -329,7 +265,6 @@ class TestEdgeColoringRequestSchema:
     MAX_VERTICES = 256
 
     def _path_graph(self, vertex_count: int) -> SimpleUndirectedGraph:
-        from jacobian.math.graphs.values import SimpleUndirectedGraph
 
         labels = tuple(f"{index:02d}" for index in range(vertex_count))
         edges = tuple((labels[i], labels[i + 1]) for i in range(vertex_count - 1))
@@ -426,30 +361,6 @@ class TestEdgeColoringRequestSchema:
 
 
 class TestEdgeColoringCheck:
-    def _petersen(self) -> SimpleUndirectedGraph:
-        from jacobian.math.graphs.values import SimpleUndirectedGraph
-
-        return SimpleUndirectedGraph(
-            vertices=("0", "1", "2", "3", "4", "5", "6", "7", "8", "9"),
-            edges=(
-                ("0", "1"),
-                ("1", "2"),
-                ("2", "3"),
-                ("3", "4"),
-                ("0", "4"),
-                ("5", "7"),
-                ("7", "9"),
-                ("6", "9"),
-                ("6", "8"),
-                ("5", "8"),
-                ("0", "5"),
-                ("1", "6"),
-                ("2", "7"),
-                ("3", "8"),
-                ("4", "9"),
-            ),
-        )
-
     def test_proper_coloring_accepted(self) -> None:
         from jacobian.math.graphs.coloring._models import (
             EdgeColoringAssignment,
@@ -459,7 +370,7 @@ class TestEdgeColoringCheck:
             compute_edge_coloring_check,
         )
 
-        g = self._petersen()
+        g = _petersen_graph()
         coloring = (1, 0, 1, 3, 2, 3, 0, 3, 1, 2, 0, 2, 2, 0, 1)
         result = compute_edge_coloring_check(
             EdgeColoringCheckRequest(
@@ -478,7 +389,6 @@ class TestEdgeColoringCheck:
         from jacobian.math.graphs.coloring._tools import (
             compute_edge_coloring_check,
         )
-        from jacobian.math.graphs.values import SimpleUndirectedGraph
 
         g = SimpleUndirectedGraph(
             vertices=("0", "1", "2"),
@@ -496,7 +406,6 @@ class TestEdgeColoringCheck:
 
     def test_rejects_wrong_length_assignment(self) -> None:
         from jacobian.math.graphs.coloring._models import EdgeColoringAssignment
-        from jacobian.math.graphs.values import SimpleUndirectedGraph
 
         g = SimpleUndirectedGraph(
             vertices=("0", "1"),
@@ -507,7 +416,6 @@ class TestEdgeColoringCheck:
 
 
 def _petersen_graph() -> SimpleUndirectedGraph:
-    from jacobian.math.graphs.values import SimpleUndirectedGraph
 
     return SimpleUndirectedGraph(
         vertices=("0", "1", "2", "3", "4", "5", "6", "7", "8", "9"),
@@ -545,10 +453,24 @@ class TestCanonicalEdgeColoringValue:
             compute_edge_k_colorability,
         )
 
+        graph = _petersen_graph()
         result = compute_edge_k_colorability(
-            EdgeKColorabilityRequest(graph=_petersen_graph(), colors=4)
+            EdgeKColorabilityRequest(graph=graph, colors=4)
         )
+        assert result.colorable is True
+        assert result.coloring is not None
+        assert result.coloring.graph == graph
+        assert result.coloring.colors == 4
+        assert len(result.coloring.coloring) == 15
+        assert (
+            compute_edge_coloring_check(
+                EdgeColoringCheckRequest(assignment=result.coloring)
+            ).proper
+            is True
+        )
+
         serialized = EdgeKColorabilityResult.model_validate(result.model_dump())
+        assert serialized == result
         request = EdgeColoringCheckRequest.model_validate(
             {"assignment": serialized.model_dump()["coloring"]}
         )
@@ -578,7 +500,6 @@ class TestCanonicalEdgeColoringValue:
 
 
 def _triangle_graph() -> SimpleUndirectedGraph:
-    from jacobian.math.graphs.values import SimpleUndirectedGraph
 
     return SimpleUndirectedGraph(
         vertices=("0", "1", "2"),
@@ -614,24 +535,8 @@ class TestSolverConflictBudget:
         )
         assert result.status == "DECIDED"
         assert result.colorable is False
-
-    def test_produced_outcomes_round_trip_through_full_validation(self) -> None:
-        """Results built from the producing solve must equal their fully
-        validated reconstruction, so the skipped replay invariant holds."""
-        from jacobian.math.graphs.coloring._models import EdgeKColorabilityRequest
-        from jacobian.math.graphs.coloring._tools import (
-            compute_edge_k_colorability,
-        )
-
-        petersen = _petersen_graph()
-        negative = compute_edge_k_colorability(
-            EdgeKColorabilityRequest(graph=petersen, colors=3)
-        )
-        assert EdgeKColorabilityResult.model_validate(negative.model_dump()) == negative
-        with pytest.raises(OperationResourceExhaustedError):
-            compute_edge_k_colorability(
-                EdgeKColorabilityRequest(graph=petersen, colors=3, solver_conflicts=1)
-            )
+        assert result.coloring is None
+        assert EdgeKColorabilityResult.model_validate(result.model_dump()) == result
 
 
 class TestVertexKColorability:

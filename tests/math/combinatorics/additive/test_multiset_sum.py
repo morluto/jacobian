@@ -9,13 +9,13 @@ import pytest
 from pydantic import ValidationError
 from sympy import primerange
 
+from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.combinatorics.additive._models import (
     _MAX_SET_SIZE,
     FiniteIntegerSet,
     MultisetSumRepresentationProfileRequest,
     MultisetSumRepresentationProfileResult,
     RepresentationProfileRequest,
-    RepresentationProfileResult,
 )
 from jacobian.math.combinatorics.additive._multiset_sum import (
     MAX_ARITY,
@@ -26,27 +26,13 @@ from jacobian.math.combinatorics.additive._multiset_sum import (
     MAX_SUPPORT_SIZE,
     _bar_position_tuples,
 )
-from jacobian.math.combinatorics.additive.operations import (
-    multiset_sum_representation_profile,
-    representation_profile,
+from jacobian.math.combinatorics.additive._tools import (
+    _run_multiset_sum,
+    _run_representation_profile,
 )
 from jacobian.math.combinatorics.finite_structures.sets._models import (
     MAX_FINITE_INTEGER_SET_ELEMENTS,
 )
-
-
-def _run_multiset(
-    request: MultisetSumRepresentationProfileRequest,
-) -> MultisetSumRepresentationProfileResult:
-    return multiset_sum_representation_profile(
-        request.source, request.arity, request.window
-    )
-
-
-def _run_representation(
-    request: RepresentationProfileRequest,
-) -> RepresentationProfileResult:
-    return representation_profile(request.left, request.right)
 
 
 def _request(
@@ -74,7 +60,7 @@ def _profile(
     arity: int,
     window: tuple[int, int] | None = None,
 ) -> dict[int, int]:
-    result = _run_multiset(_request(source, arity, window))
+    result = _run_multiset_sum(_request(source, arity, window))
     return {int(entry.sum): entry.multiplicity for entry in result.entries}
 
 
@@ -108,7 +94,7 @@ def test_zero_arity_uses_derived_admission_not_the_legacy_source_cap() -> None:
 
 
 def test_closed_window_is_complete_only_for_its_declared_scope() -> None:
-    result = _run_multiset(_request((0, 1, 2), 3, (2, 3)))
+    result = _run_multiset_sum(_request((0, 1, 2), 3, (2, 3)))
     assert result.window is not None
     assert (result.window.lower, result.window.upper) == (2, 3)
     assert {int(entry.sum): entry.multiplicity for entry in result.entries} == {
@@ -141,8 +127,8 @@ def test_bounded_exhaustive_profiles_match_itertools_oracle() -> None:
 
 
 def test_result_retains_source_for_unchanged_recomposition() -> None:
-    result = _run_multiset(_request((-3, 1, 8), 3))
-    recomputed = _run_multiset(
+    result = _run_multiset_sum(_request((-3, 1, 8), 3))
+    recomputed = _run_multiset_sum(
         MultisetSumRepresentationProfileRequest(
             source=result.source,
             arity=result.arity,
@@ -153,7 +139,7 @@ def test_result_retains_source_for_unchanged_recomposition() -> None:
 
 
 def test_result_round_trip_preserves_the_profile() -> None:
-    result = _run_multiset(_request((-5, 0, 9), 5, (-10, 20)))
+    result = _run_multiset_sum(_request((-5, 0, 9), 5, (-10, 20)))
     decoded = MultisetSumRepresentationProfileResult.model_validate(result.model_dump())
     assert decoded == result
 
@@ -315,7 +301,7 @@ def test_full_profile_rejects_worst_case_support_above_result_bound() -> None:
 @pytest.mark.scale
 def test_dense_full_profile_uses_the_attainable_sum_range_bound() -> None:
     source = tuple(range(_MAX_SET_SIZE))
-    result = _run_multiset(_request(source, 2))
+    result = _run_multiset_sum(_request(source, 2))
 
     assert len(result.entries) == 2 * _MAX_SET_SIZE - 1
     assert sum(entry.multiplicity for entry in result.entries) == (
@@ -326,7 +312,7 @@ def test_dense_full_profile_uses_the_attainable_sum_range_bound() -> None:
 @pytest.mark.scale
 def test_narrow_window_admits_large_candidate_family_with_small_output() -> None:
     source = tuple(range(327))
-    result = _run_multiset(_request(source, 3, (0, 0)))
+    result = _run_multiset_sum(_request(source, 3, (0, 0)))
     assert [(entry.sum, entry.multiplicity) for entry in result.entries] == [(0, 1)]
 
 
@@ -340,8 +326,12 @@ def test_widened_source_axis_preserves_cartesian_pair_bound() -> None:
     left = FiniteIntegerSet(elements=tuple(range(257)))
     right = FiniteIntegerSet(elements=tuple(range(256)))
     request = RepresentationProfileRequest(left=left, right=right)
-    with pytest.raises(ValueError):
-        _run_representation(request)
+    with pytest.raises(OperationResourceAdmissionError) as error:
+        _run_representation_profile(request)
+    assert (
+        error.value.errors()[0]["type"]
+        == "additive_combinatorics._require_bounded_cartesian_product"
+    )
 
 
 @pytest.mark.scale
@@ -352,7 +342,7 @@ def test_near_maximal_full_profile_materializes_every_admitted_pair() -> None:
     spacing = 2 * source_size * source_size
     offset = 10**63
     source = tuple(offset + spacing * i + i * i for i in range(source_size))
-    result = _run_multiset(_request(source, 2))
+    result = _run_multiset_sum(_request(source, 2))
     assert len(result.entries) == source_size * (source_size + 1) // 2
 
 
@@ -366,7 +356,7 @@ def test_oeis_prime_cube_targets_have_published_multiplicities() -> None:
     assert len(prime_cubes) == 327
     for multiplicity, target in enumerate(targets, start=1):
         complete_source = tuple(value for value in prime_cubes if value <= target)
-        result = _run_multiset(_request(complete_source, 3, (target, target)))
+        result = _run_multiset_sum(_request(complete_source, 3, (target, target)))
         assert [(entry.sum, entry.multiplicity) for entry in result.entries] == [
             (target, multiplicity)
         ]

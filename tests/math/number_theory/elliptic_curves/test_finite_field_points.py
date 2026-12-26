@@ -38,14 +38,18 @@ from jacobian.math.number_theory.elliptic_curves.finite_field import (
 )
 
 
-def test_finite_field_group_identities_and_cardinality() -> None:
+def _f5_curve() -> FiniteFieldShortWeierstrassCurve:
     field = FiniteFieldPresentation(
         characteristic=5, modulus_coefficients=(0, 1), generator="a"
     )
     one = FiniteFieldElement(presentation=field, coordinates=(1,))
-    curve = FiniteFieldShortWeierstrassCurve(
+    return FiniteFieldShortWeierstrassCurve(
         field=field, coefficient_a=one, coefficient_b=one
     )
+
+
+def test_finite_field_group_identities_and_cardinality() -> None:
+    curve = _f5_curve()
     points = finite_field_points(curve).points
     assert len(points) == 9
     for point in points:
@@ -140,13 +144,7 @@ def test_model_isomorphism_matches_independent_complete_scaling_oracle() -> None
 def test_model_isomorphism_bounds_complete_search_before_field_arithmetic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    field = FiniteFieldPresentation(
-        characteristic=5, modulus_coefficients=(0, 1), generator="a"
-    )
-    one = FiniteFieldElement(presentation=field, coordinates=(1,))
-    curve = FiniteFieldShortWeierstrassCurve(
-        field=field, coefficient_a=one, coefficient_b=one
-    )
+    curve = _f5_curve()
     monkeypatch.setattr(finite_field_module, "MAX_FINITE_FIELD_ISOMORPHISM_ORDER", 4)
     monkeypatch.setattr(
         finite_field_module,
@@ -208,13 +206,7 @@ def test_quadratic_twist_composes_with_extension_count_consumer() -> None:
 def test_quadratic_twist_rejects_field_order_before_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    field = FiniteFieldPresentation(
-        characteristic=5, modulus_coefficients=(0, 1), generator="a"
-    )
-    one = FiniteFieldElement(presentation=field, coordinates=(1,))
-    curve = FiniteFieldShortWeierstrassCurve(
-        field=field, coefficient_a=one, coefficient_b=one
-    )
+    curve = _f5_curve()
     monkeypatch.setattr(finite_field_module, "MAX_FINITE_FIELD_TWIST_ORDER", 4)
     monkeypatch.setattr(
         finite_field_module,
@@ -301,13 +293,7 @@ def test_group_structure_and_generators_match_independent_exhaustive_oracle(
 
 
 def test_group_structure_result_projects_through_canonical_output() -> None:
-    field = FiniteFieldPresentation(
-        characteristic=5, modulus_coefficients=(0, 1), generator="a"
-    )
-    one = FiniteFieldElement(presentation=field, coordinates=(1,))
-    curve = FiniteFieldShortWeierstrassCurve(
-        field=field, coefficient_a=one, coefficient_b=one
-    )
+    curve = _f5_curve()
     result = finite_field_group_structure(curve)
     envelope = OperationResult(
         operation_id="elliptic_curve.finite_field.group_structure.compute",
@@ -324,13 +310,7 @@ def test_group_structure_result_projects_through_canonical_output() -> None:
 def test_group_structure_rejects_work_before_point_enumeration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    field = FiniteFieldPresentation(
-        characteristic=5, modulus_coefficients=(0, 1), generator="a"
-    )
-    one = FiniteFieldElement(presentation=field, coordinates=(1,))
-    curve = FiniteFieldShortWeierstrassCurve(
-        field=field, coefficient_a=one, coefficient_b=one
-    )
+    curve = _f5_curve()
     monkeypatch.setattr(finite_field_module, "MAX_FINITE_FIELD_GROUP_STRUCTURE_WORK", 1)
     monkeypatch.setattr(
         finite_field_module,
@@ -429,13 +409,9 @@ def test_point_orders_match_independent_repeated_addition_and_witnesses() -> Non
 
 
 def test_point_order_result_projects_through_canonical_output() -> None:
-    field = FiniteFieldPresentation(
-        characteristic=5, modulus_coefficients=(0, 1), generator="a"
-    )
-    one = FiniteFieldElement(presentation=field, coordinates=(1,))
-    curve = FiniteFieldShortWeierstrassCurve(
-        field=field, coefficient_a=one, coefficient_b=one
-    )
+    curve = _f5_curve()
+    field = curve.field
+    one = curve.coefficient_a
     point = FiniteFieldEllipticPoint.affine(
         curve,
         FiniteFieldElement(presentation=field, coordinates=(0,)),
@@ -691,13 +667,9 @@ def test_finite_field_addition_example_projects_through_canonical_output() -> No
 
 
 def test_finite_field_scalar_multiplication_rejects_work_above_bound() -> None:
-    field = FiniteFieldPresentation(
-        characteristic=5, modulus_coefficients=(0, 1), generator="a"
-    )
-    one = FiniteFieldElement(presentation=field, coordinates=(1,))
-    curve = FiniteFieldShortWeierstrassCurve(
-        field=field, coefficient_a=one, coefficient_b=one
-    )
+    curve = _f5_curve()
+    field = curve.field
+    one = curve.coefficient_a
     point = FiniteFieldEllipticPoint.affine(
         curve,
         FiniteFieldElement(presentation=field, coordinates=(0,)),
@@ -784,13 +756,7 @@ def test_large_admitted_prime_field_count_uses_character_sum_boundary() -> None:
 
 
 def test_extension_count_degree_is_bounded_before_counting() -> None:
-    field = FiniteFieldPresentation(
-        characteristic=5, modulus_coefficients=(0, 1), generator="a"
-    )
-    one = FiniteFieldElement(presentation=field, coordinates=(1,))
-    curve = FiniteFieldShortWeierstrassCurve(
-        field=field, coefficient_a=one, coefficient_b=one
-    )
+    curve = _f5_curve()
     with pytest.raises(OperationDomainValidationError) as error:
         finite_field_extension_counts(curve, 65)
     assert error.value.errors()[0]["type"] == (
@@ -815,13 +781,9 @@ def test_native_curve_consumers_reject_missing_authored_fields() -> None:
 
 
 def test_native_point_consumer_rejects_forged_coordinate_axis() -> None:
-    field = FiniteFieldPresentation(
-        characteristic=5, modulus_coefficients=(0, 1), generator="a"
-    )
-    one = FiniteFieldElement(presentation=field, coordinates=(1,))
-    curve = FiniteFieldShortWeierstrassCurve(
-        field=field, coefficient_a=one, coefficient_b=one
-    )
+    curve = _f5_curve()
+    field = curve.field
+    one = curve.coefficient_a
     forged_coordinate = FiniteFieldElement.model_construct(
         presentation=field, coordinates=(1, 2)
     )
@@ -913,13 +875,8 @@ def test_generic_quadratic_twist_stays_non_isomorphic_with_negated_trace() -> No
 
 
 def test_generated_subgroup_membership_matches_hand_computed_f5_subgroup() -> None:
-    field = FiniteFieldPresentation(
-        characteristic=5, modulus_coefficients=(0, 1), generator="a"
-    )
-    one = FiniteFieldElement(presentation=field, coordinates=(1,))
-    curve = FiniteFieldShortWeierstrassCurve(
-        field=field, coefficient_a=one, coefficient_b=one
-    )
+    curve = _f5_curve()
+    field = curve.field
 
     def point(x: int, y: int) -> FiniteFieldEllipticPoint:
         return FiniteFieldEllipticPoint.affine(
@@ -957,13 +914,8 @@ def test_generated_subgroup_membership_matches_hand_computed_f5_subgroup() -> No
 def test_subgroup_membership_checks_cancellation_during_closure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    field = FiniteFieldPresentation(
-        characteristic=5, modulus_coefficients=(0, 1), generator="a"
-    )
-    one = FiniteFieldElement(presentation=field, coordinates=(1,))
-    curve = FiniteFieldShortWeierstrassCurve(
-        field=field, coefficient_a=one, coefficient_b=one
-    )
+    curve = _f5_curve()
+    field = curve.field
     generator = FiniteFieldEllipticPoint.affine(
         curve,
         FiniteFieldElement(presentation=field, coordinates=(2,)),

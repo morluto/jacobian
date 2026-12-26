@@ -2,9 +2,9 @@
 
 from fractions import Fraction
 from math import gcd
-from time import monotonic
 
 import pytest
+from pydantic_core import PydanticCustomError
 
 from jacobian._exact import CanonicalRational
 from jacobian._execution import request_checkpoint
@@ -55,12 +55,16 @@ def test_compound_poisson_cumulants_are_intensity_times_jump_moments() -> None:
     ]
 
 
-def test_order_zero_returns_empty_prefix_without_a_pmf() -> None:
-    jumps = FiniteRationalDistribution(
+def _unit_jump() -> FiniteRationalDistribution:
+    return FiniteRationalDistribution(
         atoms=(
             FiniteDistributionAtom(value=_q(Fraction(1)), probability=_q(Fraction(1))),
         )
     )
+
+
+def test_order_zero_returns_empty_prefix_without_a_pmf() -> None:
+    jumps = _unit_jump()
     result = compound_poisson_cumulant_prefix(_q(Fraction()), jumps, 0)
     assert result.cumulants == ()
 
@@ -105,11 +109,7 @@ def test_zero_intensity_and_signed_deterministic_jumps() -> None:
 
 
 def test_native_boundary_rejects_non_value_arguments_with_owner_error() -> None:
-    jumps = FiniteRationalDistribution(
-        atoms=(
-            FiniteDistributionAtom(value=_q(Fraction(1)), probability=_q(Fraction(1))),
-        )
-    )
+    jumps = _unit_jump()
     with pytest.raises(OperationDomainValidationError) as intensity_error:
         compound_poisson_cumulant_prefix({}, jumps, 1)  # type: ignore[arg-type]
     assert (
@@ -171,70 +171,60 @@ def test_forged_negative_jump_mass_is_rejected_at_admission() -> None:
     )
 
 
-def test_forged_noncanonical_rationals_are_rejected_before_arithmetic() -> None:
-    jumps = FiniteRationalDistribution(
-        atoms=(
-            FiniteDistributionAtom(value=_q(Fraction(1)), probability=_q(Fraction(1))),
-        )
-    )
-    zero_den = CanonicalRational.model_construct(num=1, den=0)
-    with pytest.raises(OperationDomainValidationError) as intensity_den:
-        compound_poisson_cumulant_prefix(zero_den, jumps, 1)
-    assert intensity_den.value.errors()[0]["type"] == (
-        "probability.compound_poisson.canonical_rational"
-    )
+@pytest.mark.parametrize(
+    ("intensity", "reason"),
+    [
+        (CanonicalRational.model_construct(num=1, den=0), "canonical_rational"),
+        (CanonicalRational.model_construct(num=2, den=2), "canonical_rational"),
+        (CanonicalRational.model_construct(num=1), "canonical_rational_components"),
+    ],
+)
+def test_forged_intensity(intensity: CanonicalRational, reason: str) -> None:
+    with pytest.raises(OperationDomainValidationError) as exc:
+        compound_poisson_cumulant_prefix(intensity, _unit_jump(), 1)
+    error = exc.value.errors()[0]
+    assert error["type"] == f"probability.compound_poisson.{reason}"
+    assert error["loc"] == ("intensity",)
 
-    unreduced = CanonicalRational.model_construct(num=2, den=2)
-    with pytest.raises(OperationDomainValidationError) as intensity_reduced:
-        compound_poisson_cumulant_prefix(unreduced, jumps, 1)
-    assert intensity_reduced.value.errors()[0]["type"] == (
-        "probability.compound_poisson.canonical_rational"
-    )
 
-    missing_den = CanonicalRational.model_construct(num=1)
-    with pytest.raises(OperationDomainValidationError) as intensity_missing:
-        compound_poisson_cumulant_prefix(missing_den, jumps, 1)
-    assert intensity_missing.value.errors()[0]["type"] == (
-        "probability.compound_poisson.canonical_rational_components"
-    )
-
-    missing_value = FiniteDistributionAtom.model_construct(probability=_q(Fraction(1)))
-    with pytest.raises(OperationDomainValidationError) as atom_value:
+@pytest.mark.parametrize(
+    ("atom", "field", "reason"),
+    [
+        (
+            FiniteDistributionAtom.model_construct(probability=_q(Fraction(1))),
+            "value",
+            "canonical_rational_type",
+        ),
+        (
+            FiniteDistributionAtom.model_construct(
+                value=CanonicalRational.model_construct(num=2, den=2),
+                probability=_q(Fraction(1)),
+            ),
+            "value",
+            "canonical_rational",
+        ),
+        (
+            FiniteDistributionAtom.model_construct(
+                value=_q(Fraction(0)),
+                probability=CanonicalRational.model_construct(num=1, den=0),
+            ),
+            "probability",
+            "canonical_rational",
+        ),
+    ],
+)
+def test_forged_jump_atom(
+    atom: FiniteDistributionAtom, field: str, reason: str
+) -> None:
+    with pytest.raises(OperationDomainValidationError) as exc:
         compound_poisson_cumulant_prefix(
             _q(Fraction(1)),
-            FiniteRationalDistribution.model_construct(atoms=(missing_value,)),
+            FiniteRationalDistribution.model_construct(atoms=(atom,)),
             1,
         )
-    assert atom_value.value.errors()[0]["type"] == (
-        "probability.compound_poisson.canonical_rational_type"
-    )
-
-    forged_value = FiniteDistributionAtom.model_construct(
-        value=CanonicalRational.model_construct(num=2, den=2),
-        probability=_q(Fraction(1)),
-    )
-    forged_prob = FiniteDistributionAtom.model_construct(
-        value=_q(Fraction(0)),
-        probability=CanonicalRational.model_construct(num=1, den=0),
-    )
-    with pytest.raises(OperationDomainValidationError) as value_error:
-        compound_poisson_cumulant_prefix(
-            _q(Fraction(1)),
-            FiniteRationalDistribution.model_construct(atoms=(forged_value,)),
-            1,
-        )
-    assert value_error.value.errors()[0]["type"] == (
-        "probability.compound_poisson.canonical_rational"
-    )
-    with pytest.raises(OperationDomainValidationError) as probability_error:
-        compound_poisson_cumulant_prefix(
-            _q(Fraction(1)),
-            FiniteRationalDistribution.model_construct(atoms=(forged_prob,)),
-            1,
-        )
-    assert probability_error.value.errors()[0]["type"] == (
-        "probability.compound_poisson.canonical_rational"
-    )
+    error = exc.value.errors()[0]
+    assert error["type"] == f"probability.compound_poisson.{reason}"
+    assert error["loc"] == ("jump_distribution", "atoms", "0", field)
 
 
 def test_jump_height_outside_execution_envelope_is_a_resource_error() -> None:
@@ -334,12 +324,7 @@ def test_unrelated_moment_denominators_are_bounded_before_summing() -> None:
     denominator before the height check could reject it.
     """
 
-    primes: list[int] = []
-    candidate = 2
-    while len(primes) < 16:
-        if all(candidate % prime for prime in primes):
-            primes.append(candidate)
-        candidate += 1 if candidate == 2 else 2
+    primes = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53)
     denominators: list[int] = []
     for prime in primes:
         denominator = prime
@@ -416,44 +401,55 @@ def test_opposite_jump_charges_cancel_before_the_denominator_bound() -> None:
     assert result.cumulants[0].cumulant.as_fraction() == 0
 
 
-def test_general_cancelling_jump_groups_are_admitted() -> None:
-    """A three-term group that cancels is not combined into one common LCM.
+# Offsets of the first 22 primes above 10**99, to keep primality searches out of the suite.
+_TALL_PRIMES = tuple(
+    10**99 + x
+    for x in (
+        289,
+        303,
+        711,
+        1287,
+        2191,
+        2917,
+        2943,
+        3517,
+        3841,
+        4381,
+        4459,
+        4483,
+        4507,
+        4981,
+        5007,
+        5203,
+        5257,
+        5469,
+        6001,
+        6003,
+        6069,
+        6151,
+    )
+)
 
-    For each of six pairwise-coprime 100-digit primes ``p_i`` the charges
-    ``-i/(2 p_i) + i/(6 p_i) + i/(3 p_i)`` cancel exactly, though no two terms
-    are opposites, so the grouped sum must reduce before the denominator bound.
-    """
 
-    import sympy
-
-    primes: list[int] = []
-    candidate = 10**99 + 1
-    while len(primes) < 6:
-        candidate = int(sympy.nextprime(candidate))
-        if candidate % 6 in (1, 5):
-            primes.append(candidate)
-    atoms: list[FiniteDistributionAtom] = []
-    for index, prime in enumerate(primes, start=1):
-        atoms.append(
-            FiniteDistributionAtom(
-                value=_q(Fraction(-3 * index)),
-                probability=_q(Fraction(1, 6 * prime)),
+@pytest.mark.parametrize("factor", [1, 1009])
+def test_three_signed_charges_cancel_within_and_across_buckets(factor: int) -> None:
+    # For factor 1009, the first and third charges share a factor outside the sieve.
+    atoms = []
+    for i, p in enumerate(_TALL_PRIMES[:6], 1):
+        first = Fraction(-3 * i) if factor == 1 else Fraction(-6 * i, factor)
+        for value, mass in (
+            (first, 1),
+            (Fraction(i), 1),
+            (-(first + i) / (p - 2), p - 2),
+        ):
+            atoms.append(
+                FiniteDistributionAtom(
+                    value=_q(value), probability=_q(Fraction(mass, 6 * p))
+                )
             )
-        )
-        atoms.append(
-            FiniteDistributionAtom(
-                value=_q(Fraction(index)),
-                probability=_q(Fraction(1, 6 * prime)),
-            )
-        )
-        atoms.append(
-            FiniteDistributionAtom(
-                value=_q(Fraction(2 * index, prime - 2)),
-                probability=_q(Fraction(prime - 2, 6 * prime)),
-            )
-        )
-    atoms.sort(key=lambda atom: atom.value.as_fraction())
-    jumps = FiniteRationalDistribution(atoms=tuple(atoms))
+    jumps = FiniteRationalDistribution(
+        atoms=tuple(sorted(atoms, key=lambda a: a.value.as_fraction()))
+    )
     result = compound_poisson_cumulant_prefix(_q(Fraction(1)), jumps, 1)
     assert result.cumulants[0].jump_raw_moment.as_fraction() == 0
 
@@ -470,13 +466,18 @@ def test_oversized_support_is_rejected_before_atom_type_scan() -> None:
     )
 
 
-def test_forged_tall_rationals_are_rejected_before_gcd() -> None:
+def test_forged_tall_rationals_are_rejected_before_gcd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jacobian.math.probability import _compound_poisson
+
+    def guard(a: int, b: int) -> int:
+        assert max(a.bit_length(), b.bit_length()) < 1000
+        return gcd(a, b)
+
+    monkeypatch.setattr(_compound_poisson, "gcd", guard)
     huge = CanonicalRational.model_construct(num=10**10_000, den=10**10_000 + 1)
-    jumps = FiniteRationalDistribution(
-        atoms=(
-            FiniteDistributionAtom(value=_q(Fraction(1)), probability=_q(Fraction(1))),
-        )
-    )
+    jumps = _unit_jump()
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         compound_poisson_cumulant_prefix(huge, jumps, 1)
     assert exc_info.value.errors()[0]["type"] == (
@@ -535,27 +536,8 @@ def test_normalized_masses_with_large_partial_denominators_are_admitted() -> Non
     assert result.cumulants == ()
 
 
-def test_power_of_two_denominators_are_stripped_without_linear_division() -> None:
-    power = 2**1680
-    jumps = FiniteRationalDistribution(
-        atoms=(
-            FiniteDistributionAtom(
-                value=_q(Fraction(0)), probability=_q(Fraction(1, power))
-            ),
-            FiniteDistributionAtom(
-                value=_q(Fraction(1)),
-                probability=_q(Fraction(power - 1, power)),
-            ),
-        )
-    )
-    values = require_input_distribution(
-        jumps.atoms, require_canonical=True, max_digits=None
-    )
-    assert len(values) == 2
-
-
-def test_complementary_power_of_two_pairs_do_not_scan_exponents() -> None:
-    pair_count = 256
+@pytest.mark.parametrize("pair_count", [1, 256])
+def test_complementary_power_of_two_pairs_normalize(pair_count: int) -> None:
     power = 2**1680
     density = pair_count * power
     atoms = tuple(
@@ -616,43 +598,7 @@ def test_unrelated_tall_denominators_still_hit_the_normalization_bound() -> None
     )
 
 
-def test_cancellation_across_denominator_kernel_buckets_is_admitted() -> None:
-    """A cancelling factor outside the kernel prime set still cancels."""
-    import sympy
-
-    primes: list[int] = []
-    candidate = 10**99 + 1
-    while len(primes) < 6:
-        candidate = int(sympy.nextprime(candidate))
-        if candidate % 6 in (1, 5):
-            primes.append(candidate)
-    atoms: list[FiniteDistributionAtom] = []
-    for index, prime in enumerate(primes, start=1):
-        atoms.append(
-            FiniteDistributionAtom(
-                value=_q(Fraction(-6 * index, 1009)),
-                probability=_q(Fraction(1, 6 * prime)),
-            )
-        )
-        atoms.append(
-            FiniteDistributionAtom(
-                value=_q(Fraction(index)),
-                probability=_q(Fraction(1, 6 * prime)),
-            )
-        )
-        atoms.append(
-            FiniteDistributionAtom(
-                value=_q(Fraction(-1003 * index, 1009 * (prime - 2))),
-                probability=_q(Fraction(prime - 2, 6 * prime)),
-            )
-        )
-    atoms.sort(key=lambda atom: atom.value.as_fraction())
-    jumps = FiniteRationalDistribution(atoms=tuple(atoms))
-    result = compound_poisson_cumulant_prefix(_q(Fraction(1)), jumps, 1)
-    assert result.cumulants[0].jump_raw_moment.as_fraction() == 0
-
-
-def test_power_of_two_mass_ladder_uses_logarithmic_kernel_removal() -> None:
+def test_power_of_two_mass_ladder_reaches_exact_last_cumulant() -> None:
     """A 256-atom 2**425 law admits the full cumulant ladder."""
     power = 2**425
     atom_count = 256
@@ -669,7 +615,12 @@ def test_power_of_two_mass_ladder_uses_logarithmic_kernel_removal() -> None:
     )
     jumps = FiniteRationalDistribution(atoms=atoms)
     result = compound_poisson_cumulant_prefix(_q(Fraction(1)), jumps, 128)
-    assert len(result.cumulants) == 128
+    assert [row.order for row in result.cumulants] == list(range(1, 129))
+    expected = Fraction(
+        sum(i**128 for i in range(255)) + (power - 255) * 255**128, power
+    )
+    assert result.cumulants[-1].jump_raw_moment.as_fraction() == expected
+    assert result.cumulants[-1].cumulant.as_fraction() == expected
 
 
 def test_cumulant_ladder_checkpoints_while_it_runs(
@@ -701,48 +652,22 @@ def test_cumulant_ladder_checkpoints_while_it_runs(
     assert calls >= 16
 
 
-def test_three_bucket_cancellation_precedes_cross_lcm_bound() -> None:
-    """Unequal cancelling bucket totals reduce before the cross-group LCM bound."""
-    primes = (
-        10**99 + 89_941,
-        10**99 + 122_229,
-        10**99 + 985_933,
-        10**99 + 1_324_957,
-        10**99 + 1_379_443,
-        10**99 + 1_561_063,
-    )
-    values = sorted(
-        {
-            value
-            for prime in primes
-            for value in (
-                Fraction(18, 1009 * prime),
-                Fraction(18, 1013 * prime),
-                Fraction(-18 * 2022, 1009 * 1013 * prime),
-            )
-        }
-    )
-    atoms = tuple(
-        FiniteDistributionAtom(
-            value=_q(value),
-            probability=_q(Fraction(1, len(values))),
-        )
-        for value in values
-    )
-    jumps = FiniteRationalDistribution(atoms=atoms)
-    result = compound_poisson_cumulant_prefix(_q(Fraction(1)), jumps, 1)
-    assert result.cumulants[0].jump_raw_moment.as_fraction() == 0
+def test_many_unrelated_normalization_buckets_are_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One pair scan plus at most one addition per unrelated denominator."""
+    from jacobian.math.probability import _distribution
 
+    composites = {m for d in range(2, 101) for m in range(d * d, 10000, d)}
+    primes = sorted(set(range(1010, 10000)) - composites)[:1000]
+    calls = 0
 
-def test_many_unrelated_normalization_buckets_are_bounded() -> None:
-    """A large unrelated-prime law is refused in one bounded cancellation scan."""
-    import sympy
+    def counted(a: int, b: int) -> int:
+        nonlocal calls
+        calls += 1
+        return gcd(a, b)
 
-    primes: list[int] = []
-    candidate = 1009
-    while len(primes) < 1_000:
-        candidate = int(sympy.nextprime(candidate))
-        primes.append(candidate)
+    monkeypatch.setattr(_distribution, "gcd", counted)
     atoms = tuple(
         FiniteDistributionAtom(
             value=_q(Fraction(index)),
@@ -750,41 +675,39 @@ def test_many_unrelated_normalization_buckets_are_bounded() -> None:
         )
         for index, prime in enumerate(primes)
     )
-    started = monotonic()
-    with pytest.raises(Exception, match="normalization"):
+    with pytest.raises(PydanticCustomError, match="normalization exceeds"):
         require_input_distribution(atoms, require_canonical=True)
-    assert monotonic() - started < 1.0
+    assert calls <= len(primes) * (len(primes) + 1) // 2
 
 
-def test_moment_cancellation_survives_many_kernel_buckets() -> None:
-    """Cancelling charges above the former 64-bucket cutoff still reduce.
-
-    Each triple ``66/(1009 p_i) + 66/(1013 p_i) - 66*2022/(1009*1013 p_i)`` sums
-    to exactly zero, but its three terms land in three distinct kernels. A
-    term-count cutoff bypassed the shared-factor scan once the 66 terms exceeded
-    64 and refused an exact zero first moment.
-    """
-
-    import sympy
-
-    primes: list[int] = []
-    candidate = 10**99
-    while len(primes) < 22:
-        candidate = int(sympy.nextprime(candidate))
-        if len(str(candidate)) == 100:
-            primes.append(candidate)
+@pytest.mark.parametrize(
+    "primes",
+    [
+        tuple(
+            10**99 + x
+            for x in (89_941, 122_229, 985_933, 1_324_957, 1_379_443, 1_561_063)
+        ),
+        _TALL_PRIMES,
+    ],
+    ids=["three-bucket", "above-64-buckets"],
+)
+def test_moment_cancellation_survives_many_kernel_buckets(
+    primes: tuple[int, ...],
+) -> None:
+    """Each triple cancels across three kernels, including beyond 64 terms."""
+    size = 3 * len(primes)
     values = sorted(
         {
             value
             for prime in primes
             for value in (
-                Fraction(66, 1009 * prime),
-                Fraction(66, 1013 * prime),
-                Fraction(-66 * 2022, 1009 * 1013 * prime),
+                Fraction(size, 1009 * prime),
+                Fraction(size, 1013 * prime),
+                Fraction(-size * 2022, 1009 * 1013 * prime),
             )
         }
     )
-    assert len(values) == 66
+    assert len(values) == size
     atoms = tuple(
         FiniteDistributionAtom(
             value=_q(value),

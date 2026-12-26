@@ -139,26 +139,19 @@ class TestOrbitPrefix:
         assert result.eventual_behavior_complete is True
         assert result.truncated is False
 
-    def test_finite_nonrepeating_prefix_does_not_imply_eventual_behavior(self) -> None:
+    @pytest.mark.parametrize("steps", [0, 3])
+    def test_bounded_nonrepeating_prefix_is_inconclusive(self, steps: int) -> None:
         result = compute_orbit_prefix(
-            OrbitPrefixRequest(polynomial=_p(_r(1), _r(1)), start=_r(0), max_steps=3)
+            OrbitPrefixRequest(
+                polynomial=_p(_r(1), _r(1)), start=_r(0), max_steps=steps
+            )
         )
-
-        assert result.orbit == (_r(0), _r(1), _r(2), _r(3))
+        assert result.orbit == tuple(_r(i) for i in range(steps + 1))
+        assert result.computed_steps == result.requested_steps == steps
         assert result.termination == "STEP_BOUND_REACHED"
         assert result.repeat is None
-        assert result.eventual_behavior_complete is False
-        assert result.truncated is True
-
-    def test_zero_step_request_is_an_explicit_truncated_prefix(self) -> None:
-        result = compute_orbit_prefix(
-            OrbitPrefixRequest(polynomial=_p(_r(1), _r(1)), start=_r(0), max_steps=0)
-        )
-
-        assert result.orbit == (_r(0),)
-        assert result.computed_steps == 0
-        assert result.termination == "STEP_BOUND_REACHED"
-        assert result.truncated is True
+        assert not result.eventual_behavior_complete
+        assert result.truncated
 
     def test_output_growth_stops_with_nonconcluding_typed_boundary(self) -> None:
         degree_thirty = (_r(0),) * 30 + (_r(1),)
@@ -223,32 +216,28 @@ class TestOrbitPrefix:
 
 
 class TestDynatomicPolynomial:
-    def test_first_dynatomic_polynomial(self) -> None:
-        result = compute_dynatomic_polynomial(
-            DynatomicPolynomialRequest(polynomial=_p(_r(0), _r(0), _r(1)), n=1)
-        )
-
-        assert _coefficients(result.polynomial) == (_r(0), _r(-1), _r(1))
-
     def test_square_factor_mobius_case_and_divisor_product_identity(self) -> None:
         source = polynomial_from_coefficients((0, 0, 1))
-        compute_dynatomic_polynomial(
-            DynatomicPolynomialRequest(polynomial=_p(_r(0), _r(0), _r(1)), n=1)
+        factors = [
+            polynomial_coefficients(
+                compute_dynatomic_polynomial(
+                    DynatomicPolynomialRequest(polynomial=source, n=n)
+                ).polynomial
+            )
+            for n in (1, 2, 4)
+        ]
+        assert factors[0] == tuple(map(Fraction, (0, -1, 1)))
+        assert factors[1] == (Fraction(1),) * 3
+        assert factors[2] == tuple(Fraction(i % 3 == 0) for i in range(13))
+        x = sympy.Symbol("x")
+        product = sympy.prod(
+            sum(c * x**i for i, c in enumerate(row)) for row in factors
         )
-        compute_dynatomic_polynomial(
-            DynatomicPolynomialRequest(polynomial=_p(_r(0), _r(0), _r(1)), n=2)
-        )
-        phi_4 = compute_dynatomic_polynomial(
-            DynatomicPolynomialRequest(polynomial=_p(_r(0), _r(0), _r(1)), n=4)
-        )
-        assert _coefficients(phi_4.polynomial) == tuple(
-            _r(value) for value in (1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1)
-        )
-        assert polynomial_coefficients(fixed_point_equation(source, 4)) == (
-            Fraction(0),
-            Fraction(-1),
-            *(Fraction(0),) * 14,
-            Fraction(1),
+        fixed = polynomial_coefficients(fixed_point_equation(source, 4))
+        assert (
+            sympy.expand(product)
+            == sum(c * x**i for i, c in enumerate(fixed))
+            == x**16 - x
         )
 
     def test_linear_map_is_outside_dynatomic_contract(self) -> None:

@@ -238,6 +238,7 @@ def _pytest_opted_in_test_classes(tree: ast.Module) -> frozenset[str]:
             continue
         opted_in = False
         for child in statement.body:
+            value: ast.expr | None
             if isinstance(child, ast.Assign):
                 names = {
                     name
@@ -249,7 +250,9 @@ def _pytest_opted_in_test_classes(tree: ast.Module) -> frozenset[str]:
                 names = set(_assignment_names(child.target))
                 value = child.value
             elif isinstance(child, ast.Delete):
-                if any("__test__" in _assignment_names(target) for target in child.targets):
+                if any(
+                    "__test__" in _assignment_names(target) for target in child.targets
+                ):
                     opted_in = False
                 continue
             else:
@@ -261,7 +264,9 @@ def _pytest_opted_in_test_classes(tree: ast.Module) -> frozenset[str]:
     return frozenset(collected)
 
 
-def _is_overload_declaration(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+def _is_overload_declaration(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+) -> bool:
     """Overload signatures do not create runtime bindings of their own."""
 
     for decorator in node.decorator_list:
@@ -336,7 +341,7 @@ def _definition_only_references(
     synthetic_line = (
         max(
             (
-                getattr(node, "end_lineno", None) or getattr(node, "lineno", 0)
+                getattr(node, "end_lineno", None) or getattr(node, "lineno", 0) or 0
                 for node in ast.walk(tree)
             ),
             default=0,
@@ -464,7 +469,7 @@ def _pytest_fixture_reference_sites(
         else:
             continue
         owner_line = None
-        current = node
+        current: ast.AST = node
         while current in parents:
             current = parents[current]
             if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -511,7 +516,7 @@ def _pytest_injected_fixture_reference_sites(
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if node.lineno in fixture_lines:
-            class_parameters = frozenset()
+            class_parameters: frozenset[str] = frozenset()
             parameter_constants = constants_by_line.get(node.lineno, {})
         elif _is_pytest_collected_test(node, parents, collected_class_lines):
             class_node = _pytest_collected_test_class(
@@ -1486,7 +1491,7 @@ def _class_statement_bindings(statement: ast.stmt) -> frozenset[str]:  # noqa: C
         )
     names: set[str] = set()
     declared_global: set[str] = set()
-    stack = [statement]
+    stack: list[ast.AST] = [statement]
     while stack:
         child = stack.pop()
         if isinstance(child, _COMPREHENSIONS):
@@ -1771,7 +1776,7 @@ def _scope_owner_binding(
 ) -> int | None:
     if line in class_bindings:
         return class_bindings[line]
-    current = function_nodes.get(line) if line is not None else None
+    current: ast.AST | None = function_nodes.get(line) if line is not None else None
     while current is not None:
         parent = parents.get(current)
         if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1863,6 +1868,8 @@ def _referenced_bindings(
                 runtime_roots.add(choices[-1][0] if target is None else target)
             else:
                 runtime_edges.setdefault(source, set()).add(choices[-1][0])
+            if scope_line is None:
+                continue
             for call_line in eager_call_lines.get(scope_line, ()):
                 target = _binding_before(choices, call_line)
                 if target is not None:

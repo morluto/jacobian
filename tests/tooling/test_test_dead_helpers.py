@@ -13,7 +13,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from tools.check_test_dead_helpers import Violation, _check_file, _test_files
+from tools.check_test_dead_helpers import _check_file, _test_files
 
 SHADOWED_BY_PARAMETER = '''\
 """A parameter that shares a module-level name is not a reference to it."""
@@ -113,17 +113,16 @@ def _write(tmp_path: Path, name: str, body: str) -> Path:
     directory = tmp_path / "tests"
     directory.mkdir(exist_ok=True)
     path = directory / name
-    path.write_text(textwrap.dedent(body), encoding="utf-8")
+    source = textwrap.dedent(body)
+    # The checker silently skips malformed files, which can mimic a clean scan.
+    compile(source, name, "exec")
+    path.write_text(source, encoding="utf-8")
     return path
 
 
 def _reported(tmp_path: Path, name: str, body: str) -> set[str]:
     path = _write(tmp_path, name, body)
-    return {
-        violation.name
-        for violation in _check_file(tmp_path, path)
-        if isinstance(violation, Violation)
-    }
+    return {v.name for v in _check_file(tmp_path, path)}
 
 
 def test_parameter_shadowing_does_not_rescue_a_dead_variable(tmp_path: Path) -> None:
@@ -271,21 +270,31 @@ def test_destructuring_assignments_are_checked_individually(tmp_path: Path) -> N
     assert _reported(tmp_path, "test_destructure.py", body) == {"helper"}
 
 
-def test_directly_parametrized_argument_does_not_rescue_fixture(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("imports", "api", "arguments"),
+    [
+        ("import pytest", "pytest", '"item", [2]'),
+        ("import pytest as pt", "pt", '"item", [2]'),
+        ("import pytest", "pytest", 'argnames="item", argvalues=[2]'),
+        ('import pytest\nARG = "item"', "pytest", "ARG, [2]"),
+    ],
+    ids=["positional", "alias", "keyword", "constant"],
+)
+def test_direct_parametrization_leaves_fixture_unused(
+    tmp_path: Path, imports: str, api: str, arguments: str
 ) -> None:
-    body = """\
-    import pytest
+    body = f"""
+{imports}
 
-    @pytest.fixture
-    def item():
-        return 1
+@{api}.fixture
+def item():
+    return 1
 
-    @pytest.mark.parametrize("item", [2])
-    def test_direct_value(item):
-        assert item == 2
-    """
-    assert "item" in _reported(tmp_path, "test_direct_param.py", body)
+@{api}.mark.parametrize({arguments})
+def test_direct_value(item):
+    assert item == 2
+"""
+    assert _reported(tmp_path, "test_direct_param.py", body) == {"item"}
 
 
 def test_aliased_fixture_name_resolves_to_its_definition(tmp_path: Path) -> None:
@@ -302,10 +311,14 @@ def test_aliased_fixture_name_resolves_to_its_definition(tmp_path: Path) -> None
     assert _reported(tmp_path, "test_fixture_alias.py", body) == set()
 
 
-def test_unused_fixture_dependency_does_not_make_either_fixture_live(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("parameter", "lookup"),
+    [("inner", "inner"), ("request", 'request.getfixturevalue("inner")')],
+)
+def test_unused_fixture_dependency_keeps_both_fixtures_dead(
+    tmp_path: Path, parameter: str, lookup: str
 ) -> None:
-    body = """\
+    body = f"""\
     import pytest
 
     @pytest.fixture
@@ -313,33 +326,10 @@ def test_unused_fixture_dependency_does_not_make_either_fixture_live(
         return 1
 
     @pytest.fixture
-    def outer(inner):
-        return inner
+    def outer({parameter}):
+        return {lookup}
     """
-    assert _reported(tmp_path, "test_fixture_dependency.py", body) == {
-        "inner",
-        "outer",
-    }
-
-
-def test_unused_dynamic_fixture_dependency_does_not_make_inner_live(
-    tmp_path: Path,
-) -> None:
-    body = """\
-    import pytest
-
-    @pytest.fixture
-    def inner():
-        return 1
-
-    @pytest.fixture
-    def outer(request):
-        return request.getfixturevalue("inner")
-    """
-    assert _reported(tmp_path, "test_dynamic_fixture_dependency.py", body) == {
-        "inner",
-        "outer",
-    }
+    assert _reported(tmp_path, "test_fixture_dependency.py", body) == {"inner", "outer"}
 
 
 def test_fixture_import_alias_resolves_to_its_definition(tmp_path: Path) -> None:
@@ -354,23 +344,6 @@ def test_fixture_import_alias_resolves_to_its_definition(tmp_path: Path) -> None
         assert item == 1
     """
     assert _reported(tmp_path, "test_fixture_import_alias.py", body) == set()
-
-
-def test_aliased_parametrize_marks_fixture_parameter_as_direct(
-    tmp_path: Path,
-) -> None:
-    body = """\
-    import pytest as pt
-
-    @pt.fixture
-    def item():
-        return 1
-
-    @pt.mark.parametrize("item", [2])
-    def test_direct_value(item):
-        assert item == 2
-    """
-    assert _reported(tmp_path, "test_alias_parametrize.py", body) == {"item"}
 
 
 def test_fixture_lookup_by_name_resolves_to_its_definition(tmp_path: Path) -> None:
@@ -620,23 +593,6 @@ def test_pytest_plugins_is_a_pytest_owned_module_declaration(tmp_path: Path) -> 
     assert _reported(tmp_path, "test_plugin.py", body) == set()
 
 
-def test_keyword_parametrize_argnames_do_not_request_fixtures(
-    tmp_path: Path,
-) -> None:
-    body = """\
-    import pytest
-
-    @pytest.fixture
-    def item():
-        return 1
-
-    @pytest.mark.parametrize(argnames="item", argvalues=[2])
-    def test_item(item):
-        assert item == 2
-    """
-    assert _reported(tmp_path, "test_keyword_parametrize.py", body) == {"item"}
-
-
 def test_class_parametrize_argnames_do_not_request_method_fixtures(
     tmp_path: Path,
 ) -> None:
@@ -759,25 +715,6 @@ def test_module_callable_alias_is_collected_as_a_test(tmp_path: Path) -> None:
     test_alias = check
     """
     assert _reported(tmp_path, "test_callable_test_alias.py", body) == set()
-
-
-def test_constant_parametrize_argnames_do_not_request_fixtures(
-    tmp_path: Path,
-) -> None:
-    body = """\
-    import pytest
-
-    ARG = "item"
-
-    @pytest.fixture
-    def item():
-        return 1
-
-    @pytest.mark.parametrize(ARG, [2])
-    def test_item(item):
-        assert item == 2
-    """
-    assert _reported(tmp_path, "test_constant_parametrize.py", body) == {"item"}
 
 
 def test_class_try_handler_preserves_module_helper_fallback(tmp_path: Path) -> None:

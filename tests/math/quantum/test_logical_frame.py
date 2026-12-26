@@ -59,6 +59,7 @@ def test_logical_frames_exhaust_all_two_qubit_isotropic_subspaces() -> None:
         frame = stabilizer_logical_frame(source)
         assert isinstance(frame, LogicalPauliFrame)
         stabilizer = _span([_bits(row) for row in frame.check_space.basis])
+        assert stabilizer == span
         orthogonal = frozenset(
             candidate
             for candidate in range(1 << (2 * n))

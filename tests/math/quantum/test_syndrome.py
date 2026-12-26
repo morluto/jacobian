@@ -9,6 +9,7 @@ from jacobian.math.quantum import (
     CheckSpaceValue,
     PhaseFreeQubitPauli,
     QubitRegister,
+    stabilizer_error_equivalence,
     stabilizer_syndrome,
 )
 
@@ -19,10 +20,6 @@ def _pauli(
     return PhaseFreeQubitPauli(register=register, x_bits=x, z_bits=z)
 
 
-def _pairing(left: tuple[int, ...], right: tuple[int, ...], n: int) -> int:
-    return sum(left[i] * right[n + i] + left[n + i] * right[i] for i in range(n)) % 2
-
-
 def test_syndromes_match_direct_symplectic_oracle_for_every_two_qubit_error() -> None:
     register = QubitRegister(qubit_ids=("a", "b"))
     # A dependent presentation must produce one canonical check coordinate.
@@ -31,7 +28,10 @@ def test_syndromes_match_direct_symplectic_oracle_for_every_two_qubit_error() ->
     for bits in product((0, 1), repeat=4):
         error = _pauli(register, bits[:2], bits[2:])
         result = stabilizer_syndrome(checks, error)
-        expected = _pairing((0, 0, 1, 1), bits, 2)
+        assert result.error == error
+        expected = (
+            bits[0] ^ bits[1]
+        )  # ZZ anticommutes with an odd number of X components.
         assert result.syndrome == (expected,)
         assert result.zero_syndrome is (expected == 0)
         assert result.check_space.basis == (zz,)
@@ -48,7 +48,9 @@ def test_zero_syndrome_does_not_claim_stabilizer_equivalence() -> None:
     identity_result = stabilizer_syndrome(check_space, identity)
     logical_result = stabilizer_syndrome(check_space, logical_z)
     assert identity_result.syndrome == logical_result.syndrome == (0,)
-    assert logical_z != zz  # The zero-syndrome bit is not a coset classifier.
+    assert not stabilizer_error_equivalence(
+        check_space, identity, logical_z
+    ).equivalent_mod_stabilizers
 
 
 def test_empty_check_space_has_empty_zero_syndrome() -> None:

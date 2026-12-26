@@ -96,7 +96,9 @@ def test_erasure_profile_matches_exhaustive_pauli_oracle(
         oracle_normalizer, oracle_stabilizer, logicals = _oracle(
             rows, n, erased_positions
         )
-        result = stabilizer_erasure_correctability(value, erased_ids)
+        result = stabilizer_erasure_correctability(value, erased_ids[::-1])
+        assert result.source.erased_qubit_ids == erased_ids
+        assert result.source.check_space.qubit_register == value.qubit_register
         assert result.supported_normalizer_dimension == oracle_normalizer
         assert result.supported_stabilizer_dimension == oracle_stabilizer
         assert (
@@ -105,15 +107,7 @@ def test_erasure_profile_matches_exhaustive_pauli_oracle(
         assert result.correctable is (not logicals)
         if logicals:
             assert result.witness is not None
-            encoded = tuple(
-                x + 2 * z
-                for x, z in zip(
-                    result.witness.x_bits, result.witness.z_bits, strict=True
-                )
-            )
-            assert encoded in {
-                tuple(flat[q] + 2 * flat[n + q] for q in range(n)) for flat in logicals
-            }
+            assert (*result.witness.x_bits, *result.witness.z_bits) in logicals
         else:
             assert result.witness is None
         assert (

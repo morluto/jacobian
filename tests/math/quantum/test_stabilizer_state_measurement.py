@@ -71,12 +71,17 @@ def _state_projector(state: StabilizerCodeValue) -> sp.Matrix:
 
 
 def _assert_branch_projectors(
-    result: StabilizerStatePauliMeasurementResult, source_state: StabilizerCodeValue
+    result: StabilizerStatePauliMeasurementResult,
+    source_state: StabilizerCodeValue,
+    observable: ExactQubitPauli,
 ) -> None:
+    assert result.status == "UNIFORM_BINARY"
+    assert (result.source_state, result.observable) == (source_state, observable)
     source_projector = _state_projector(source_state)
-    observable_matrix = _pauli_matrix(result.observable)
-    for branch in (result.positive_branch, result.negative_branch):
-        assert branch is not None
+    observable_matrix = _pauli_matrix(observable)
+    for sign, branch in ((1, result.positive_branch), (-1, result.negative_branch)):
+        assert branch is not None and branch.outcome == sign
+        assert (branch.probability_numerator, branch.probability_denominator) == (1, 2)
         spectral_projector = (
             sp.eye(source_projector.rows) + branch.outcome * observable_matrix
         ) / 2
@@ -103,7 +108,7 @@ def test_measurement_is_publicly_declared_with_exact_json_result() -> None:
         result.model_dump_json()
     )
     assert decoded == result
-    _assert_branch_projectors(decoded, source)
+    _assert_branch_projectors(decoded, source, request.observable)
 
 
 def test_all_signed_one_qubit_measurements_match_spectral_projectors() -> None:
@@ -129,6 +134,7 @@ def test_all_signed_one_qubit_measurements_match_spectral_projectors() -> None:
             if measured == projector or measured == -projector:
                 sign = 1 if measured == projector else -1
                 assert result.status == "DETERMINISTIC"
+                assert (result.source_state, result.observable) == (source, observable)
                 assert (
                     result.deterministic_outcome == sign
                     and result.deterministic_state == source
@@ -138,8 +144,7 @@ def test_all_signed_one_qubit_measurements_match_spectral_projectors() -> None:
                     int(observable.phase_free.weight != 0),
                 )
             else:
-                assert result.status == "UNIFORM_BINARY"
-                _assert_branch_projectors(result, source)
+                _assert_branch_projectors(result, source, observable)
 
 
 @pytest.mark.parametrize(
@@ -199,12 +204,10 @@ def test_measurement_on_bell_state_matches_exact_projector_oracle() -> None:
         _pauli(register, (1, 1), (0, 0)),
         _pauli(register, (0, 0), (1, 1)),
     )
-    result = stabilizer_state_measure_pauli(source, _pauli(register, (0, 0), (1, 0)))
-
-    assert result.status == "UNIFORM_BINARY"
-    assert result.positive_branch is not None
-    assert result.negative_branch is not None
-    _assert_branch_projectors(result, source)
+    observable = _pauli(register, (0, 0), (1, 0))
+    _assert_branch_projectors(
+        stabilizer_state_measure_pauli(source, observable), source, observable
+    )
 
 
 def test_measurement_rejects_nonhermitian_observable() -> None:
@@ -249,7 +252,7 @@ def test_branch_inherits_the_signed_product_of_two_anticommuting_rows() -> None:
     decoded = StabilizerStatePauliMeasurementResult.model_validate_json(
         result.model_dump_json()
     )
-    _assert_branch_projectors(decoded, source)
+    _assert_branch_projectors(decoded, source, xx)
     payload = result.model_dump(mode="json")
     # Both source rows anticommute with XX. Their product -ZZ survives.
     payload["positive_branch"]["state"] = _state(

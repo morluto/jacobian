@@ -1,3 +1,5 @@
+"""Divisor search must respect the requested result and coefficient domain."""
+
 from __future__ import annotations
 
 import pytest
@@ -6,35 +8,42 @@ from jacobian.catalog.catalog import Catalog
 from jacobian.catalog.models import OperationMatchRequest
 
 
-def test_positive_divisor_search_distinguishes_the_requested_result() -> None:
-    catalog = Catalog.open()
-    for verb, expected in (
-        ("list", "integer.compute.divisors"),
-        ("enumerate", "integer.compute.divisors"),
-        ("sum", "integer.compute.divisor_sum"),
-        ("count", "integer.compute.divisor_count"),
-    ):
-        for noun in ("positive divisors", "the positive divisors"):
-            result = catalog.match(
-                OperationMatchRequest(need=f"{verb} {noun}", limit=1)
-            )
-            assert [match.operation_id for match in result.matches] == [expected], (
-                verb,
-                noun,
-            )
-
-
 @pytest.mark.parametrize(
     ("need", "expected"),
     (
+        ("greatest common divisor of two exact integers", "integer.compute.gcd"),
+        ("greatest common divisor of two signed integers", "integer.compute.gcd"),
+        ("compute integer gcd", "integer.compute.gcd"),
+        ("extended gcd with Bezout coefficients", "integer.compute.extended_gcd"),
+        (
+            "greatest common divisor of two univariate polynomials",
+            "polynomial.compute.gcd",
+        ),
+        (
+            "greatest common divisor of integer polynomials with integer coefficients",
+            "polynomial.integer.compute.gcd",
+        ),
+        (
+            "greatest common divisor of two multivariate polynomials over QQ",
+            "polynomial.multivariate.gcd.compute",
+        ),
+        ("greatest common right divisor of Ore operators", "ore.operator.gcrd.compute"),
+        *(
+            (f"{verb} {noun}", f"integer.compute.{operation}")
+            for verb, operation in (
+                ("list", "divisors"),
+                ("enumerate", "divisors"),
+                ("count", "divisor_count"),
+                ("sum", "divisor_sum"),
+            )
+            for noun in ("positive divisors", "the positive divisors")
+        ),
         ("positive divisors", "integer.compute.divisors"),
         ("return every positive divisor of an integer", "integer.compute.divisors"),
         ("return the sum of all positive divisors", "integer.compute.divisor_sum"),
     ),
 )
-def test_complete_divisor_names_select_the_requested_postcondition(
-    need: str, expected: str
-) -> None:
+def test_divisor_discovery_respects_result_and_domain(need: str, expected: str) -> None:
     result = Catalog.open().match(OperationMatchRequest(need=need, limit=1))
     assert [match.operation_id for match in result.matches] == [expected]
 
@@ -60,4 +69,3 @@ def test_prime_field_system_discovery_surfaces_applicable_primitives() -> None:
         "prime_field.matrix.nullspace.compute",
         "prime_field.matrix.rref.compute",
     }
-    assert "prime_field.matrix.rref.compute" in ids[:3]

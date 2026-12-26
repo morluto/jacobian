@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from itertools import product
 from math import gcd
+from typing import Final
 
 import pytest
-from pydantic import TypeAdapter
 
 from jacobian._exact import CanonicalRational
 from jacobian.canonical import encode_strict_json
@@ -21,14 +22,13 @@ from jacobian.math.number_theory.characters.operations import (
     dirichlet_character,
     dirichlet_character_value,
 )
+from jacobian.math.number_theory.characters.values import DirichletCharacter
 from jacobian.math.number_theory.modular_forms import (
     cyclotomic,
     modular_character_coordinates_u_prime,
     modular_form_space_inclusion,
 )
-from jacobian.math.number_theory.modular_forms._tools import TOOLS
 from jacobian.math.number_theory.modular_forms.character_basis import (
-    _character_sturm_precision,
     modular_character_basis_q_expansions,
 )
 from jacobian.math.number_theory.modular_forms.character_basis_models import (
@@ -42,7 +42,7 @@ from jacobian.math.number_theory.modular_forms.values import (
 
 _FIELD = RationalCyclotomicField(order=6)
 
-_GENERIC_BASIS = "gamma0-cyclotomic-character-sturm-rref-v1"
+_GENERIC_BASIS: Final = "gamma0-cyclotomic-character-sturm-rref-v1"
 
 _EXPECTED = {
     (2, 26, 2): (((0, 0), (0, -2)), ((1, 0), (-1, -1))),
@@ -82,29 +82,17 @@ def _space(coordinate: int, level: int) -> ModularFormSpace:
     )
 
 
-def _zero(field: RationalCyclotomicField) -> RationalCyclotomicElement:
+def _element(a: int, b: int) -> RationalCyclotomicElement:
     return RationalCyclotomicElement(
-        field=field,
+        field=_FIELD,
         coefficients_ascending=(
-            {"num": 0, "den": 1},
-            {"num": 0, "den": 1},
+            CanonicalRational(num=a, den=1),
+            CanonicalRational(num=b, den=1),
         ),
     )
 
 
-def _coordinates(space: ModularFormSpace, index: int) -> ModularFormCoordinates:
-    basis = modular_character_basis_q_expansions(space)
-    return ModularFormCoordinates(
-        space=space,
-        basis_id=_GENERIC_BASIS,
-        coordinates=tuple(
-            _unit(_FIELD) if coordinate == index else _zero(_FIELD)
-            for coordinate in range(len(basis.elements))
-        ),
-    )
-
-
-def _inflated_character(coordinate: int, level: int):
+def _inflated_character(coordinate: int, level: int) -> DirichletCharacter:
     source = dirichlet_character(character_group(13), (coordinate,))
     group = character_group(level)
     for candidate_coordinates in product(
@@ -121,35 +109,11 @@ def _inflated_character(coordinate: int, level: int):
     raise AssertionError("the exact character inflation must exist")
 
 
-def _numerators(value: RationalCyclotomicElement) -> tuple[int, ...]:
-    return tuple(int(coefficient.num) for coefficient in value.coefficients_ascending)
-
-
-def _sum(values):
-    result = _zero(_FIELD)
+def _sum(values: Iterable[RationalCyclotomicElement]) -> RationalCyclotomicElement:
+    result = _element(0, 0)
     for value in values:
         result = cyclotomic.add(result, value)
     return result
-
-
-def _transport_coordinates(
-    level: int, weight: int, kind: str, basis_id: str, values: tuple[int, ...]
-) -> ModularFormCoordinates:
-    return ModularFormCoordinates(
-        space=ModularFormSpace(level=level, weight=weight, kind=kind),  # type: ignore[arg-type]
-        basis_id=basis_id,  # type: ignore[arg-type]
-        coordinates=tuple(CanonicalRational(num=value, den=1) for value in values),
-    )
-
-
-def _unit(field: RationalCyclotomicField) -> RationalCyclotomicElement:
-    return RationalCyclotomicElement(
-        field=field,
-        coefficients_ascending=(
-            {"num": 1, "den": 1},
-            {"num": 0, "den": 1},
-        ),
-    )
 
 
 @pytest.mark.parametrize("character_coordinate,level,prime", tuple(_EXPECTED))
@@ -157,31 +121,54 @@ def test_u_prime_matches_independent_q_prefix_action_and_target_coordinates(
     character_coordinate: int, level: int, prime: int
 ) -> None:
     space = _space(character_coordinate, level)
-    sturm_precision = _character_sturm_precision(space)
+    # Weight two, indices 42 and 56. Include the constant term.
+    sturm_precision = {26: 8, 39: 10}[level]
     source_precision = prime * (sturm_precision - 1) + 1
     source_basis = modular_character_basis_q_expansions(space, source_precision)
     target_basis = modular_character_basis_q_expansions(space)
-    result_columns = []
-    for basis_index in range(len(target_basis.elements)):
-        form = _coordinates(space, basis_index)
+    catalog = Catalog.open()
+    tool = catalog.operation("modular_form.character_coordinates.u_prime.apply")
+    assert tool is not None and "order-six" in tool.description
+    expected = _EXPECTED[character_coordinate, level, prime]
+    assert len(target_basis.elements) == len(expected)
+    for basis_index, column in enumerate(expected):
+        form = ModularFormCoordinates(
+            space=space,
+            basis_id=_GENERIC_BASIS,
+            coordinates=tuple(
+                _element(int(row == basis_index), 0) for row in range(len(expected))
+            ),
+        )
         result = modular_character_coordinates_u_prime(form, prime)
         assert result.space == space
         assert result.basis_id == _GENERIC_BASIS
         assert (
-            TypeAdapter(ModularFormCoordinates).validate_json(result.model_dump_json())
+            ModularFormCoordinates.model_validate_json(result.model_dump_json())
             == result
         )
-        result_columns.append(tuple(_numerators(value) for value in result.coordinates))
+        exact_column = tuple(_element(a, b) for a, b in column)
+        assert result.coordinates == exact_column
+        if basis_index == 0:
+            request = ModularCharacterUPrimeRequest(form=form, prime=prime)
+            applied = invoke_operation(
+                tool.operation_id, request.model_dump(mode="json"), catalog
+            )
+            assert (
+                tool.result_type.model_validate_json(
+                    encode_strict_json(applied.output), strict=True
+                )
+                == result
+            )
 
         source_coefficients = source_basis.elements[basis_index].expansion.coefficients
         expected_prefix = tuple(
             source_coefficients[prime * exponent] for exponent in range(sturm_precision)
         )
-        # Expand the returned coordinates using the public exact target basis.
+        # Expand the checked coordinates using the public exact target basis.
         target_prefix = tuple(
             _sum(
                 cyclotomic.multiply(
-                    result.coordinates[row],
+                    exact_column[row],
                     target_basis.elements[row].expansion.coefficients[exponent],
                 )
                 for row in range(len(result.coordinates))
@@ -190,38 +177,16 @@ def test_u_prime_matches_independent_q_prefix_action_and_target_coordinates(
         )
         assert target_prefix == expected_prefix
 
-    assert tuple(result_columns) == _EXPECTED[(character_coordinate, level, prime)]
-    tool = Catalog.open().operation("modular_form.character_coordinates.u_prime.apply")
-    assert "order-six" in tool.description
-    request = ModularCharacterUPrimeRequest(form=_coordinates(space, 0), prime=prime)
-    # Route through dispatch so operation-ID lookup, strict wire parsing, and
-    # the serialized output envelope all have to accept this request.
-    applied = invoke_operation(
-        tool.operation_id, request.model_dump(mode="json"), Catalog.open()
-    )
-    assert (
-        tool.result_type.model_validate_json(
-            encode_strict_json(applied.output), strict=True
-        ).space
-        == space
-    )
-
 
 def test_transport_catalog_operation_round_trips_target_coordinates() -> None:
-    tool = next(
-        tool
-        for tool in TOOLS
-        if tool.operation_id == "modular_form.coordinates.transport.compute"
-    )
-    source = _transport_coordinates(1, 4, "M", "level-one-e4-e6-monomials-v1", (1,))
-    inclusion_tool = next(
-        tool
-        for tool in TOOLS
-        if tool.operation_id == "modular_form.space.inclusion.compute"
+    source = ModularFormCoordinates(
+        space=ModularFormSpace(level=1, weight=4, kind="M"),
+        basis_id="level-one-e4-e6-monomials-v1",
+        coordinates=(CanonicalRational(num=1, den=1),),
     )
     catalog = Catalog.open()
     inclusion_result = invoke_operation(
-        inclusion_tool.operation_id,
+        "modular_form.space.inclusion.compute",
         {
             "source_space": source.space.model_dump(mode="json"),
             "target_space": {"level": 2, "weight": 4, "kind": "M"},
@@ -236,15 +201,17 @@ def test_transport_catalog_operation_round_trips_target_coordinates() -> None:
     )
 
     result = invoke_operation(
-        tool.operation_id,
+        "modular_form.coordinates.transport.compute",
         {"form": source.model_dump(mode="json"), "inclusion": inclusion_result.output},
         catalog,
     )
 
-    assert result.output["space"]["level"] == 2
-    assert (
-        ModularFormCoordinates.model_validate_json(
-            encode_strict_json(result.output)
-        ).space.level
-        == 2
+    transported = ModularFormCoordinates.model_validate_json(
+        encode_strict_json(result.output)
+    )
+    assert transported.space == decoded.target_space
+    assert transported.basis_id == "gamma0-two-weight-2-4-monomials-v1"
+    assert transported.coordinates == (
+        CanonicalRational(num=0, den=1),
+        CanonicalRational(num=1, den=1),
     )

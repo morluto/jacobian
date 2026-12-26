@@ -1,12 +1,7 @@
-"""Catalog search checks for the Ga fixed-subspace and stable-subrepresentation
-operations.
-
-These open the catalog, so they live in the catalog lane rather than under
-``tests/math``.
-"""
+"""Discover and compose the translation representation and its fixed subspace."""
 
 from jacobian.catalog.catalog import Catalog
-from jacobian.catalog.models import MathTool, OperationMatchRequest
+from jacobian.catalog.models import OperationMatchRequest
 from jacobian.math.polynomials.derivations._models import (
     PolynomialDerivation,
 )
@@ -17,29 +12,12 @@ from jacobian.math.polynomials.derivations._stable_models import (
     PolynomialGaFixedSubspaceRequest,
     PolynomialGaStableSubrepresentationRequest,
 )
-from jacobian.math.polynomials.derivations._tools import TOOLS
-from jacobian.math.polynomials.derivations._weight_models import (
-    RationalPolynomial,
-)
 from jacobian.math.polynomials.derivations.operations import (
     ga_action_from_derivation,
 )
-
-
-def _poly(
-    variables: tuple[str, ...], terms: tuple[tuple[int, ...], ...]
-) -> RationalPolynomial:
-    return RationalPolynomial.model_validate(
-        {
-            "variables": list(variables),
-            "polynomial": {
-                "terms": [
-                    {"coefficient": {"num": 1, "den": 1}, "exponents": list(exponents)}
-                    for exponents in terms
-                ]
-            },
-        }
-    )
+from jacobian.math.polynomials.values import (
+    RationalPolynomial,
+)
 
 
 def _monomial(variable: str, exponent: int | None) -> RationalPolynomial:
@@ -57,45 +35,34 @@ def _monomial(variable: str, exponent: int | None) -> RationalPolynomial:
     )
 
 
-def _translation_action():
-    x = _monomial("x", 1)
-    return ga_action_from_derivation(
-        PolynomialDerivation(variables=("x",), images=(_monomial("x", 0),)),
-        ((x, _monomial("x", 0), _monomial("x", None)),),
-    )
+def test_discovered_translation_fixes_only_the_constants() -> None:
+    catalog = Catalog.open()
+    stable_id = "algebraic_group.ga.stable_subrepresentation.compute"
+    fixed_id = "algebraic_group.ga.fixed_subspace.compute"
+    for need, operation_id in (
+        ("Ga-stable finite polynomial span", stable_id),
+        ("Ga fixed polynomials", fixed_id),
+    ):
+        matches = catalog.match(OperationMatchRequest(need=need))
+        assert operation_id in {match.operation_id for match in matches.matches}
 
-
-def test_catalog_contract_and_request_roundtrip() -> None:
-    stable = ga_stable_subrepresentation(
-        _translation_action(), (_poly(("x",), ((0,),)), _poly(("x",), ((1,),)))
+    stable = catalog.operation(stable_id)
+    fixed = catalog.operation(fixed_id)
+    assert stable is not None and fixed is not None
+    one, x = _monomial("x", 0), _monomial("x", 1)
+    action = ga_action_from_derivation(
+        PolynomialDerivation(variables=("x",), images=(one,)),
+        ((x, one, _monomial("x", None)),),
     )
-    request = PolynomialGaFixedSubspaceRequest(subrepresentation=stable)
-    assert request.model_validate_json(request.model_dump_json()) == request
-    assert any(
-        tool.operation_id == "algebraic_group.ga.fixed_subspace.compute"
-        for tool in TOOLS
+    request = PolynomialGaStableSubrepresentationRequest(action=action, basis=(one, x))
+    span = stable.run(request)
+    assert span == ga_stable_subrepresentation(action, (one, x))
+    assert span.basis == (one, x)
+    source = PolynomialGaFixedSubspaceRequest(subrepresentation=span)
+    restored = PolynomialGaFixedSubspaceRequest.model_validate_json(
+        source.model_dump_json()
     )
-    matches = Catalog.open().match(OperationMatchRequest(need="Ga fixed polynomials"))
-    assert any(
-        match.operation_id == "algebraic_group.ga.fixed_subspace.compute"
-        for match in matches.matches
-    )
-
-
-def test_request_preserves_explicit_axis_and_catalog_example() -> None:
-    request = PolynomialGaStableSubrepresentationRequest(
-        action=_translation_action(), basis=(_monomial("x", 0), _monomial("x", 1))
-    )
-    assert request.basis[1].variables == ("x",)
-    assert any(
-        tool.operation_id == "algebraic_group.ga.stable_subrepresentation.compute"
-        for tool in TOOLS
-    )
-    assert isinstance(TOOLS[-1], MathTool)
-    matches = Catalog.open().match(
-        OperationMatchRequest(need="Ga-stable finite polynomial span")
-    )
-    assert any(
-        result.operation_id == "algebraic_group.ga.stable_subrepresentation.compute"
-        for result in matches.matches
-    )
+    assert restored == source
+    result = fixed.run(restored)
+    assert result.basis == (one,)
+    assert [[q.as_fraction() for q in row] for row in result.coordinates] == [[1, 0]]

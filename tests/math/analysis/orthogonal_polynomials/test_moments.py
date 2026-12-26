@@ -48,6 +48,20 @@ from jacobian.math.matrices.operations import determinant_result, rank_result
 type RationalInput = int | Fraction
 
 
+def _term(
+    deg: int,
+    coeffs: tuple[RationalInput, ...],
+    norm: RationalInput,
+) -> OrthogonalPolynomialTerm:
+    return OrthogonalPolynomialTerm(
+        degree=deg,
+        coefficients=tuple(
+            CanonicalRational.from_fraction(Fraction(c)) for c in coeffs
+        ),
+        squared_norm=CanonicalRational.from_fraction(Fraction(norm)),
+    )
+
+
 def _prefix(moments: tuple[CanonicalRational, ...]) -> MomentFunctionalPrefix:
     return MomentFunctionalPrefix(moments=moments, variable="x")
 
@@ -392,11 +406,6 @@ class TestChristoffelDarboux:
     def test_zero_norm_rejected_at_request_boundary(self) -> None:
         """A singleton family with a vanishing norm is authorable; the
         kernel request must reject it instead of raising mid-execution."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-            OrthogonalPolynomialTerm,
-        )
-
         family = OrthogonalPolynomialFamily(
             polynomials=(
                 OrthogonalPolynomialTerm(
@@ -416,11 +425,6 @@ class TestChristoffelDarboux:
     def test_zero_norm_beyond_degree_does_not_gate(self) -> None:
         """Only norms through the requested degree divide in the defining
         sum; a degenerate later term must not reject the smaller kernel."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-            OrthogonalPolynomialTerm,
-        )
-
         family = OrthogonalPolynomialFamily(
             polynomials=(
                 OrthogonalPolynomialTerm(
@@ -487,11 +491,6 @@ class TestJacobiMatrix:
     def test_singleton_family_yields_empty_jacobi_matrix(self) -> None:
         """A family holding only p_0 admits the empty multiplication
         operator; the value validates without indexing a placeholder beta."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-            OrthogonalPolynomialTerm,
-        )
-
         family = OrthogonalPolynomialFamily(
             polynomials=(
                 OrthogonalPolynomialTerm(
@@ -525,10 +524,6 @@ class TestGaussianQuadrature:
         return tuple(CanonicalRational(num=int(v), den=1) for v in values)
 
     def test_exact_rule_for_rational_nodes(self) -> None:
-        from jacobian.math.analysis.orthogonal_polynomials._tools import (
-            compute_gaussian_quadrature,
-        )
-
         result = compute_gaussian_quadrature(
             GaussianQuadratureRequest(
                 prefix=_prefix(self._moments_rational_nodes()), order=2
@@ -545,7 +540,6 @@ class TestGaussianQuadrature:
     def test_requires_two_n_moments(self) -> None:
         """Construction consumes moments through mu_(2n-1) exactly: 2n
         moments suffice for an exact order-n rule and 2n-1 do not."""
-
         request = GaussianQuadratureRequest(
             prefix=_prefix(self._moments_rational_nodes()[:3]), order=2
         )
@@ -584,10 +578,6 @@ class TestGaussianQuadrature:
         """An order-1 prefix (mu_0, mu_1) = (1, 2) determines the exact
         rule with node 2, weight 1, and exactness through degree 1; the
         unused mu_2 must not be required."""
-        from jacobian.math.analysis.orthogonal_polynomials._tools import (
-            compute_gaussian_quadrature,
-        )
-
         result = compute_gaussian_quadrature(
             GaussianQuadratureRequest(
                 prefix=_prefix(
@@ -607,12 +597,15 @@ class TestGaussianQuadrature:
             1,
         )
         assert result.exactness_degree == 1
+        assert (
+            GaussianQuadratureRule.model_validate_json(result.model_dump_json())
+            == result
+        )
 
     def test_algebraic_nodes_rejected_at_admission(self) -> None:
         """Uniform [0,1] moments give p_2 = x^2 - x + 1/6 with irrational
         roots; the canonical rational node contract cannot carry them, so
         admission rejects instead of crashing on .p/.q access."""
-
         uniform = tuple(CanonicalRational(num=1, den=k + 1) for k in range(5))
         request = GaussianQuadratureRequest(prefix=_prefix(uniform), order=2)
         with pytest.raises(ValueError):
@@ -659,10 +652,6 @@ class TestQuadratureSourceBinding:
         produced by the request boundary, which requires moments through
         mu_(2n-1); the replay must reject it instead of silently reading
         missing moments as zero."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            MomentFunctionalPrefix,
-        )
-
         minimal = MomentFunctionalPrefix(
             moments=(CanonicalRational(num=1, den=1),), variable="x"
         )
@@ -818,32 +807,14 @@ class TestJacobiCrossField:
 
 
 class TestFamilyResidualBasisCheck:
-    def _term(
-        self,
-        deg: int,
-        coeffs: tuple[RationalInput, ...],
-        norm: RationalInput,
-    ) -> OrthogonalPolynomialTerm:
-        return OrthogonalPolynomialTerm(
-            degree=deg,
-            coefficients=tuple(
-                CanonicalRational.from_fraction(Fraction(c)) for c in coeffs
-            ),
-            squared_norm=CanonicalRational.from_fraction(Fraction(norm)),
-        )
-
     def test_consistent_family_accepted(self) -> None:
         """The Legendre prefix p_0=1, p_1=x, p_2=x^2-1/3 with h=(1,1/3,1/45)
         satisfies the recurrence and every norm ratio."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-        )
-
         family = OrthogonalPolynomialFamily(
             polynomials=(
-                self._term(0, (1,), 1),
-                self._term(1, (0, 1), Fraction(1, 3)),
-                self._term(2, (Fraction(-1, 3), 0, 1), Fraction(1, 45)),
+                _term(0, (1,), 1),
+                _term(1, (0, 1), Fraction(1, 3)),
+                _term(2, (Fraction(-1, 3), 0, 1), Fraction(1, 45)),
             ),
             variable="x",
             is_quasi_definite=True,
@@ -853,52 +824,15 @@ class TestFamilyResidualBasisCheck:
 
 
 class TestDegenerateNormRecurrenceIdentities:
-    def _term(
-        self,
-        deg: int,
-        coeffs: tuple[RationalInput, ...],
-        norm: RationalInput,
-    ) -> OrthogonalPolynomialTerm:
-        return OrthogonalPolynomialTerm(
-            degree=deg,
-            coefficients=tuple(
-                CanonicalRational.from_fraction(Fraction(c)) for c in coeffs
-            ),
-            squared_norm=CanonicalRational.from_fraction(Fraction(norm)),
-        )
-
-    def test_all_zero_norms_remain_admitted(self) -> None:
-        """The zero functional realizes every-vanishing norms, so the fully
-        degenerate family stays authorable."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-        )
-
-        family = OrthogonalPolynomialFamily(
-            polynomials=(
-                self._term(0, (1,), 0),
-                self._term(1, (0, 1), 0),
-                self._term(2, (0, 0, 1), 0),
-            ),
-            variable="x",
-            is_quasi_definite=False,
-            is_positive_definite=False,
-        )
-        assert len(family.polynomials) == 3
-
     def test_two_term_degenerate_pair_stays_admitted(self) -> None:
         """A two-polynomial family determines no beta relation (that needs
         three consecutive terms), and any norm pair is realizable - e.g.
         L = (0, 0, 1) realizes h_0 = 0 with h_1 = 1 for p_1 = x + 5 - so
         the degenerate pair stays authorable."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-        )
-
         admitted = OrthogonalPolynomialFamily(
             polynomials=(
-                self._term(0, (1,), 0),
-                self._term(1, (5, 1), 1),
+                _term(0, (1,), 0),
+                _term(1, (5, 1), 1),
             ),
             variable="x",
             is_quasi_definite=False,
@@ -961,27 +895,6 @@ class TestGramSchmidtHeightAdmission:
             compute_orthogonal_polynomials(request)
 
 
-class TestQuadratureMinimalPrefixRoundTrip:
-    def test_order_one_two_moment_prefix_round_trips(self) -> None:
-        """The exact order-1 rule determined by (mu_0, mu_1) = (1, 2)
-        alone survives serialization and replays against its retained
-        minimal prefix."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            GaussianQuadratureRule,
-        )
-
-        moments = (
-            CanonicalRational(num=1, den=1),
-            CanonicalRational(num=2, den=1),
-        )
-        request = GaussianQuadratureRequest(prefix=_prefix(moments), order=1)
-        result = compute_gaussian_quadrature(request)
-        assert (
-            GaussianQuadratureRule.model_validate_json(result.model_dump_json())
-            == result
-        )
-
-
 class TestRecurrenceTupleDimensions:
     def test_contradictory_dimensions_rejected(self) -> None:
         from jacobian.math.analysis.orthogonal_polynomials.values import (
@@ -1013,75 +926,46 @@ class TestJacobiNormRatioAdmission:
         """The source-bound recurrence retains beta for every family term,
         including the terminal norm ratio, so its exact height is admitted."""
 
-        def term(
-            deg: int,
-            coeffs: tuple[RationalInput, ...],
-            norm: RationalInput,
-        ) -> OrthogonalPolynomialTerm:
-            return OrthogonalPolynomialTerm(
-                degree=deg,
-                coefficients=tuple(
-                    CanonicalRational.from_fraction(Fraction(c)) for c in coeffs
-                ),
-                squared_norm=CanonicalRational.from_fraction(Fraction(norm)),
-            )
-
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-        )
-
         family = OrthogonalPolynomialFamily(
             polynomials=(
-                term(0, (1,), Fraction(1, 10**20000)),
-                term(1, (0, 1), Fraction(10**20000)),
+                _term(0, (1,), Fraction(1, 10**20000)),
+                _term(1, (0, 1), Fraction(10**20000)),
             ),
             variable="x",
             is_quasi_definite=True,
             is_positive_definite=True,
         )
         request = JacobiMatrixRequest(family=family)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError) as exc_info:
             compute_jacobi_matrix(request)
-
-    def test_zero_norm_ratio_rejected_at_request_boundary(self) -> None:
-        """p_0=1, p_1=x, p_2=x^2 with all-zero norms is authorable; parsing
-        the Jacobi request must reject the undefined ratio instead of
-        leaking ZeroDivisionError."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-            OrthogonalPolynomialTerm,
+        assert (
+            error_code(exc_info.value)
+            == "moments_orthogonal.jacobi_matrix.norm_ratio_height"
         )
 
-        zero = CanonicalRational(num=0, den=1)
-        one = CanonicalRational(num=1, den=1)
+    def test_zero_norm_ratio_rejected(self) -> None:
+        """The zero functional is authorable but has undefined Jacobi ratios."""
         family = OrthogonalPolynomialFamily(
             polynomials=(
-                OrthogonalPolynomialTerm(
-                    degree=0, coefficients=(one,), squared_norm=zero
-                ),
-                OrthogonalPolynomialTerm(
-                    degree=1, coefficients=(zero, one), squared_norm=zero
-                ),
-                OrthogonalPolynomialTerm(
-                    degree=2, coefficients=(zero, zero, one), squared_norm=zero
-                ),
+                _term(0, (1,), 0),
+                _term(1, (0, 1), 0),
+                _term(2, (0, 0, 1), 0),
             ),
             variable="x",
             is_quasi_definite=False,
             is_positive_definite=False,
         )
         request = JacobiMatrixRequest(family=family)
-        with pytest.raises(ValueError):
+        assert len(family.polynomials) == 3
+        with pytest.raises(ValueError) as exc_info:
             compute_jacobi_matrix(request)
+        assert (
+            error_code(exc_info.value) == "moments_orthogonal.jacobi_matrix.norm_ratio"
+        )
 
     def test_emitted_ratio_free_family_admits_zero_terminal_norm(self) -> None:
         """A two-polynomial family emits no norm ratio; a vanishing
         terminal norm must not gate admission of [[alpha_0]]."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-            OrthogonalPolynomialTerm,
-        )
-
         family = OrthogonalPolynomialFamily(
             polynomials=(
                 OrthogonalPolynomialTerm(
@@ -1110,11 +994,6 @@ class TestJacobiNormRatioAdmission:
 class TestFamilyDefinitenessFlags:
     def test_flags_derived_from_norms(self) -> None:
         """A negative squared norm cannot carry positive-definite=true."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-            OrthogonalPolynomialTerm,
-        )
-
         term = OrthogonalPolynomialTerm(
             degree=0,
             coefficients=(CanonicalRational(num=1, den=1),),
@@ -1135,10 +1014,6 @@ class TestFamilyDefinitenessFlags:
 
 class TestQuadratureVariableBinding:
     def test_variable_must_match_prefix(self) -> None:
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            GaussianQuadratureRule,
-        )
-
         prefix = _prefix(_moments_uniform(3))
         rule_payload = None
         try:
@@ -1166,25 +1041,7 @@ class TestDerivedAlphaHeightAdmission:
         admission derives every emitted alpha exactly as execution does and
         rejects an over-tall difference at the boundary, so an accepted
         request cannot die mid-execution."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
-            OrthogonalPolynomialTerm,
-        )
-
         q = Fraction(10) ** 10000
-
-        def term(
-            deg: int,
-            coeffs: tuple[RationalInput, ...],
-            norm: RationalInput,
-        ) -> OrthogonalPolynomialTerm:
-            return OrthogonalPolynomialTerm(
-                degree=deg,
-                coefficients=tuple(
-                    CanonicalRational.from_fraction(Fraction(c)) for c in coeffs
-                ),
-                squared_norm=CanonicalRational.from_fraction(Fraction(norm)),
-            )
 
         # p_1 = x + s with s = (q^2+1)/q; p_2 = x^2 + u*x + w. The derived
         # alpha_1 = residual coefficient of x*p_1 - p_2 is s - u, whose
@@ -1201,17 +1058,21 @@ class TestDerivedAlphaHeightAdmission:
 
         family = OrthogonalPolynomialFamily(
             polynomials=(
-                term(0, (Fraction(1),), Fraction(1)),
-                term(1, (s, Fraction(1)), consistent_h1),
-                term(2, (w, u, Fraction(1)), Fraction(1)),
+                _term(0, (Fraction(1),), Fraction(1)),
+                _term(1, (s, Fraction(1)), consistent_h1),
+                _term(2, (w, u, Fraction(1)), Fraction(1)),
             ),
             variable="x",
             is_quasi_definite=True,
             is_positive_definite=False,
         )
         request = JacobiMatrixRequest(family=family)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError) as exc_info:
             compute_jacobi_matrix(request)
+        assert (
+            error_code(exc_info.value)
+            == "moments_orthogonal.jacobi_matrix.recurrence_height"
+        )
 
 
 class TestFiniteSupportQuadratureAdmission:
@@ -1314,10 +1175,6 @@ class TestCoefficientTupleSchemaBound:
         """The schema cap on each term's coefficient tuple matches the
         family's degree bound, so no admitted request can carry an
         unbounded coefficient array inside a low-degree term."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialTerm,
-        )
-
         one = CanonicalRational(num=1, den=1)
         accepted = OrthogonalPolynomialTerm(
             degree=0,
@@ -1405,9 +1262,6 @@ class TestNativeAdmission:
         from jacobian.math.analysis.orthogonal_polynomials import (
             gaussian_quadrature_rule,
         )
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            MomentFunctionalPrefix,
-        )
 
         restored = MomentFunctionalPrefix.model_validate_json(
             _prefix(_moments_uniform(3)).model_dump_json()
@@ -1421,9 +1275,6 @@ class TestNativeAdmission:
         from jacobian.math.analysis.orthogonal_polynomials import (
             hankel_matrix,
             shifted_hankel_matrix,
-        )
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            MomentFunctionalPrefix,
         )
 
         restored = MomentFunctionalPrefix.model_validate_json(
@@ -1448,9 +1299,6 @@ class TestNativeAdmission:
         from jacobian.math.analysis.orthogonal_polynomials import (
             jacobi_matrix,
             orthogonal_polynomials,
-        )
-        from jacobian.math.analysis.orthogonal_polynomials.values import (
-            OrthogonalPolynomialFamily,
         )
 
         family = orthogonal_polynomials(_prefix(_moments_uniform(7)), 3)

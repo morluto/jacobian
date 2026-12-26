@@ -142,53 +142,28 @@ def test_accepts_multiple_make_targets_and_test_nodes(tmp_path: Path) -> None:
     assert validate_documents(root, (document,)) == []
 
 
-def test_flags_fenced_command_missing_required_variable(tmp_path: Path) -> None:
-    makefile = (
-        "deploy:\n"
-        '\t@test -n "$(DATASET)" || { echo "DATASET is required" >&2; exit 2; }\n'
-        "\techo done\n"
-    )
-    root, document = _write_fixture(
-        tmp_path,
-        "```sh\nmake deploy\n```\n",
-        makefile=makefile,
-    )
-
-    failures = validate_documents(root, (document,))
-
-    assert any("make target deploy requires DATASET" in f for f in failures)
-
-
-def test_accepts_fenced_command_with_required_variable(tmp_path: Path) -> None:
-    makefile = (
-        "deploy:\n"
-        '\t@test -n "$(DATASET)" || { echo "DATASET is required" >&2; exit 2; }\n'
-        "\techo done\n"
-    )
-    root, document = _write_fixture(
-        tmp_path,
-        "```sh\nmake deploy DATASET=mathematical-benchmarks-v1\n```\n",
-        makefile=makefile,
-    )
-
-    assert validate_documents(root, (document,)) == []
-
-
-def test_does_not_flag_inline_prose_mention_of_required_variable_target(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "example, missing",
+    [
+        ("```sh\nmake deploy\n```\n", True),
+        ("```sh\nmake deploy DATASET=mathematical-benchmarks-v1\n```\n", False),
+        ("Use `make deploy` for shared tooling.\n", False),
+    ],
+)
+def test_required_variables_apply_only_to_fenced_commands(
+    tmp_path: Path, example: str, missing: bool
 ) -> None:
     makefile = (
         "deploy:\n"
         '\t@test -n "$(DATASET)" || { echo "DATASET is required" >&2; exit 2; }\n'
         "\techo done\n"
     )
-    root, document = _write_fixture(
-        tmp_path,
-        "Use `make deploy` for shared tooling.\n",
-        makefile=makefile,
-    )
-
-    assert validate_documents(root, (document,)) == []
+    root, document = _write_fixture(tmp_path, example, makefile)
+    failures = validate_documents(root, (document,))
+    if missing:
+        assert any("make target deploy requires DATASET" in f for f in failures)
+    else:
+        assert failures == []
 
 
 def test_flags_chained_required_variables(tmp_path: Path) -> None:

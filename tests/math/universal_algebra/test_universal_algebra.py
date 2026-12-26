@@ -179,23 +179,16 @@ def test_catalog_contains_only_audited_agent_outcomes() -> None:
 
 
 class TestEvaluate:
-    def test_and_00(self) -> None:
+    @pytest.mark.parametrize(
+        ("assignment", "expected"), [((0, 0), 0), ((1, 0), 0), ((1, 1), 1)]
+    )
+    def test_and(self, assignment: tuple[int, int], expected: int) -> None:
+        algebra = _boolean_algebra()
         result = compute_evaluate(
-            EvaluateRequest(
-                algebra=_boolean_algebra(), term=_and_term(), assignment=(0, 0)
-            )
+            EvaluateRequest(algebra=algebra, term=_and_term(), assignment=assignment)
         )
-        assert result.value == 0
-        assert result.algebra == _boolean_algebra()
-        assert verify_evaluate(result)
-
-    def test_and_11(self) -> None:
-        result = compute_evaluate(
-            EvaluateRequest(
-                algebra=_boolean_algebra(), term=_and_term(), assignment=(1, 1)
-            )
-        )
-        assert result.value == 1
+        assert result.value == expected
+        assert result.algebra == algebra
         assert verify_evaluate(result)
 
 
@@ -1015,41 +1008,24 @@ class TestQuotient:
 
 
 class TestValidation:
-    def test_duplicate_carrier_rejected(self) -> None:
+    @pytest.mark.parametrize(
+        ("carrier", "arity", "table", "reason"),
+        [
+            (("a", "a"), 1, (0, 0), "carrier_labels_not_unique"),
+            (("a", "b"), 2, (0, 0, 0), "operation_table_cell_count"),
+            (("a", "b"), 1, (0, 2), "table_output_out_of_range"),
+        ],
+    )
+    def test_malformed_algebra(
+        self, carrier: tuple[str, ...], arity: int, table: tuple[int, ...], reason: str
+    ) -> None:
         with pytest.raises(ValidationError) as error:
             FiniteAlgebra(
-                carrier=("a", "a"),
-                operations=(OperationSymbol(operation_id="f", arity=1),),
-                tables=((0, 0),),
+                carrier=carrier,
+                operations=(OperationSymbol(operation_id="f", arity=arity),),
+                tables=(table,),
             )
-        assert (
-            error.value.errors()[0]["type"]
-            == "universal_algebra.carrier_labels_not_unique"
-        )
-
-    def test_wrong_table_size_rejected(self) -> None:
-        with pytest.raises(ValidationError) as error:
-            FiniteAlgebra(
-                carrier=("a", "b"),
-                operations=(OperationSymbol(operation_id="f", arity=2),),
-                tables=((0, 0, 0),),  # Should be 4 cells, not 3
-            )
-        assert (
-            error.value.errors()[0]["type"]
-            == "universal_algebra.operation_table_cell_count"
-        )
-
-    def test_out_of_range_output_rejected(self) -> None:
-        with pytest.raises(ValidationError) as error:
-            FiniteAlgebra(
-                carrier=("a", "b"),
-                operations=(OperationSymbol(operation_id="f", arity=1),),
-                tables=((0, 2),),  # 2 is out of range
-            )
-        assert (
-            error.value.errors()[0]["type"]
-            == "universal_algebra.table_output_out_of_range"
-        )
+        assert error.value.errors()[0]["type"] == f"universal_algebra.{reason}"
 
     @pytest.mark.parametrize("kind", ["", "VARIABLE", "arbitrary"])
     def test_term_node_kind_is_closed(self, kind: str) -> None:

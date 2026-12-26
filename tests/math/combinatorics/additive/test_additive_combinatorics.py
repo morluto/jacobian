@@ -9,18 +9,20 @@ from jacobian.canonical import parse_canonical_integer
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.combinatorics.additive._models import (
     AdditiveEnergyRequest,
-    AdditiveEnergyResult,
     DirectSumPredicateRequest,
     DirectSumPredicateResult,
     FiniteIntegerSet,
     RepresentationProfileRequest,
-    RepresentationProfileResult,
     SumsetCardinalityRequest,
     SumsetCardinalityResult,
 )
+from jacobian.math.combinatorics.additive._tools import (
+    _run_direct_sum,
+    _run_energy,
+    _run_representation_profile,
+    _run_sumset_cardinality,
+)
 from jacobian.math.combinatorics.additive.operations import (
-    additive_energy,
-    direct_sum_predicate,
     representation_profile,
     sumset_cardinality,
     verify_sumset_cardinality,
@@ -31,24 +33,6 @@ from jacobian.math.combinatorics.finite_structures.sets._models import (
 from jacobian.math.combinatorics.finite_structures.sets.operations import (
     set_intersection,
 )
-
-
-def _run_representation(
-    request: RepresentationProfileRequest,
-) -> RepresentationProfileResult:
-    return representation_profile(request.left, request.right)
-
-
-def _run_energy(request: AdditiveEnergyRequest) -> AdditiveEnergyResult:
-    return additive_energy(request.left, request.right)
-
-
-def _run_sumset(request: SumsetCardinalityRequest) -> SumsetCardinalityResult:
-    return sumset_cardinality(request.left, request.right)
-
-
-def _run_direct_sum(request: DirectSumPredicateRequest) -> DirectSumPredicateResult:
-    return direct_sum_predicate(request.modulus, request.left, request.right)
 
 
 class TestRepresentationProfile:
@@ -76,7 +60,7 @@ class TestRepresentationProfile:
             left=FiniteIntegerSet(elements=(1, 2)),
             right=FiniteIntegerSet(elements=(3, 4)),
         )
-        result = _run_representation(req)
+        result = _run_representation_profile(req)
         entries = {e.sum: e.multiplicity for e in result.entries}
         assert entries == {4: 1, 5: 2, 6: 1}
 
@@ -85,7 +69,7 @@ class TestRepresentationProfile:
             left=FiniteIntegerSet(elements=()),
             right=FiniteIntegerSet(elements=(1, 2)),
         )
-        result = _run_representation(req)
+        result = _run_representation_profile(req)
         assert result.entries == ()
 
     def test_self_sum(self) -> None:
@@ -93,7 +77,7 @@ class TestRepresentationProfile:
             left=FiniteIntegerSet(elements=(0, 1, 2)),
             right=FiniteIntegerSet(elements=(0, 1, 2)),
         )
-        result = _run_representation(req)
+        result = _run_representation_profile(req)
         entries = {e.sum: e.multiplicity for e in result.entries}
         assert entries == {0: 1, 1: 2, 2: 3, 3: 2, 4: 1}
 
@@ -102,7 +86,7 @@ class TestRepresentationProfile:
             left=FiniteIntegerSet(elements=(-2, -1)),
             right=FiniteIntegerSet(elements=(3, 4)),
         )
-        result = _run_representation(req)
+        result = _run_representation_profile(req)
         entries = tuple((entry.sum, entry.multiplicity) for entry in result.entries)
         assert entries == ((1, 1), (2, 2), (3, 1))
 
@@ -111,7 +95,7 @@ class TestRepresentationProfile:
             left=FiniteIntegerSet(elements=(7, -2, 0)),
             right=FiniteIntegerSet(elements=(5, 0, -5)),
         )
-        result = _run_representation(req)
+        result = _run_representation_profile(req)
         assert tuple(entry.sum for entry in result.entries) == (
             -7,
             -5,
@@ -124,28 +108,26 @@ class TestRepresentationProfile:
             12,
         )
 
-        assert tuple(entry.sum for entry in result.entries) == tuple(
-            sorted({e.sum for e in result.entries})
-        )
-
 
 class TestAdditiveEnergy:
-    def test_two_by_two(self) -> None:
+    @pytest.mark.parametrize(
+        ("right", "energy", "rows"),
+        [
+            ((1, 2), 6, ((2, 1), (3, 2), (4, 1))),
+            ((3, 4), 6, ((4, 1), (5, 2), (6, 1))),
+            ((3, 5), 4, ((4, 1), (5, 1), (6, 1), (7, 1))),
+        ],
+    )
+    def test_energy_and_multiplicities(
+        self, right: tuple[int, ...], energy: int, rows: tuple[tuple[int, int], ...]
+    ) -> None:
         req = AdditiveEnergyRequest(
             left=FiniteIntegerSet(elements=(1, 2)),
-            right=FiniteIntegerSet(elements=(3, 4)),
+            right=FiniteIntegerSet(elements=right),
         )
         result = _run_energy(req)
-        assert result.energy == 6  # 1^2 + 2^2 + 1^2
-
-    def test_equal_sets(self) -> None:
-        req = AdditiveEnergyRequest(
-            left=FiniteIntegerSet(elements=(0, 1)),
-            right=FiniteIntegerSet(elements=(0, 1)),
-        )
-        result = _run_energy(req)
-        # A+A = {0,1,2}, r(0)=1, r(1)=2, r(2)=1 => E = 1+4+1 = 6
-        assert result.energy == 6
+        assert result.energy == energy
+        assert tuple((e.sum, e.multiplicity) for e in result.decomposition) == rows
 
 
 class TestSumsetCardinality:
@@ -154,7 +136,7 @@ class TestSumsetCardinality:
             left=FiniteIntegerSet(elements=(0, 1, 2)),
             right=FiniteIntegerSet(elements=(0, 2)),
         )
-        result = _run_sumset(req)
+        result = _run_sumset_cardinality(req)
         assert result.cardinality == 5
         assert result.support == FiniteIntegerSet(elements=(0, 1, 2, 3, 4))
 
@@ -163,7 +145,7 @@ class TestSumsetCardinality:
             left=FiniteIntegerSet(elements=(10,)),
             right=FiniteIntegerSet(elements=(20,)),
         )
-        result = _run_sumset(req)
+        result = _run_sumset_cardinality(req)
         assert result.cardinality == 1
 
     def test_sumset_support_matches_profile(self) -> None:
@@ -171,7 +153,7 @@ class TestSumsetCardinality:
             left=FiniteIntegerSet(elements=(7, -2, 0)),
             right=FiniteIntegerSet(elements=(5, 0, -5)),
         )
-        result = _run_sumset(req)
+        result = _run_sumset_cardinality(req)
         assert result.support == FiniteIntegerSet(
             elements=(-7, -5, -2, 0, 2, 3, 5, 7, 12)
         )

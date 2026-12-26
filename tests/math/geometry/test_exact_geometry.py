@@ -20,11 +20,11 @@ from jacobian.math.geometry.exact._models import (
     PinnedLinePoint,
     PointConfiguration,
 )
+from jacobian.math.geometry.exact._tools import _run_pinned_line_distance_profile
 from jacobian.math.geometry.exact.operations import (
     distance_graph,
     distance_profile,
     euclidean_orbit_profile,
-    pinned_line_distance_profile,
 )
 from jacobian.math.graphs.spectra._models import GraphSpectrumRequest
 from jacobian.math.graphs.values import IndexedSimpleUndirectedGraph
@@ -40,12 +40,6 @@ def compute_distance_graph(
     request: DistanceGraphRequest,
 ) -> DistanceGraphResult:
     return distance_graph(request.configuration, request.target_squared_distance)
-
-
-def compute_pinned_line_distance_profile(
-    request: PinnedLineDistanceRequest,
-) -> PinnedLineDistanceResult:
-    return pinned_line_distance_profile(request.configuration, request.anchor)
 
 
 class RationalWire(TypedDict):
@@ -324,7 +318,7 @@ class TestPinnedLineDistance:
                 ("h", Fraction(4, 13), Fraction(6, 13)),
             ],
         )
-        result = compute_pinned_line_distance_profile(
+        result = _run_pinned_line_distance_profile(
             PinnedLineDistanceRequest(configuration=cfg, anchor=self._anchor(0, 0)),
         )
         assert result.point_count == 3
@@ -340,7 +334,7 @@ class TestPinnedLineDistance:
         )
 
         cfg = self._cfg([("a", 0, 0), ("b", 1, 0), ("c", 0, 1), ("d", 1, 1)])
-        result = compute_pinned_line_distance_profile(
+        result = _run_pinned_line_distance_profile(
             PinnedLineDistanceRequest(configuration=cfg, anchor=self._anchor(0, 0)),
         )
         # C(4,2)=6 pairs, but opposite sides span distinct lines; collinear pairs
@@ -362,7 +356,7 @@ class TestPinnedLineDistance:
 
         # Three collinear points on y=0: pairs (0,1),(0,2),(1,2) span ONE line.
         cfg = self._cfg([("a", 0, 0), ("b", 1, 0), ("c", 2, 0)])
-        result = compute_pinned_line_distance_profile(
+        result = _run_pinned_line_distance_profile(
             PinnedLineDistanceRequest(configuration=cfg, anchor=self._anchor(0, 1)),
         )
         assert len(result.lines) == 1
@@ -380,10 +374,10 @@ class TestPinnedLineDistance:
         # Same geometric set, different label order -> same line coefficients.
         cfg_a = self._cfg([("a", 0, 0), ("b", 2, 0), ("c", 1, 2)])
         cfg_b = self._cfg([("x", 1, 2), ("y", 2, 0), ("z", 0, 0)])
-        ra = compute_pinned_line_distance_profile(
+        ra = _run_pinned_line_distance_profile(
             PinnedLineDistanceRequest(configuration=cfg_a, anchor=self._anchor(0, 0)),
         )
-        rb = compute_pinned_line_distance_profile(
+        rb = _run_pinned_line_distance_profile(
             PinnedLineDistanceRequest(configuration=cfg_b, anchor=self._anchor(0, 0)),
         )
         coeffs_a = {
@@ -421,7 +415,7 @@ class TestPinnedLineDistance:
             )
         )
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            compute_pinned_line_distance_profile(request)
+            _run_pinned_line_distance_profile(request)
         assert (
             exc_info.value.errors()[0]["type"]
             == "geometry.pinned_line_distance_profile_requires_a"
@@ -437,7 +431,7 @@ class TestPinnedLineDistance:
         )
 
         cfg = self._cfg([("a", 0, 0), ("b", 1, 0), ("c", 0, 1), ("d", 1, 1)])
-        result = compute_pinned_line_distance_profile(
+        result = _run_pinned_line_distance_profile(
             PinnedLineDistanceRequest(configuration=cfg, anchor=self._anchor(0, 0))
         )
         cfg3d = PointConfiguration(
@@ -673,7 +667,7 @@ class TestCanonicalPointValueComposition:
                 target_squared_distance=CanonicalRational(num=1, den=1),
             )
         )
-        pinned = compute_pinned_line_distance_profile(
+        pinned = _run_pinned_line_distance_profile(
             PinnedLineDistanceRequest.model_validate_json(
                 json.dumps(
                     {
@@ -694,7 +688,7 @@ class TestCanonicalPointValueComposition:
         """A producer's retained configuration is the canonical domain value,
         so consumers accept it without translation through a second type."""
         configuration = self._configuration()
-        result = compute_pinned_line_distance_profile(
+        result = _run_pinned_line_distance_profile(
             PinnedLineDistanceRequest.model_validate_json(
                 json.dumps(
                     {
@@ -897,7 +891,7 @@ class TestAggregatePairLedgerBound:
                 for label, x, y in [("a", 0, 0), ("b", 1, 0), ("c", 0, 1), ("d", 1, 1)]
             )
         )
-        result = compute_pinned_line_distance_profile(
+        result = _run_pinned_line_distance_profile(
             PinnedLineDistanceRequest.model_validate_json(
                 json.dumps(
                     {
@@ -927,7 +921,7 @@ class TestSortedPairLedger:
                 for label, x, y in [("a", 0, 0), ("b", 1, 0), ("c", 2, 0)]
             )
         )
-        return compute_pinned_line_distance_profile(
+        return _run_pinned_line_distance_profile(
             PinnedLineDistanceRequest(
                 configuration=cfg, anchor=(_pinned(0), _pinned(1))
             )

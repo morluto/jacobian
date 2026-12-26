@@ -20,13 +20,7 @@ from jacobian.math.geometry.polygon_kernel._models import (
     PolygonKernelRequest,
     PolygonKernelResult,
 )
-from jacobian.math.geometry.polygon_kernel.operations import (
-    visibility_kernel,
-)
-
-
-def compute_visibility_kernel(request: PolygonKernelRequest) -> PolygonKernelResult:
-    return visibility_kernel(request.polygon)
+from jacobian.math.geometry.polygon_kernel._tools import _run_visibility_kernel
 
 
 def _point(x: int | Fraction, y: int | Fraction) -> dict[str, object]:
@@ -148,7 +142,7 @@ def _clip_kernel_oracle(
 
 def test_published_pentagon_reconstructs_kernel_and_exact_area_profile() -> None:
     # Nakano, arXiv:2606.05052v2, Section 4 and Appendix B.
-    result = compute_visibility_kernel(_request(PUBLISHED_PENTAGON))
+    result = _run_visibility_kernel(_request(PUBLISHED_PENTAGON))
 
     # For the downward first edge, the CCW interior is to its left: x >= 0.
     # Keeping the edge-derived scale makes the orientation trap explicit.
@@ -194,7 +188,7 @@ def test_published_pentagon_reconstructs_kernel_and_exact_area_profile() -> None
 def test_pairwise_kernel_matches_independent_sequential_clipping_oracle(
     points: list[tuple[int, int]],
 ) -> None:
-    result = compute_visibility_kernel(_request(points))
+    result = _run_visibility_kernel(_request(points))
     assert _kernel_points(result) == _clip_kernel_oracle(points)
 
 
@@ -258,7 +252,7 @@ def test_all_kernel_dimensions_are_distinct_and_complete(
     points: list[tuple[int, int]],
     expected_boundary: tuple[tuple[Fraction, Fraction], ...],
 ) -> None:
-    result = compute_visibility_kernel(_request(points))
+    result = _run_visibility_kernel(_request(points))
     assert result.kernel_dimension == dimension
     assert _kernel_points(result) == expected_boundary
     assert result.kernel_area.as_fraction() == (
@@ -272,21 +266,21 @@ def test_clockwise_orientation_trap_is_rejected_before_kernel_work() -> None:
         _request(clockwise).model_dump_json()
     )
     with pytest.raises(OperationDomainValidationError):
-        compute_visibility_kernel(request)
+        _run_visibility_kernel(request)
 
 
 def test_non_simple_ring_is_rejected() -> None:
     request = _request([(0, 0), (2, 2), (0, 2), (2, 0)])
     with pytest.raises(OperationDomainValidationError):
-        compute_visibility_kernel(
+        _run_visibility_kernel(
             PolygonKernelRequest.model_validate_json(request.model_dump_json())
         )
 
 
 def test_cyclic_rotation_preserves_kernel_and_scalar_measures() -> None:
-    first = compute_visibility_kernel(_request(PUBLISHED_PENTAGON))
+    first = _run_visibility_kernel(_request(PUBLISHED_PENTAGON))
     rotated_points = PUBLISHED_PENTAGON[2:] + PUBLISHED_PENTAGON[:2]
-    rotated = compute_visibility_kernel(_request(rotated_points))
+    rotated = _run_visibility_kernel(_request(rotated_points))
     assert _kernel_points(rotated) == _kernel_points(first)
     assert rotated.convex_hull == first.convex_hull
     assert rotated.polygon_area == first.polygon_area
@@ -295,7 +289,7 @@ def test_cyclic_rotation_preserves_kernel_and_scalar_measures() -> None:
 
 
 def test_fractional_polygon_round_trips_structurally() -> None:
-    result = compute_visibility_kernel(
+    result = _run_visibility_kernel(
         _request(
             [
                 (Fraction(1, 3), Fraction(1, 5)),
@@ -324,7 +318,7 @@ def test_trusted_producer_runs_kernel_once(monkeypatch: pytest.MonkeyPatch) -> N
         return original(polygon, half_planes=half_planes)
 
     monkeypatch.setattr(operations, "compute_kernel_data", counted)
-    result = compute_visibility_kernel(_request(PUBLISHED_PENTAGON))
+    result = _run_visibility_kernel(_request(PUBLISHED_PENTAGON))
 
     assert calls == 1
     assert result.kernel_dimension == "POLYGON"
@@ -343,7 +337,7 @@ def _parabola_polygon(scale: int = 1) -> list[tuple[int, int]]:
 def test_accepts_vertex_and_coordinate_boundaries() -> None:
     polygon = _request(_parabola_polygon())
     assert len(polygon.polygon.points) == MAX_KERNEL_SOURCE_VERTICES
-    result = compute_visibility_kernel(polygon)
+    result = _run_visibility_kernel(polygon)
     assert result.kernel_dimension == "POLYGON"
     assert len(result.kernel_boundary) == MAX_KERNEL_SOURCE_VERTICES
 
@@ -365,7 +359,7 @@ def test_rejects_immediately_above_structural_boundaries() -> None:
 def test_rejects_derived_work_before_pairwise_expansion() -> None:
     request = _request(_parabola_polygon(10**30))
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        compute_visibility_kernel(request)
+        _run_visibility_kernel(request)
     assert (
         exc_info.value.errors()[0]["type"] == "geometry.visibility_kernel_not_admitted"
     )
@@ -374,7 +368,7 @@ def test_rejects_derived_work_before_pairwise_expansion() -> None:
 def test_large_derived_coefficients_are_rejected_by_work_before_expansion() -> None:
     request = _request(_parabola_polygon(10**45))
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        compute_visibility_kernel(request)
+        _run_visibility_kernel(request)
     assert (
         exc_info.value.errors()[0]["type"] == "geometry.visibility_kernel_not_admitted"
     )
@@ -395,7 +389,7 @@ def test_result_is_canonically_encodable(
 
     request = _request(points)
     actual = len(
-        encode_strict_json(compute_visibility_kernel(request).model_dump(mode="json"))
+        encode_strict_json(_run_visibility_kernel(request).model_dump(mode="json"))
     )
 
     assert actual > 0
@@ -408,7 +402,7 @@ def test_feasibility_admission_flips_at_the_derived_work_boundary() -> None:
     assert len(accepted.polygon.points) == MAX_KERNEL_SOURCE_VERTICES
 
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        compute_visibility_kernel(_request(_parabola_polygon(10**29)))
+        _run_visibility_kernel(_request(_parabola_polygon(10**29)))
     assert (
         exc_info.value.errors()[0]["type"] == "geometry.visibility_kernel_not_admitted"
     )

@@ -16,37 +16,21 @@ from jacobian.math.geometry.arrangements._models import (
     CharacteristicPolynomialRequest,
     CharacteristicPolynomialResult,
     HyperplaneArrangementRequest,
-    HyperplaneArrangementResult,
     RationalHyperplane,
 )
-from jacobian.math.geometry.arrangements._tools import TOOLS
+from jacobian.math.geometry.arrangements._tools import (
+    TOOLS,
+    _run_arrangement,
+    _run_chamber_count,
+    _run_characteristic_polynomial,
+)
 from jacobian.math.geometry.arrangements.operations import (
     MAX_GENERIC_FORMULA_WORK,
     arrangement,
-    chamber_count,
-    characteristic_polynomial,
     verify_arrangement,
     verify_chamber_count,
     verify_characteristic_polynomial,
 )
-
-
-def compute_arrangement(
-    request: HyperplaneArrangementRequest,
-) -> HyperplaneArrangementResult:
-    return arrangement(request.ambient_dimension, request.hyperplanes)
-
-
-def compute_characteristic_polynomial(
-    request: CharacteristicPolynomialRequest,
-) -> CharacteristicPolynomialResult:
-    return characteristic_polynomial(
-        request.ambient_dimension, request.hyperplane_count
-    )
-
-
-def compute_chamber_count(request: ChamberCountRequest) -> ChamberCountResult:
-    return chamber_count(request.ambient_dimension, request.hyperplane_count)
 
 
 def _r(num: int, den: int = 1) -> CanonicalRational:
@@ -61,32 +45,21 @@ def test_catalog_contains_only_audited_operations() -> None:
     }
 
 
-def test_arrangement_central() -> None:
+@pytest.mark.parametrize(("offset", "central"), [(0, True), (1, False)])
+def test_arrangement_preserves_order_and_checks_centrality(
+    offset: int, central: bool
+) -> None:
     request = HyperplaneArrangementRequest(
         ambient_dimension=2,
         hyperplanes=(
             RationalHyperplane(coefficients=(_r(1), _r(0)), constant=_r(0)),
-            RationalHyperplane(coefficients=(_r(0), _r(1)), constant=_r(0)),
+            RationalHyperplane(coefficients=(_r(0), _r(1)), constant=_r(offset)),
         ),
     )
-    result = compute_arrangement(request)
-    assert result.is_central is True
+    result = _run_arrangement(request)
+    assert result.hyperplanes == request.hyperplanes
+    assert result.is_central is central
     assert result.hyperplane_count == 2
-
-
-def test_arrangement_noncentral() -> None:
-    request = HyperplaneArrangementRequest(
-        ambient_dimension=2,
-        hyperplanes=(
-            RationalHyperplane(coefficients=(_r(1), _r(0)), constant=_r(0)),
-            RationalHyperplane(coefficients=(_r(0), _r(1)), constant=_r(1)),
-        ),
-    )
-    result = compute_arrangement(request)
-    assert result.is_central is False
-
-
-# --- Issue 1: characteristic polynomial must be monic and correct ---
 
 
 @pytest.mark.parametrize("dimension", [1, 2, 8])
@@ -134,75 +107,42 @@ def test_native_arrangement_admits_only_canonical_hyperplane_families(
         )
 
 
-def test_characteristic_polynomial_generic() -> None:
-    request = CharacteristicPolynomialRequest(ambient_dimension=2, hyperplane_count=2)
-    result = compute_characteristic_polynomial(request)
-    assert result.degree == 2
-    assert len(result.coefficients) == 3
-
-
-def test_characteristic_polynomial_is_monic() -> None:
-    """chi(t) must always be monic of degree n."""
-    for n, m in [(1, 1), (2, 2), (2, 3), (3, 4), (3, 2), (4, 6)]:
-        request = CharacteristicPolynomialRequest(
-            ambient_dimension=n, hyperplane_count=m
-        )
-        result = compute_characteristic_polynomial(request)
-        assert result.degree == n
-        assert result.coefficients[-1] == 1, (
-            f"leading coefficient must be 1 for n={n}, m={m}"
-        )
-
-
-def test_characteristic_polynomial_n2_m2() -> None:
-    """n=2, m=2: chi(t) = t^2 - 2t + 1 (not 4t^2 - 2t + 1)."""
-    request = CharacteristicPolynomialRequest(ambient_dimension=2, hyperplane_count=2)
-    result = compute_characteristic_polynomial(request)
-    assert result.coefficients == (1, -2, 1)
-
-
-# --- Issue 2: chamber count must use central formula ---
-
-
-def test_chamber_count_generic() -> None:
-    request = ChamberCountRequest(ambient_dimension=2, hyperplane_count=2)
-    result = compute_chamber_count(request)
-    assert result.chamber_count == 4
-
-
-def test_chamber_count_central_m_gt_n() -> None:
-    """n=2, m=3: 6 regions (not 7)."""
-    request = ChamberCountRequest(ambient_dimension=2, hyperplane_count=3)
-    result = compute_chamber_count(request)
-    assert result.chamber_count == 6
-
-
-def test_chamber_count_zaslavsky_consistency() -> None:
-    """regions = (-1)^n * chi(-1) must hold for several (n, m) pairs."""
-    for n, m in [(1, 1), (2, 2), (2, 3), (3, 4), (3, 5), (4, 6)]:
-        chi_result = compute_characteristic_polynomial(
-            CharacteristicPolynomialRequest(ambient_dimension=n, hyperplane_count=m)
-        )
-        count_result = compute_chamber_count(
-            ChamberCountRequest(ambient_dimension=n, hyperplane_count=m)
-        )
-        coeffs = [int(c) for c in chi_result.coefficients]
-        chi_neg1 = sum(v * (-1) ** i for i, v in enumerate(coeffs))
-        zaslavsky = (-1) ** n * chi_neg1
-        assert zaslavsky == int(count_result.chamber_count), (
-            f"Zaslavsky mismatch for n={n}, m={m}: "
-            f"{zaslavsky} != {count_result.chamber_count}"
-        )
+@pytest.mark.parametrize(
+    ("n", "m"), [(1, 1), (2, 2), (2, 3), (3, 2), (3, 4), (3, 5), (4, 6)]
+)
+def test_generic_central_formulas(n: int, m: int) -> None:
+    """Check monicity and Zaslavsky against independently computed chamber counts."""
+    chi_result = _run_characteristic_polynomial(
+        CharacteristicPolynomialRequest(ambient_dimension=n, hyperplane_count=m)
+    )
+    count_result = _run_chamber_count(
+        ChamberCountRequest(ambient_dimension=n, hyperplane_count=m)
+    )
+    assert chi_result.degree == n
+    assert len(chi_result.coefficients) == n + 1
+    assert chi_result.coefficients[-1] == 1
+    if (n, m) == (2, 2):
+        assert chi_result.coefficients == (1, -2, 1)
+        assert count_result.chamber_count == 4
+    if (n, m) == (2, 3):
+        assert count_result.chamber_count == 6
+    coeffs = [int(c) for c in chi_result.coefficients]
+    chi_neg1 = sum(v * (-1) ** i for i, v in enumerate(coeffs))
+    zaslavsky = (-1) ** n * chi_neg1
+    assert zaslavsky == int(count_result.chamber_count), (
+        f"Zaslavsky mismatch for n={n}, m={m}: "
+        f"{zaslavsky} != {count_result.chamber_count}"
+    )
 
 
 def test_formula_operations_exceed_materialized_arrangement_limits() -> None:
-    characteristic = compute_characteristic_polynomial(
+    characteristic = _run_characteristic_polynomial(
         CharacteristicPolynomialRequest(
             ambient_dimension=64,
             hyperplane_count=128,
         )
     )
-    chambers = compute_chamber_count(
+    chambers = _run_chamber_count(
         ChamberCountRequest(ambient_dimension=64, hyperplane_count=128)
     )
 
@@ -217,7 +157,7 @@ def test_formula_operations_exceed_materialized_arrangement_limits() -> None:
 
 
 def test_scalar_chamber_count_has_an_independent_envelope() -> None:
-    result = compute_chamber_count(
+    result = _run_chamber_count(
         ChamberCountRequest(
             ambient_dimension=MAX_GENERIC_FORMULA_INDEX,
             hyperplane_count=10,
@@ -231,7 +171,7 @@ def test_characteristic_coefficients_match_direct_formula() -> None:
     from math import comb
 
     n, m = 32, 47
-    result = compute_characteristic_polynomial(
+    result = _run_characteristic_polynomial(
         CharacteristicPolynomialRequest(
             ambient_dimension=n,
             hyperplane_count=m,
@@ -260,7 +200,7 @@ def test_characteristic_rejects_coefficient_work_before_construction() -> None:
         hyperplane_count=1,
     )
     with pytest.raises(OperationDomainValidationError) as error:
-        compute_characteristic_polynomial(request)
+        _run_characteristic_polynomial(request)
     assert (
         error.value.errors()[0]["type"]
         == "hyperplane_arrangement.characteristic_coefficient_work_exceeded"
@@ -268,7 +208,7 @@ def test_characteristic_rejects_coefficient_work_before_construction() -> None:
 
 
 def test_characteristic_accounts_for_zero_coefficient_tail() -> None:
-    result = compute_characteristic_polynomial(
+    result = _run_characteristic_polynomial(
         CharacteristicPolynomialRequest(
             ambient_dimension=5_000,
             hyperplane_count=10,
@@ -280,7 +220,7 @@ def test_characteristic_accounts_for_zero_coefficient_tail() -> None:
 
 def test_characteristic_rejects_oversized_coefficient_formatting() -> None:
     with pytest.raises(OperationDomainValidationError) as error:
-        compute_characteristic_polynomial(
+        _run_characteristic_polynomial(
             CharacteristicPolynomialRequest(
                 ambient_dimension=800,
                 hyperplane_count=10**15,
@@ -298,7 +238,7 @@ def test_characteristic_rejects_excessive_integer_formatting_work() -> None:
         hyperplane_count=MAX_GENERIC_FORMULA_WORK,
     )
     with pytest.raises(OperationDomainValidationError) as error:
-        compute_characteristic_polynomial(request)
+        _run_characteristic_polynomial(request)
     assert (
         error.value.errors()[0]["type"]
         == "hyperplane_arrangement.characteristic_formatting_work_exceeded"
@@ -307,11 +247,11 @@ def test_characteristic_rejects_excessive_integer_formatting_work() -> None:
 
 def test_chamber_count_uses_the_requested_binomial_prefix() -> None:
     request = ChamberCountRequest(ambient_dimension=1, hyperplane_count=200_000)
-    assert compute_chamber_count(request).chamber_count == 2
+    assert _run_chamber_count(request).chamber_count == 2
 
 
 def test_characteristic_uses_the_requested_binomial_prefix() -> None:
-    result = compute_characteristic_polynomial(
+    result = _run_characteristic_polynomial(
         CharacteristicPolynomialRequest(ambient_dimension=1, hyperplane_count=200_000)
     )
     assert result.coefficients == (-1, 1)
@@ -323,7 +263,7 @@ def test_chamber_count_rejects_excessive_integer_formatting_work() -> None:
         hyperplane_count=40_000_000,
     )
     with pytest.raises(OperationDomainValidationError) as error:
-        compute_chamber_count(request)
+        _run_chamber_count(request)
     assert (
         error.value.errors()[0]["type"]
         == "hyperplane_arrangement.chamber_formatting_work_exceeded"
@@ -331,7 +271,7 @@ def test_chamber_count_rejects_excessive_integer_formatting_work() -> None:
 
 
 def test_chamber_count_closed_form_converts_within_quadratic_work() -> None:
-    result = compute_chamber_count(
+    result = _run_chamber_count(
         ChamberCountRequest(ambient_dimension=8_000, hyperplane_count=8_000)
     )
     assert result.chamber_count == 1 << 8_000
@@ -345,7 +285,7 @@ def test_chamber_count_rejects_quadratic_closed_form_conversion_work() -> None:
         hyperplane_count=10_000,
     )
     with pytest.raises(OperationDomainValidationError) as error:
-        compute_chamber_count(request)
+        _run_chamber_count(request)
     assert (
         error.value.errors()[0]["type"]
         == "hyperplane_arrangement.chamber_formatting_work_exceeded"
@@ -358,7 +298,7 @@ def test_chamber_count_rejects_closed_form_integer_conversion_work() -> None:
         hyperplane_count=30_000_000,
     )
     with pytest.raises(OperationDomainValidationError) as error:
-        compute_chamber_count(request)
+        _run_chamber_count(request)
     assert (
         error.value.errors()[0]["type"]
         == "hyperplane_arrangement.chamber_formatting_work_exceeded"
@@ -371,7 +311,7 @@ def test_chamber_count_rejects_long_partial_sum() -> None:
         hyperplane_count=100_000,
     )
     with pytest.raises(OperationDomainValidationError) as error:
-        compute_chamber_count(request)
+        _run_chamber_count(request)
     assert (
         error.value.errors()[0]["type"]
         == "hyperplane_arrangement.chamber_summation_work_exceeded"
@@ -383,7 +323,7 @@ def test_chamber_count_uses_complementary_power_near_the_full_prefix() -> None:
         ambient_dimension=8_500,
         hyperplane_count=8_501,
     )
-    result = compute_chamber_count(request)
+    result = _run_chamber_count(request)
     assert result.chamber_count == (1 << 8_501) - 2
 
 
@@ -393,7 +333,7 @@ def test_chamber_count_rejects_combined_recurrence_and_formatting_work() -> None
         hyperplane_count=10**15,
     )
     with pytest.raises(OperationDomainValidationError) as error:
-        compute_chamber_count(request)
+        _run_chamber_count(request)
     assert error.value.errors()[0]["type"] in {
         "hyperplane_arrangement.chamber_summation_work_exceeded",
         "hyperplane_arrangement.chamber_formatting_work_exceeded",
@@ -434,7 +374,7 @@ def test_serialized_results_retain_sources_and_reject_forgery() -> None:
             RationalHyperplane(coefficients=(_r(0), _r(1)), constant=_r(1)),
         ),
     )
-    arrangement_result = compute_arrangement(arrangement_request)
+    arrangement_result = _run_arrangement(arrangement_request)
     restored_arrangement = type(arrangement_result).model_validate_json(
         arrangement_result.model_dump_json()
     )
@@ -446,7 +386,7 @@ def test_serialized_results_retain_sources_and_reject_forgery() -> None:
         type(arrangement_result).model_validate_json(json.dumps(forged_arrangement))
     )
 
-    characteristic = compute_characteristic_polynomial(
+    characteristic = _run_characteristic_polynomial(
         CharacteristicPolynomialRequest(ambient_dimension=2, hyperplane_count=3)
     )
     restored_characteristic = type(characteristic).model_validate_json(
@@ -465,7 +405,7 @@ def test_serialized_results_retain_sources_and_reject_forgery() -> None:
         type(characteristic).model_validate_json(json.dumps(forged_characteristic))
     )
 
-    chamber = compute_chamber_count(
+    chamber = _run_chamber_count(
         ChamberCountRequest(ambient_dimension=2, hyperplane_count=3)
     )
     restored_chamber = type(chamber).model_validate_json(chamber.model_dump_json())

@@ -10,11 +10,13 @@ from jacobian.math.geometry.algebraic_curves.divisor_classes._models import (
     PlaneCurveStrictTransformRequest,
 )
 from jacobian.math.geometry.algebraic_curves.divisor_classes._tools import TOOLS
+from jacobian.math.geometry.algebraic_curves.divisor_classes._tools import (
+    _run as _compute,
+)
 from jacobian.math.geometry.algebraic_curves.divisor_classes.operations import (
     plane_curve_strict_transform_class,
 )
 from jacobian.math.geometry.blowup_p2._models import (
-    BlowupDivisorClass,
     BlowupP2Surface,
     BlowupPoint,
 )
@@ -62,14 +64,6 @@ def _cuspidal_cubic_request() -> PlaneCurveStrictTransformRequest:
     )
 
 
-def _compute(request: PlaneCurveStrictTransformRequest) -> BlowupDivisorClass:
-    return plane_curve_strict_transform_class(
-        request.polynomial,
-        request.surface,
-        request.projective_coordinate_variables,
-    )
-
-
 def test_curve_class_uses_exact_local_multiplicities_and_axis_transport() -> None:
     request = _cuspidal_cubic_request()
     divisor = _compute(request)
@@ -80,10 +74,6 @@ def test_curve_class_uses_exact_local_multiplicities_and_axis_transport() -> Non
         "off_curve",
         "smooth",
     )
-
-
-def test_curve_divisor_class_composes_with_existing_intersection_operation() -> None:
-    divisor = _compute(_cuspidal_cubic_request())
     other = construct_divisor_class(divisor.surface, 4, (1, 5, 2))
     result = intersect_classes(divisor, other)
 

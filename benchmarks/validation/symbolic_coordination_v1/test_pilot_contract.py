@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 import ast
-import importlib.util
 import json
 import sys
 from collections import Counter
-from copy import deepcopy
 from fractions import Fraction
 from itertools import product
 from pathlib import Path
 
 import pytest
+from benchmarks.validation._source_module import load_source_module
 from benchmarks.validation.symbolic_coordination_v1 import support
 from jsonschema.validators import Draft202012Validator
 from tools.command_runner import ToolCommandStatus, run_operator_command
@@ -112,19 +111,12 @@ def test_manifest_has_the_frozen_pilot_family_balance() -> None:
 
 def test_verifier_is_clean_room_and_backend_independent() -> None:
     text = (DATASET / "verifier_template.py").read_text()
-    imports = {
-        *(
-            alias.name.split(".", 1)[0]
-            for node in ast.walk(ast.parse(text))
-            if isinstance(node, ast.Import)
-            for alias in node.names
-        ),
-        *(
-            node.module.split(".", 1)[0]
-            for node in ast.walk(ast.parse(text))
-            if isinstance(node, ast.ImportFrom) and node.module is not None
-        ),
-    }
+    imports = set()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            imports.update(alias.name.split(".", 1)[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imports.add(node.module.split(".", 1)[0])
     assert not imports & {"jacobian", "sympy", "generate"}
     assert all(
         (DATASET / task_id / "tests/verifier.py").read_text() == text
@@ -214,30 +206,19 @@ def test_empty_or_malformed_submission_fails_closed(
     assert result.reward == 0.0
 
 
-def test_unknown_submission_field_is_rejected(tmp_path: Path) -> None:
-    task, app, logs, submission = canonical_case(
-        tmp_path, "symbolic-coordination-valid-inverse-01"
-    )
-    submission["unexpected"] = "field"
-    support.write_json(app / "submission.json", submission)
-    result = support.run_verifier(task, app, logs)
-    assert result.details["protocol"] == 0.0
-    assert result.reward == 0.0
-
-
+@pytest.mark.parametrize("extra", ["field", ["not", "a", "string"]])
 def test_schema_invalid_submission_preserves_independent_diagnostics(
-    tmp_path: Path,
+    tmp_path: Path, extra: object
 ) -> None:
-    """A protocol-only schema error must not erase valid mathematical replay."""
     task, app, logs, submission = canonical_case(
         tmp_path, "symbolic-coordination-valid-inverse-01"
     )
-    submission["unexpected"] = "field"
+    submission["unexpected"] = extra
     support.write_json(app / "submission.json", submission)
     result = support.run_verifier(task, app, logs)
     assert result.details["protocol"] == 0.0
     assert result.details["mathematics"] == 1.0
-    assert result.details["claim_binding"] == 1.0
+    assert result.details["claim_binding"] == result.details["input_binding"] == 1.0
     assert result.reward == 0.0
 
 
@@ -427,17 +408,14 @@ def test_non_canonical_polynomial_is_accepted(tmp_path: Path) -> None:
     assert result.reward == 1.0
 
 
-@pytest.mark.parametrize("field", ["unexpected"])
-def test_malformed_enum_field_does_not_crash(tmp_path: Path, field: str) -> None:
-    """Thread 4: unhashable enum values must produce a deterministic zero,
-    not a TypeError crash."""
+def test_unhashable_verdict_is_rejected(tmp_path: Path) -> None:
     task, app, logs, submission = canonical_case(
         tmp_path, "symbolic-coordination-valid-inverse-01"
     )
-    submission[field] = ["not", "a", "string"]
+    submission["result"]["verdict"] = ["VALID_TWO_SIDED_INVERSE"]
     support.write_json(app / "submission.json", submission)
     result = support.run_verifier(task, app, logs)
-    assert result.details["protocol"] == 0.0
+    assert result.details["protocol"] == result.details["mathematics"] == 0.0
     assert result.reward == 0.0
 
 
@@ -492,21 +470,6 @@ def test_result_only_contract_is_documented() -> None:
     assert '"witness"' not in instruction
 
 
-def _load_generate():
-    spec = importlib.util.spec_from_file_location(
-        "symbolic_coordination_generate", DATASET / "generate.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    assert spec is not None and spec.loader is not None
-    bytecode = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = bytecode
-    return module
-
-
 _CERTIFICATE_REPRESENTATIVES = {
     "TWO_SIDED_COMPOSITION_REPLAY": "symbolic-coordination-valid-inverse-01",
     "KELLER_DETERMINANT_REPLAY": "symbolic-coordination-keller-only-01",
@@ -516,8 +479,13 @@ _CERTIFICATE_REPRESENTATIVES = {
 }
 
 
-def test_generated_schemas_accept_only_family_licensed_certificates() -> None:
-    generate = _load_generate()
+def test_generated_schemas_pair_each_certificate_with_its_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    generate = load_source_module(
+        "symbolic_coordination_generate", DATASET / "generate.py"
+    )
     samples = {
         kind: json.loads((DATASET / task_id / "solution/submission.json").read_text())[
             "result"
@@ -527,54 +495,32 @@ def test_generated_schemas_accept_only_family_licensed_certificates() -> None:
     assert set(samples) == set(generate.ALL_CERTIFICATE_KINDS)
     for raw in generate.cases():
         data = generate.bind_case(raw)
-        schema = generate.submission_schema_parts(data)
-        licensed = set(generate.licensed_certificate_kinds(data))
-        oracle = json.loads(
-            (DATASET / str(data["case_id"]) / "solution/submission.json").read_text()
-        )
-        Draft202012Validator(schema).validate(oracle)
+        case = data["case_id"]
+        validator = Draft202012Validator(generate.submission_schema_parts(data))
+        oracle = json.loads((DATASET / case / "solution/submission.json").read_text())
+        validator.validate(oracle)
+        result = oracle["result"]
+        licensed = {result["certificate"]["kind"]}
+        if "SEARCH_NONCONCLUSION" in licensed:
+            licensed.add("COLLISION_WITNESS_REPLAY")
+        assert set(generate.licensed_certificate_kinds(data)) == licensed
         for kind, sample in samples.items():
-            mutated = deepcopy(oracle)
-            mutated["result"]["certificate"] = deepcopy(sample["certificate"])
-            mutated["result"]["verdict"] = sample["verdict"]
+            certificate = sample["certificate"]
             if kind == "SEARCH_NONCONCLUSION" and kind in licensed:
-                record = data["search_record"]
-                assert isinstance(record, dict)
-                mutated["result"]["certificate"]["stop_reason"] = record["stop_reason"]
-            errors = list(Draft202012Validator(schema).iter_errors(mutated))
-            if kind in licensed:
-                assert errors == [], (data["case_id"], kind)
-            else:
-                assert errors, (data["case_id"], kind)
-
-
-def test_inverse_schema_rejects_keller_certificate_and_verdict() -> None:
-    generate = _load_generate()
-    data = generate.bind_case(
-        next(
-            case
-            for case in generate.cases()
-            if case["slug"] == "symbolic-coordination-valid-inverse-01"
-        )
-    )
-    schema = generate.submission_schema_parts(data)
-    oracle = json.loads(
-        (
-            DATASET
-            / "symbolic-coordination-valid-inverse-01"
-            / "solution/submission.json"
-        ).read_text()
-    )
-    keller = json.loads(
-        (
-            DATASET
-            / "symbolic-coordination-keller-only-01"
-            / "solution/submission.json"
-        ).read_text()
-    )["result"]
-    mixed = deepcopy(oracle)
-    mixed["result"]["certificate"] = keller["certificate"]
-    assert list(Draft202012Validator(schema).iter_errors(mixed))
-    mixed_verdict = deepcopy(oracle)
-    mixed_verdict["result"]["verdict"] = "KELLER_CONDITION_ONLY"
-    assert list(Draft202012Validator(schema).iter_errors(mixed_verdict))
+                certificate = {
+                    **certificate,
+                    "stop_reason": data["search_record"]["stop_reason"],
+                }
+            # A valid verdict and a valid certificate can still be incompatible.
+            for verdict_kind, candidate in samples.items():
+                submitted = {
+                    **result,
+                    "certificate": certificate,
+                    "verdict": candidate["verdict"],
+                }
+                expected = kind in licensed and verdict_kind == kind
+                assert validator.is_valid({"result": submitted}) == expected, (
+                    case,
+                    kind,
+                    verdict_kind,
+                )

@@ -14,12 +14,6 @@ _COMMAND_SPLIT = re.compile(r"\s*(?P<operator>&&|;|\|\|)\s*")
 _PIPELINE_SPLIT = re.compile(r"\s*(?<!\|)\|(?!\|)\s*")
 
 
-def _logical_commands(contents: str) -> list[str]:
-    """Flatten continuation lines and split RUN chains into logical commands."""
-
-    return [command for _, command in _logical_command_sequence(contents)]
-
-
 def _logical_command_sequence(contents: str) -> list[tuple[str | None, str]]:
     """Return logical commands with the shell operator that precedes each one."""
 
@@ -34,7 +28,6 @@ def _logical_command_sequence(contents: str) -> list[tuple[str | None, str]]:
         operator: str | None = None
         for match in _COMMAND_SPLIT.finditer(stripped):
             cmd = stripped[start : match.start()].strip()
-            cmd = cmd.strip()
             if cmd:
                 commands.append((operator, cmd))
             operator = match.group("operator")

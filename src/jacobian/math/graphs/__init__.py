@@ -14,6 +14,7 @@ if TYPE_CHECKING:
         compose_graphs,
         diameter,
         explicit_graph,
+        index_simple_undirected_graph,
         is_eulerian,
         radius,
         strongly_connected_components,
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
     from jacobian.math.graphs.values import (
         ColoredUndirectedGraph,
         IndexedSimpleUndirectedGraph,
+        IndexedSimpleUndirectedGraphConversion,
         LoopedSimpleGraph,
         SimpleUndirectedGraph,
     )
@@ -30,6 +32,7 @@ __all__ = [
     "ColoredUndirectedGraph",
     "IndependenceNumberResult",
     "IndexedSimpleUndirectedGraph",
+    "IndexedSimpleUndirectedGraphConversion",
     "LoopedSimpleGraph",
     "SimpleUndirectedGraph",
     "biconnected_components",
@@ -37,6 +40,7 @@ __all__ = [
     "diameter",
     "explicit_graph",
     "independence_number",
+    "index_simple_undirected_graph",
     "is_eulerian",
     "radius",
     "strongly_connected_components",
@@ -47,6 +51,7 @@ __all__ = [
 _OWNER_MODULES = {
     "ColoredUndirectedGraph": "values",
     "IndexedSimpleUndirectedGraph": "values",
+    "IndexedSimpleUndirectedGraphConversion": "values",
     "LoopedSimpleGraph": "values",
     "SimpleUndirectedGraph": "values",
     "IndependenceNumberResult": "independence",

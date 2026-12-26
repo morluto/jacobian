@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from fractions import Fraction
 
 import pytest
 from pydantic import ValidationError
 
-from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS
+from jacobian._exact import CanonicalRational
+from jacobian.math.probability import mutual_information
 from jacobian.math.probability.mutual_information import (
     MAX_MUTUAL_INFORMATION_PRODUCT_DIGITS,
 )
@@ -13,135 +15,113 @@ from jacobian.math.probability.values import (
     MAX_FINITE_JOINT_TABLE_CELLS,
     MAX_FINITE_JOINT_TABLE_COLUMNS,
     MAX_FINITE_JOINT_TABLE_ROWS,
+    MAX_MUTUAL_INFORMATION_MARGINAL_DIGITS,
     FiniteJointTable,
     MutualInformationResult,
 )
 
-_Q1 = {"num": "1", "den": "1"}
+
+def _unit_table() -> FiniteJointTable:
+    return FiniteJointTable(
+        row_labels=("row",),
+        column_labels=("column",),
+        probabilities=((CanonicalRational(num=1, den=1),),),
+    )
 
 
 def test_request_accepts_json_array_wire_shapes_with_raw_bound_validator() -> None:
-    payload = {
-        "row_labels": ["row"],
-        "column_labels": ["column"],
-        "probabilities": [[_Q1]],
-        "log_base": 2,
-    }
+    table = _unit_table()
+    payload = table.model_dump_json()
+    assert FiniteJointTable.model_validate_json(payload) == table
+    assert FiniteJointTable.model_validate_json(payload, strict=True) == table
 
-    from_python = FiniteJointTable.model_validate_json(json.dumps(payload))
-    from_json = FiniteJointTable.model_validate_json(
-        json.dumps(payload),
-        strict=True,
+
+@pytest.mark.parametrize(
+    ("rows", "cols", "axis"),
+    [
+        (MAX_FINITE_JOINT_TABLE_ROWS + 1, 1, "row"),
+        (MAX_FINITE_JOINT_TABLE_ROWS, MAX_FINITE_JOINT_TABLE_COLUMNS + 1, "column"),
+    ],
+)
+def test_table_bounds_precede_invalid_cell_parsing(
+    rows: int, cols: int, axis: str
+) -> None:
+    payload = _unit_table().model_dump(mode="json")
+    payload["probabilities"] = [[{}] * cols for _ in range(rows)]
+    with pytest.raises(ValidationError, match=f"bounded {axis} count") as exc:
+        FiniteJointTable.model_validate_json(json.dumps(payload))
+    (error,) = exc.value.errors()
+    assert error["type"] == "probability.mutual_information_invariant"
+
+
+@pytest.mark.parametrize(
+    ("field", "limit"),
+    [
+        ("row_marginals", MAX_FINITE_JOINT_TABLE_ROWS),
+        ("column_marginals", MAX_FINITE_JOINT_TABLE_COLUMNS),
+        ("positive_support", MAX_FINITE_JOINT_TABLE_CELLS),
+    ],
+)
+def test_result_size_precedes_invalid_item_parsing(field: str, limit: int) -> None:
+    result = mutual_information(_unit_table())
+    candidate = result.model_dump(mode="json")
+    assert MutualInformationResult.model_validate_json(json.dumps(candidate)) == result
+    candidate[field] = [{}] * (limit + 1)
+    with pytest.raises(
+        ValidationError, match=f"{field} exceeds the bounded result cardinality"
+    ) as exc:
+        MutualInformationResult.model_validate(candidate)
+    (error,) = exc.value.errors()
+    assert error["type"] == "probability.mutual_information_invariant"
+
+
+@pytest.mark.parametrize(
+    ("field", "limit"),
+    [
+        ("row_marginals", MAX_MUTUAL_INFORMATION_MARGINAL_DIGITS),
+        ("exact_logarithmic_value", MAX_MUTUAL_INFORMATION_PRODUCT_DIGITS),
+    ],
+)
+def test_result_rational_limits_are_field_specific(field: str, limit: int) -> None:
+    candidate = mutual_information(_unit_table()).model_dump(mode="json")
+    rational = (
+        candidate[field][0] if field == "row_marginals" else candidate[field]["product"]
     )
-
-    assert from_python == from_json
-
-
-def test_request_rejects_oversized_outer_table_before_cell_parsing() -> None:
-    payload = {
-        "row_labels": ["only"],
-        "column_labels": ["only"],
-        "probabilities": [[{}] for _ in range(MAX_FINITE_JOINT_TABLE_ROWS + 1)],
-        "log_base": 2,
-    }
-
-    with pytest.raises(ValidationError):
-        FiniteJointTable.model_validate_json(json.dumps(payload))
+    rational["num"] = "1" + "0" * limit
+    with pytest.raises(ValidationError, match=f"{limit}-digit bound") as exc:
+        MutualInformationResult.model_validate(candidate)
+    assert exc.value.errors()[0]["type"] == "probability.mutual_information_invariant"
 
 
-def test_request_rejects_oversized_cell_product_before_cell_parsing() -> None:
-    payload = {
-        "row_labels": [str(index) for index in range(MAX_FINITE_JOINT_TABLE_ROWS)],
-        "column_labels": [
-            str(index)
-            for index in range(
-                MAX_FINITE_JOINT_TABLE_CELLS // MAX_FINITE_JOINT_TABLE_ROWS + 1
-            )
-        ],
-        "probabilities": [
-            [
-                {}
-                for _ in range(
-                    MAX_FINITE_JOINT_TABLE_CELLS // MAX_FINITE_JOINT_TABLE_ROWS + 1
-                )
-            ]
-            for _ in range(MAX_FINITE_JOINT_TABLE_ROWS)
-        ],
-        "log_base": 2,
-    }
-
-    with pytest.raises(ValidationError):
-        FiniteJointTable.model_validate_json(json.dumps(payload))
-
-
-def _candidate() -> dict[str, object]:
-    return {
-        "row_labels": ["row"],
-        "column_labels": ["column"],
-        "row_marginals": [_Q1],
-        "column_marginals": [_Q1],
-        "positive_support": [
-            {
-                "row_index": 0,
-                "column_index": 0,
-                "probability": _Q1,
-                "row_marginal": _Q1,
-                "column_marginal": _Q1,
-                "likelihood_ratio": _Q1,
-            }
-        ],
-        "log_base": 2,
-        "exact_logarithmic_value": {
-            "scale": "1",
-            "product": _Q1,
-            "identity": "SCALE_TIMES_I_EQUALS_LOG_BASE_OF_PRODUCT",
-        },
-        "exact_value": {"num": "0", "den": "1"},
-        "sign": "ZERO",
-        "zero_cell_convention": "ZERO_MASS_TERMS_OMITTED",
-    }
-
-
-def test_candidate_rejects_oversized_support_before_item_parsing() -> None:
-    candidate = _candidate()
-    candidate["positive_support"] = [
-        {} for _ in range(MAX_FINITE_JOINT_TABLE_CELLS + 1)
+def test_unequal_marginals_bind_each_ratio_and_weighted_product() -> None:
+    half = CanonicalRational(num=1, den=2)
+    quarter = CanonicalRational(num=1, den=4)
+    zero = CanonicalRational(num=0, den=1)
+    result = mutual_information(
+        FiniteJointTable(
+            row_labels=("a", "b"),
+            column_labels=("x", "y"),
+            probabilities=((half, quarter), (zero, quarter)),
+        )
+    )
+    assert [
+        (
+            t.row_index,
+            t.column_index,
+            t.probability,
+            t.row_marginal.as_fraction(),
+            t.column_marginal,
+            t.likelihood_ratio.as_fraction(),
+        )
+        for t in result.positive_support
+    ] == [
+        (0, 0, half, Fraction(3, 4), half, Fraction(4, 3)),
+        (0, 1, quarter, Fraction(3, 4), half, Fraction(2, 3)),
+        (1, 1, quarter, Fraction(1, 4), half, Fraction(2)),
     ]
-
-    with pytest.raises(ValidationError):
-        MutualInformationResult.model_validate(candidate)
-
-
-def test_candidate_rejects_oversized_marginals_before_item_parsing() -> None:
-    candidate = _candidate()
-    candidate["row_marginals"] = [{} for _ in range(MAX_FINITE_JOINT_TABLE_ROWS + 1)]
-
-    with pytest.raises(ValidationError):
-        MutualInformationResult.model_validate(candidate)
-
-
-def test_candidate_rejects_oversized_rational_components_before_item_parsing() -> None:
-    candidate = _candidate()
-    candidate["row_marginals"] = [
-        {"num": "1" + "0" * MAX_CANONICAL_RATIONAL_DIGITS, "den": "1"}
-    ]
-
-    with pytest.raises(ValidationError):
-        MutualInformationResult.model_validate(candidate)
-
-
-def test_candidate_uses_a_separate_logarithmic_value_product_bound() -> None:
-    candidate = _candidate()
-    candidate["exact_logarithmic_value"] = {
-        "scale": "1",
-        "product": {
-            "num": "1" + "0" * MAX_MUTUAL_INFORMATION_PRODUCT_DIGITS,
-            "den": "1",
-        },
-    }
-
-    with pytest.raises(ValidationError):
-        MutualInformationResult.model_validate(candidate)
+    assert result.exact_logarithmic_value.scale == 4
+    assert result.exact_logarithmic_value.product.as_fraction() == Fraction(64, 27)
+    assert result.exact_value is None
 
 
 def test_generated_schemas_publish_all_collection_bounds() -> None:
@@ -169,8 +149,6 @@ def test_generated_schemas_publish_all_collection_bounds() -> None:
 def test_canonical_joint_table_retains_zero_mass_axes_in_native_and_wire_result() -> (
     None
 ):
-    from jacobian._exact import CanonicalRational
-    from jacobian.math.probability import mutual_information
     from jacobian.math.probability._mutual_information import (
         MUTUAL_INFORMATION_OPERATION,
     )
@@ -200,9 +178,7 @@ def test_canonical_joint_table_retains_zero_mass_axes_in_native_and_wire_result(
 
 
 def test_joint_table_parsing_does_not_establish_normalization() -> None:
-    from jacobian._exact import CanonicalRational
     from jacobian.catalog.models import OperationDomainValidationError
-    from jacobian.math.probability import mutual_information
 
     table = FiniteJointTable(
         row_labels=("a",),
@@ -218,7 +194,6 @@ def test_joint_table_parsing_does_not_establish_normalization() -> None:
 
 
 def test_likelihood_ratio_is_a_claim_after_serialization() -> None:
-    from jacobian._exact import CanonicalRational
     from jacobian.math.probability import MutualInformationTerm
 
     one = CanonicalRational(num=1, den=1)
@@ -237,10 +212,6 @@ def test_likelihood_ratio_is_a_claim_after_serialization() -> None:
 
 @pytest.mark.parametrize("base, expected", [(2, "1/1"), (4, "1/2"), (3, None)])
 def test_mutual_information_exact_log_identity(base: int, expected: str | None) -> None:
-    from fractions import Fraction
-
-    from jacobian._exact import CanonicalRational
-    from jacobian.math.probability import mutual_information
 
     half = CanonicalRational(num=1, den=2)
     zero = CanonicalRational(num=0, den=1)
@@ -260,8 +231,6 @@ def test_mutual_information_exact_log_identity(base: int, expected: str | None) 
 
 
 def test_sparse_sixteen_by_sixteen_diagonal_law_is_admitted() -> None:
-    from jacobian._exact import CanonicalRational
-    from jacobian.math.probability import mutual_information
 
     zero = CanonicalRational(num=0, den=1)
     mass = CanonicalRational(num=1, den=16)
@@ -282,9 +251,7 @@ def test_sparse_sixteen_by_sixteen_diagonal_law_is_admitted() -> None:
 
 
 def test_dense_table_over_operation_support_envelope_is_resource_rejected() -> None:
-    from jacobian._exact import CanonicalRational
     from jacobian.catalog.models import OperationResourceAdmissionError
-    from jacobian.math.probability import mutual_information
 
     mass = CanonicalRational(num=1, den=256)
     table = FiniteJointTable(
@@ -302,7 +269,6 @@ def test_dense_table_over_operation_support_envelope_is_resource_rejected() -> N
 
 
 def test_joint_table_rejects_ambiguous_axes_and_shape() -> None:
-    from jacobian._exact import CanonicalRational
 
     one = CanonicalRational(num=1, den=1)
     with pytest.raises(ValidationError, match="unique"):

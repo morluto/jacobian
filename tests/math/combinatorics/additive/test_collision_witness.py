@@ -2,6 +2,7 @@
 
 import json
 from collections import defaultdict
+from functools import cache
 from itertools import permutations
 
 import pytest
@@ -31,15 +32,18 @@ def _profile(*vectors: tuple[int, ...]) -> OrderedDifferenceProfileResult:
     return ordered_difference_profile(request.vectors)
 
 
+@cache
+def _square_profile() -> OrderedDifferenceProfileResult:
+    return _profile(*_SQUARE)
+
+
 def _source_oracle(
     source: tuple[tuple[int, ...], ...],
 ) -> dict[tuple[int, ...], list[tuple[int, int]]]:
     groups: dict[tuple[int, ...], list[tuple[int, int]]] = defaultdict(list)
-    for i, left in enumerate(source):
-        for j, right in enumerate(source):
-            if i != j:
-                difference = tuple(a - b for a, b in zip(left, right, strict=True))
-                groups[difference].append((i, j))
+    for i, j in permutations(range(len(source)), 2):
+        difference = tuple(a - b for a, b in zip(source[i], source[j], strict=True))
+        groups[difference].append((i, j))
     return dict(groups)
 
 
@@ -86,14 +90,13 @@ def test_profile_and_first_collision_match_independent_source_oracle(
     else:
         assert witness is not None
         assert witness.difference.as_int_tuple() == repeated[0]
-        assert tuple((p.left_index, p.right_index) for p in witness.pairs) == tuple(
-            sorted(groups[repeated[0]])[:2]
-        )
+        actual = [(p.left_index, p.right_index) for p in witness.pairs]
+        assert actual == groups[repeated[0]][:2]
     assert verify_ordered_difference_profile(result)
 
 
 def test_complete_collision_survives_json_round_trip() -> None:
-    result = _profile(*_SQUARE)
+    result = _square_profile()
     wire = result.model_dump_json()
     assert json.loads(wire)["first_collision"] == {
         "difference": {"coordinates": ["-1", "0"]},
@@ -111,7 +114,7 @@ def test_complete_collision_survives_json_round_trip() -> None:
 def test_false_but_canonical_witness_decodes_until_explicit_verification(
     forgery: str,
 ) -> None:
-    payload = _profile(*_SQUARE).model_dump(mode="json")
+    payload = _square_profile().model_dump(mode="json")
     witness = payload["first_collision"]
     if forgery == "difference":
         witness["difference"]["coordinates"] = ["-2", "0"]
@@ -134,11 +137,15 @@ def test_verifier_rejects_boolean_in_either_native_witness_pair(
     field: str,
     pair_index: int,
 ) -> None:
-    result = _profile(*_SQUARE)
+    # A numerically equal bool isolates the native index type check.
+    result = _profile((pair_index,), (1 - pair_index,), (2,))
     witness = result.first_collision
     assert witness is not None
     pairs = list(witness.pairs)
-    pairs[pair_index] = pairs[pair_index].model_copy(update={field: True})
+    pair = pairs[pair_index]
+    index = getattr(pair, field)
+    assert index in (0, 1)
+    pairs[pair_index] = pair.model_copy(update={field: bool(index)})
     forged = result.model_copy(
         update={"first_collision": witness.model_copy(update={"pairs": tuple(pairs)})}
     )
@@ -147,18 +154,12 @@ def test_verifier_rejects_boolean_in_either_native_witness_pair(
 
 @pytest.mark.parametrize("forgery", ["difference", "second_pair", "boolean_coordinate"])
 def test_verifier_rejects_native_collision_forgery(forgery: str) -> None:
-    result = _profile(*_SQUARE)
+    result = _square_profile()
     witness = result.first_collision
     assert witness is not None
     if forgery == "second_pair":
-        forged_witness = witness.model_copy(
-            update={
-                "pairs": (
-                    witness.pairs[0],
-                    OrderedDifferencePair(left_index=1, right_index=3),
-                )
-            }
-        )
+        wrong = OrderedDifferencePair(left_index=1, right_index=3)
+        forged_witness = witness.model_copy(update={"pairs": (witness.pairs[0], wrong)})
     else:
         difference = (
             witness.difference.model_copy(update={"coordinates": (-1, False)})
@@ -183,7 +184,7 @@ def test_verifier_rejects_native_collision_forgery(forgery: str) -> None:
     ],
 )
 def test_collision_structural_shape_is_validated(forgery: str) -> None:
-    payload = _profile(*_SQUARE).model_dump(mode="json")
+    payload = _square_profile().model_dump(mode="json")
     witness = payload["first_collision"]
     if forgery == "one_pair":
         witness["pairs"] = witness["pairs"][:1]
@@ -208,10 +209,7 @@ def test_first_collision_uses_first_two_of_three_pairs() -> None:
     witness = result.first_collision
     assert witness is not None
     assert witness.difference.as_int_tuple() == (-10,)
-    assert tuple((p.left_index, p.right_index) for p in witness.pairs) == (
-        (0, 3),
-        (1, 4),
-    )
+    assert [(p.left_index, p.right_index) for p in witness.pairs] == [(0, 3), (1, 4)]
     payload = result.model_dump(mode="json")
     payload["first_collision"]["pairs"][1] = {"left_index": 2, "right_index": 5}
     decoded = OrderedDifferenceProfileResult.model_validate_json(json.dumps(payload))
@@ -222,7 +220,7 @@ def test_first_collision_uses_first_two_of_three_pairs() -> None:
     "missing", ["coordinates", "left_index", "right_index", "difference", "pairs"]
 )
 def test_incomplete_native_collision_values_are_false_claims(missing: str) -> None:
-    result = _profile(*_SQUARE)
+    result = _square_profile()
     witness = result.first_collision
     assert witness is not None
     if missing == "coordinates":
@@ -252,10 +250,7 @@ def test_collision_preserves_seven_digit_derived_difference() -> None:
     witness = result.first_collision
     assert witness is not None
     assert witness.difference.as_int_tuple() == (-1999997,)
-    assert tuple((pair.left_index, pair.right_index) for pair in witness.pairs) == (
-        (0, 2),
-        (1, 3),
-    )
+    assert [(p.left_index, p.right_index) for p in witness.pairs] == [(0, 2), (1, 3)]
     decoded = OrderedDifferenceProfileResult.model_validate_json(
         result.model_dump_json()
     )
@@ -276,13 +271,10 @@ def test_collision_preserves_maximum_canonical_dimension() -> None:
 
 
 def test_shared_row_payload_is_bounded_before_pair_traversal() -> None:
-    result = _profile(*((index,) for index in range(128)))
-    pairs = tuple(
-        OrderedDifferencePair(left_index=left, right_index=right)
-        for left in range(128)
-        for right in range(128)
-        if left != right
-    )
+    # 1,056 rows of 1,056 pairs exceed two million index cells.
+    # Premature admission of even the first pair would reject it as malformed.
+    result = _profile(*((index,) for index in range(33)))
+    pairs = (OrderedDifferencePair.model_construct(),) * result.total_ordered_pairs
     row = OrderedDifferenceEntry.model_construct(
         difference=IntegerVector(coordinates=(-1,)),
         multiplicity=len(pairs),

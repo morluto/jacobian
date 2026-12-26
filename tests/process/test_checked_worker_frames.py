@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sys
 import threading
 import time
@@ -63,22 +62,14 @@ def test_checked_worker_accepts_a_none_result() -> None:
         b'{"kind":"result","result":1}',
         b'{"kind":"result","result":1}\v',
         b'{"kind":"result","result":1,"result":2}\n',
-    ],
-)
-def test_checked_worker_rejects_non_strict_framing(output: bytes) -> None:
-    with pytest.raises(OperationBackendError) as caught:
-        decode_checked_worker_output(output, decode_result=lambda value: value)
-    assert caught.value.reason == BackendFailureReason.MALFORMED_RESPONSE
-
-
-@pytest.mark.parametrize(
-    "output",
-    [
         b"",
         b"not-json\n",
-        encode_worker_progress_frame(2) + encode_worker_progress_frame(1),
+        encode_worker_progress_frame(2),
+        encode_worker_progress_frame(2)
+        + encode_worker_progress_frame(1)
+        + encode_worker_result_frame(7),
         encode_worker_result_frame(1) + encode_worker_result_frame(2),
-        json.dumps({"kind": "result"}).encode() + b"\n",
+        b'{"kind":"result"}\n',
     ],
 )
 def test_checked_worker_rejects_malformed_or_nonterminal_frames(output: bytes) -> None:

@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import time
 from fractions import Fraction
+from pathlib import Path
 
 import pytest
+from tests.process._results import CANCELLED, TIMED_OUT, completed_process
 
 from jacobian import process as process_runtime
 from jacobian._execution import (
@@ -28,28 +30,6 @@ from jacobian.math.number_theory.number_fields.values import (
 from jacobian.process import BoundedProcessResult, ProcessResourceLimits
 
 
-def _completed(
-    *,
-    returncode: int | None = 0,
-    stdout: bytes = b"",
-    stderr: bytes = b"",
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-    timed_out: bool = False,
-    cancelled: bool = False,
-) -> BoundedProcessResult:
-    """Name the operational state instead of repeating result fields."""
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-        cancelled=cancelled,
-    )
-
-
 def _request() -> NumberFieldRingOfIntegersRequest:
     return NumberFieldRingOfIntegersRequest(
         field=SimpleNumberFieldPresentation(coefficients_descending=(1, 0, -5))
@@ -67,29 +47,22 @@ def test_ring_worker_golden_field_returns_canonical_basis_members() -> None:
     assert all(element.presentation is result.field for element in result.basis)
 
 
-def test_cancelled_ring_worker_is_an_operational_failure(
+@pytest.mark.parametrize(
+    ("result", "error"),
+    [
+        (CANCELLED, OperationExecutionCancelledError),
+        (TIMED_OUT, OperationExecutionTimeoutError),
+    ],
+)
+def test_ring_worker_stop_reason(
     monkeypatch: pytest.MonkeyPatch,
+    result: BoundedProcessResult,
+    error: type[Exception],
 ) -> None:
     monkeypatch.setattr(
-        process_runtime,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(returncode=None, cancelled=True),
+        process_runtime, "run_bounded_process", lambda *_args, **_kwargs: result
     )
-
-    with pytest.raises(OperationExecutionCancelledError):
-        compute_nf_ring_of_integers(_request())
-
-
-def test_timed_out_ring_worker_is_an_operational_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        process_runtime,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(returncode=None, timed_out=True),
-    )
-
-    with pytest.raises(OperationExecutionTimeoutError):
+    with pytest.raises(error):
         compute_nf_ring_of_integers(_request())
 
 
@@ -133,7 +106,7 @@ def test_ring_worker_uses_private_cwd_and_os_resource_limits(
             "kind": "complete",
             "request_digest": hashlib.sha256(input_bytes).hexdigest(),
         }
-        return _completed(stdout=encode_worker_result_frame(response))
+        return completed_process(stdout=encode_worker_result_frame(response))
 
     monkeypatch.setattr(process_runtime, "run_bounded_process", complete_worker)
 
@@ -155,4 +128,4 @@ def test_ring_worker_uses_private_cwd_and_os_resource_limits(
         address_space_bytes=1024 * 1024 * 1024,
         file_size_bytes=1024 * 1024,
     )
-    assert str(recorded["cwd"]).split("/")[-1].startswith("jacobian-number-field-")
+    assert Path(str(recorded["cwd"])).name.startswith("jacobian-number-field-")

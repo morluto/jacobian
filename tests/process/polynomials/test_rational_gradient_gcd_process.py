@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from time import monotonic
 from typing import Any
 
 import pytest
 from sympy import symbols
+from tests.process._results import CANCELLED, TIMED_OUT, completed_process
 
 from jacobian._execution import (
     OperationExecutionCancelledError,
@@ -27,28 +29,6 @@ from jacobian.math.polynomials.rational_functions.gradient._gcd_process import (
 )
 from jacobian.math.polynomials.rational_functions.gradient.operations import gradient
 from jacobian.process import BoundedProcessResult, ProcessResourceLimits
-
-
-def _completed(
-    *,
-    returncode: int | None = 0,
-    stdout: bytes = b"",
-    stderr: bytes = b"",
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-    timed_out: bool = False,
-    cancelled: bool = False,
-) -> BoundedProcessResult:
-    """Name the operational state instead of repeating result fields."""
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-        cancelled=cancelled,
-    )
 
 
 def test_linear_power_gcd_runs_in_the_killable_worker() -> None:
@@ -76,7 +56,7 @@ def test_gcd_worker_timeout_uses_the_remaining_request_deadline(
 
     def timed_out(*args: Any, **kwargs: Any) -> BoundedProcessResult:
         observed.update(kwargs)
-        return _completed(returncode=None, timed_out=True)
+        return TIMED_OUT
 
     monkeypatch.setattr(process, "run_bounded_process", timed_out)
     x = symbols("x")
@@ -99,11 +79,7 @@ def test_gcd_worker_timeout_uses_the_remaining_request_deadline(
     assert resource_limits.cpu_seconds is not None
     assert resource_limits.address_space_bytes is not None
     assert resource_limits.file_size_bytes is not None
-    assert (
-        str(observed["cwd"])
-        .split("/")[-1]
-        .startswith("jacobian-rational-gradient-gcd-")
-    )
+    assert Path(str(observed["cwd"])).name.startswith("jacobian-rational-gradient-gcd-")
 
 
 def test_gcd_worker_cancel_is_a_typed_non_completion(
@@ -112,7 +88,7 @@ def test_gcd_worker_cancel_is_a_typed_non_completion(
     from jacobian import process
 
     def cancelled(*args: Any, **kwargs: Any) -> BoundedProcessResult:
-        return _completed(returncode=None, cancelled=True)
+        return CANCELLED
 
     monkeypatch.setattr(process, "run_bounded_process", cancelled)
     x = symbols("x")
@@ -135,7 +111,7 @@ def test_source_coprimality_worker_timeout_is_killable(
     from jacobian import process
 
     def timed_out(*args: Any, **kwargs: Any) -> BoundedProcessResult:
-        return _completed(returncode=None, timed_out=True)
+        return TIMED_OUT
 
     monkeypatch.setattr(process, "run_bounded_process", timed_out)
     x = symbols("x")
@@ -161,7 +137,7 @@ def test_normalization_reuses_the_admitted_derivative_factor(
 
     def fake(*args: Any, **kwargs: Any) -> BoundedProcessResult:
         captured["payload"] = json.loads(kwargs["input_bytes"])
-        return _completed(
+        return completed_process(
             stdout=encode_worker_result_frame(
                 {
                     "numerator": [[0, "-33", "1"]],

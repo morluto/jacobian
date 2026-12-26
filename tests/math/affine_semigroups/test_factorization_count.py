@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import importlib
 import itertools
-from collections.abc import Callable
 from fractions import Fraction
-from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -23,6 +21,10 @@ from jacobian.math.affine_semigroups import (
 )
 from jacobian.math.affine_semigroups.factorization_count import (
     AffineFactorizationCountRequest,
+)
+
+operation = importlib.import_module(
+    "jacobian.math.affine_semigroups.factorization_count"
 )
 
 
@@ -94,9 +96,6 @@ def test_surrogate_label_is_rejected_before_result_serialization() -> None:
 
 
 def test_overlong_label_is_rejected_before_surrogate_scan() -> None:
-    operation = importlib.import_module(
-        "jacobian.math.affine_semigroups.factorization_count"
-    )
     semigroup = _semigroup(((1,),), (Fraction(1),))
     forged_configuration = AffineConfiguration.model_construct(
         row_labels=("r" * (operation.MAX_AFFINE_FACTOR_COUNT_LABEL_CHARS + 1),),
@@ -137,11 +136,10 @@ def test_general_positive_grading_counts_signed_multivariate_generators() -> Non
     grading = (Fraction(1), Fraction(2))
     semigroup = _semigroup(vectors, grading)
 
-    assert factorization_count(semigroup, (0, 2)).count == 3
+    result = factorization_count(semigroup, (0, 2))
+    assert result.count == 3
     assert factorization_count(semigroup, (0, -1)).count == 0
-    assert factorization_count(semigroup, (0, 2)).count == _recursive_oracle(
-        vectors, grading, (0, 2)
-    )
+    assert result.count == _recursive_oracle(vectors, grading, (0, 2))
 
 
 def test_univariate_dynamic_program_matches_exhaustive_small_oracle() -> None:
@@ -179,56 +177,39 @@ def test_zero_generator_is_rejected_by_positive_semigroup_carrier() -> None:
     assert exc_info.value.errors()[0]["type"] == "affine_semigroup.grading_not_positive"
 
 
-def test_state_preflight_runs_before_univariate_array_allocation(
+@pytest.mark.parametrize(
+    ("limit", "cap", "weight", "target", "reason"),
+    [
+        ("MAX_AFFINE_FACTOR_COUNT_STATES", 10, 2, 20, "states"),
+        ("MAX_AFFINE_FACTOR_COUNT_DIGITS", 1, 1, 4, "digits"),
+    ],
+)
+def test_preflight_runs_before_univariate_array_allocation(
     monkeypatch: pytest.MonkeyPatch,
+    limit: str,
+    cap: int,
+    weight: int,
+    target: int,
+    reason: str,
 ) -> None:
-    operation = importlib.import_module(
-        "jacobian.math.affine_semigroups.factorization_count"
-    )
-    monkeypatch.setattr(operation, "MAX_AFFINE_FACTOR_COUNT_STATES", 10)
+    monkeypatch.setattr(operation, limit, cap)
     monkeypatch.setattr(
         operation,
         "_univariate_coin_change",
-        lambda *_args: pytest.fail("dynamic program allocated before state admission"),
+        lambda *_args: pytest.fail("dynamic program ran before admission"),
     )
-    semigroup = _semigroup(((1,), (2,)), (Fraction(1),))
-
+    semigroup = _semigroup(((1,), (weight,)), (Fraction(1),))
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
-        factorization_count(semigroup, (20,))
+        factorization_count(semigroup, (target,))
     assert (
         exc_info.value.errors()[0]["type"]
-        == "affine_semigroup.factorization_count_states"
-    )
-
-
-def test_count_digit_preflight_runs_before_univariate_array_allocation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    operation = importlib.import_module(
-        "jacobian.math.affine_semigroups.factorization_count"
-    )
-    monkeypatch.setattr(operation, "MAX_AFFINE_FACTOR_COUNT_DIGITS", 1)
-    monkeypatch.setattr(
-        operation,
-        "_univariate_coin_change",
-        lambda *_args: pytest.fail("dynamic program ran before count-height admission"),
-    )
-    semigroup = _semigroup(((1,), (1,)), (Fraction(1),))
-
-    with pytest.raises(OperationResourceAdmissionError) as exc_info:
-        factorization_count(semigroup, (4,))
-    assert (
-        exc_info.value.errors()[0]["type"]
-        == "affine_semigroup.factorization_count_digits"
+        == f"affine_semigroup.factorization_count_{reason}"
     )
 
 
 def test_general_count_preflight_runs_before_coefficient_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    operation = importlib.import_module(
-        "jacobian.math.affine_semigroups.factorization_count"
-    )
     semigroup_module = importlib.import_module(
         "jacobian.math.affine_semigroups.semigroup"
     )
@@ -248,9 +229,6 @@ def test_general_count_preflight_runs_before_coefficient_search(
 def test_forged_typed_source_is_shaped_before_revalidation_copy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    operation = importlib.import_module(
-        "jacobian.math.affine_semigroups.factorization_count"
-    )
     malformed_configuration = AffineConfiguration.model_construct(
         row_labels=("r",),
         generator_labels=tuple(f"g{i}" for i in range(11)),
@@ -293,12 +271,11 @@ def test_public_request_and_catalog_example_round_trip() -> None:
     request = AffineFactorizationCountRequest.model_validate_json(
         encode_strict_json(tool.examples[0].input), strict=True
     )
-    run = cast(
-        Callable[[AffineFactorizationCountRequest], AffineFactorizationCount],
-        tool.run,
-    )
-    result = run(request)
-
+    assert tool.request_type is AffineFactorizationCountRequest
+    result = tool.run(request)
+    assert isinstance(result, AffineFactorizationCount)
+    assert result.semigroup == request.semigroup
+    assert result.target == request.target
     assert result.count == 5
     assert (
         AffineFactorizationCount.model_validate_json(result.model_dump_json()) == result

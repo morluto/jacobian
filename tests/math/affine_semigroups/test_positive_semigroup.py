@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from fractions import Fraction
 
 import pytest
@@ -12,11 +13,10 @@ from jacobian.catalog.models import (
 )
 from jacobian.math.affine_semigroups.semigroup import (
     AffineConfiguration,
-    AffineFiber,
-    AffineMembershipResult,
     PositiveAffineSemigroup,
     construct,
     fiber,
+    membership,
     positive_grading,
 )
 
@@ -54,25 +54,21 @@ def test_serialized_affine_results_reject_false_factorizations() -> None:
         configuration=config,
         grading=(CanonicalRational(num=1, den=1),),
     )
-    with pytest.raises(ValidationError):
-        AffineFiber.model_validate(
-            {
-                "semigroup": semigroup.model_dump(mode="json"),
-                "target": [1],
-                "factorizations": [[9]],
-            }
-        )
-    with pytest.raises(ValidationError):
-        AffineMembershipResult.model_validate(
-            {
-                "semigroup": semigroup.model_dump(mode="json"),
-                "target": [1],
-                "cone_member": True,
-                "lattice_member": True,
-                "semigroup_member": True,
-                "factorization": [9],
-            }
-        )
+    for result, field, forged, code in (
+        (fiber(semigroup, (1,)), "factorizations", [["9"]], "fiber_relation"),
+        (
+            membership(semigroup, (1,)),
+            "factorization",
+            ["9"],
+            "membership_factorization",
+        ),
+    ):
+        payload = result.model_dump(mode="json")
+        assert type(result).model_validate_json(json.dumps(payload)) == result
+        payload[field] = forged
+        with pytest.raises(ValidationError) as error:
+            type(result).model_validate_json(json.dumps(payload))
+        assert error.value.errors()[0]["type"] == f"affine_semigroup.{code}"
 
 
 def test_affine_fiber_rejects_target_work_before_recursion() -> None:

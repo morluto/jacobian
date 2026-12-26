@@ -1,12 +1,12 @@
 from itertools import product
 
 import pytest
+from tests.math.function_fields._examples import artin_schreier_field
 from tests.math.function_fields._examples import rational_field as _field
 
-from jacobian.catalog.models import OperationResourceAdmissionError
-from jacobian.math.function_fields._models import (
-    FiniteFunctionField,
-    PrimeFieldPolynomial,
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
 )
 from jacobian.math.function_fields.operations import (
     function_field_rational_places_degree_bounded,
@@ -38,7 +38,7 @@ def _independently_irreducible(poly: tuple[int, ...], p: int) -> bool:
 
 @pytest.mark.parametrize(
     ("prime", "bound", "expected_count"),
-    ((2, 5, 15), (3, 3, 15), (5, 2, 16)),
+    ((2, 5, 15), (3, 3, 15), (5, 2, 16), (257, 1, 258)),
 )
 def test_complete_rational_place_enumeration_has_independent_factor_checks(
     prime: int, bound: int, expected_count: int
@@ -62,7 +62,8 @@ def test_complete_rational_place_enumeration_has_independent_factor_checks(
         )
         for place in result.places
     ]
-    assert keys == sorted(keys)
+    assert keys == sorted(set(keys))
+    assert result.maximum_degree == bound
     for place in finite:
         assert place.prime_polynomial is not None
         assert place.prime_polynomial.coefficients[-1] == 1
@@ -91,33 +92,8 @@ def test_candidate_envelope_rejects_before_enumeration() -> None:
     )
 
 
-def test_degree_one_candidate_boundary_is_accepted_completely() -> None:
-    result = function_field_rational_places_degree_bounded(_field(257), 1)
-
-    assert len(result.places) == 258
-    assert sum(place.kind == "FINITE" for place in result.places) == 257
-    assert sum(place.kind == "INFINITE" for place in result.places) == 1
-
-
 def test_extension_field_is_rejected_instead_of_partially_enumerated() -> None:
-    from jacobian.catalog.models import OperationDomainValidationError
-    from jacobian.math.function_fields._models import (
-        PrimeFieldRationalFunction,
-    )
-
-    p = 2
-
-    def rational(coefficients: tuple[int, ...]) -> PrimeFieldRationalFunction:
-        return PrimeFieldRationalFunction(
-            numerator=PrimeFieldPolynomial(characteristic=p, coefficients=coefficients),
-            denominator=PrimeFieldPolynomial(characteristic=p, coefficients=(1,)),
-        )
-
-    extension = FiniteFunctionField(
-        characteristic=p,
-        defining_polynomial=(rational((0, 1)), rational((1,)), rational((1,))),
-    )
-
+    extension = artin_schreier_field()
     with pytest.raises(OperationDomainValidationError) as error:
         function_field_rational_places_degree_bounded(extension, 1)
 

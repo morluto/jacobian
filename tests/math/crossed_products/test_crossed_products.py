@@ -54,14 +54,8 @@ def _c2_presentation(
         cosets=("e", "a"),
         identity_coset="e",
         quotient_multiplication=(("e", "a"), ("a", "e")),
-        action_matrices=tuple(
-            tuple(tuple(entry for entry in row) for row in matrix)
-            for matrix in (identity, action)
-        ),
-        cocycle_table=tuple(
-            tuple(tuple(entry for entry in vector) for vector in row)
-            for row in ((zero, zero), (zero, cocycle_square))
-        ),
+        action_matrices=(identity, action),
+        cocycle_table=((zero, zero), (zero, cocycle_square)),
     )
 
 
@@ -221,8 +215,14 @@ def test_left_action_convention_is_noncommutative() -> None:
     first = _element(presentation, {"a": {(1,)}})
     second = _element(presentation, {"a": {(2,)}})
 
-    assert multiply(first, second) == _element(presentation, {"e": {(-1,)}})
+    forward = multiply(first, second)
+    assert forward == _element(presentation, {"e": {(-1,)}})
     assert multiply(second, first) == _element(presentation, {"e": {(1,)}})
+    claim = CrossedProductMultiplyResult(left=first, right=second, product=forward)
+    assert verify_multiply(claim)
+    assert not verify_multiply(
+        claim.model_copy(update={"left": second, "right": first})
+    )
 
 
 def test_modular_convolution_cancels_to_parent_bound_zero() -> None:
@@ -284,63 +284,32 @@ def test_gardam_one_symbol_mutation_breaks_identity() -> None:
     assert multiply(inverse, mutated) != identity
 
 
-def test_wire_result_is_structural_and_preserves_the_operand_presentation() -> None:
+def test_gardam_result_binds_operands_and_verifies_after_decode() -> None:
     alpha, inverse, identity = _gardam_elements()
     result = compute_product(CrossedProductMultiplyRequest(left=alpha, right=inverse))
-    assert result.product == identity
+    assert (result.left, result.right, result.product) == (alpha, inverse, identity)
+    replayed = CrossedProductMultiplyResult.model_validate_json(
+        result.model_dump_json()
+    )
+    assert replayed == result
+    assert verify_multiply(replayed)
 
     payload = result.model_dump(mode="json")
     payload["product"]["terms"][0]["exponents"] = ["1", "0", "0"]
     claim = CrossedProductMultiplyResult.model_validate_json(
         encode_strict_json(payload)
     )
-    assert claim.left == alpha
-    assert claim.right == inverse
+    assert (claim.left, claim.right) == (alpha, inverse)
     assert claim.product != identity
     assert not verify_multiply(claim)
 
-
-def test_compute_product_binds_fresh_kernel_output() -> None:
-    alpha, inverse, identity = _gardam_elements()
-
-    result = compute_product(CrossedProductMultiplyRequest(left=alpha, right=inverse))
-
-    assert result.product == identity
-    assert (result.left, result.right) == (alpha, inverse)
-
-
-def test_deserialized_result_can_be_verified_explicitly() -> None:
-    alpha, inverse, identity = _gardam_elements()
-    payload = compute_product(
-        CrossedProductMultiplyRequest(left=alpha, right=inverse)
-    ).model_dump(mode="json")
-
-    replayed = CrossedProductMultiplyResult.model_validate_json(
-        encode_strict_json(payload)
-    )
-
-    assert replayed.product == identity
-    assert verify_multiply(replayed)
-
-
-def test_deserialized_parent_mismatches_are_verified_after_structural_decode() -> None:
-    alpha, inverse, _ = _gardam_elements()
-    result = compute_product(CrossedProductMultiplyRequest(left=alpha, right=inverse))
-    foreign = _gardam_presentation().model_dump(mode="json")
-    foreign["characteristic"] = 3
-    payload = result.model_dump(mode="json")
-    payload["right"]["presentation"] = foreign
-    claim = CrossedProductMultiplyResult.model_validate_json(
-        encode_strict_json(payload)
-    )
-    assert not verify_multiply(claim)
-
-    payload = result.model_dump(mode="json")
-    payload["product"]["presentation"] = foreign
-    claim = CrossedProductMultiplyResult.model_validate_json(
-        encode_strict_json(payload)
-    )
-    assert not verify_multiply(claim)
+    for component in ("left", "right", "product"):
+        payload = result.model_dump(mode="json")
+        payload[component]["presentation"]["characteristic"] = 3
+        claim = CrossedProductMultiplyResult.model_validate_json(
+            encode_strict_json(payload)
+        )
+        assert not verify_multiply(claim), component
 
 
 def test_element_requires_unique_canonical_coset_and_exponent_order() -> None:
@@ -513,12 +482,9 @@ def test_request_rejects_predicted_exponent_growth_before_expansion() -> None:
     assert exc_info.value.errors()[0]["type"] == "crossed_product.exponent_growth_bound"
 
 
-def test_owner_declares_only_the_admitted_atomic_operation() -> None:
-    assert {tool.operation_id for tool in TOOLS} == {"crossed_product.multiply.compute"}
-
-
 def test_published_example_is_valid_and_runs() -> None:
     (tool,) = TOOLS
+    assert tool.operation_id == "crossed_product.multiply.compute"
     (invocation_example,) = tool.examples
     request = tool.request_type.model_validate_json(
         encode_strict_json(invocation_example.input)

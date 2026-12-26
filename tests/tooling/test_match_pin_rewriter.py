@@ -14,10 +14,10 @@ would drop those siblings and change what the test exercises.
 
 from __future__ import annotations
 
-import inspect
 import json
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 
@@ -129,9 +129,25 @@ def test_merge_record_preserves_codeless_member() -> None:
     assert merged["code"] is None
 
 
-def test_recorder_refuses_multiple_validation_errors() -> None:
+type Records = dict[str, dict[str, object]]
+
+
+@pytest.fixture
+def recorded(monkeypatch: pytest.MonkeyPatch) -> Iterator[Records]:
+    original_raises = pytest.raises
     import tools.match_recorder as recorder
 
+    assert pytest.raises is original_raises
+    monkeypatch.setattr(recorder, "RECORD", {})
+    recorder.pytest_configure(None)
+    try:
+        yield recorder.RECORD
+    finally:
+        recorder.pytest_unconfigure(None)
+        assert pytest.raises is original_raises
+
+
+def test_recorder_refuses_multiple_validation_errors(recorded: Records) -> None:
     class MultipleErrorsError(ValueError):
         def errors(self) -> list[dict[str, str]]:
             return [
@@ -139,124 +155,82 @@ def test_recorder_refuses_multiple_validation_errors() -> None:
                 {"type": "specific.later", "loc": "later"},
             ]
 
-    original_raises = pytest.raises
-    recorder.pytest_configure(None)
-    try:
-        expected_line = sys._getframe().f_lineno + 1
-        with pytest.raises(MultipleErrorsError, match="later field"):
-            raise MultipleErrorsError("later field failed")
-        key = f"tests/tooling/test_match_pin_rewriter.py:{expected_line}"
-        assert recorder.RECORD[key]["code"] is None
-    finally:
-        recorder.pytest_unconfigure(None)
-    assert pytest.raises is original_raises
+    expected_line = sys._getframe().f_lineno + 1
+    with pytest.raises(MultipleErrorsError, match="later field"):
+        raise MultipleErrorsError("later field failed")
+    key = f"tests/tooling/test_match_pin_rewriter.py:{expected_line}"
+    assert recorded[key]["code"] is None
 
 
-def test_recorder_does_not_record_exception_rejected_by_match() -> None:
+class CodedError(ValueError):
+    def errors(self) -> list[dict[str, str]]:
+        return [{"type": "owner.specific"}]
+
+
+@pytest.mark.parametrize(
+    ("exception", "failure"),
+    [
+        (CodedError("different text"), AssertionError),
+        (TypeError("wrong class"), TypeError),
+    ],
+)
+def test_recorder_ignores_rejected_exception(
+    recorded: Records, exception: Exception, failure: type[Exception]
+) -> None:
+    expected_line = sys._getframe().f_lineno + 2
+    with pytest.raises(failure):  # noqa: SIM117
+        with pytest.raises(CodedError, match="expected text"):
+            raise exception
+    assert f"tests/tooling/test_match_pin_rewriter.py:{expected_line}" not in recorded
+
+
+def test_recorder_supported_raises_forms(recorded: Records) -> None:
     import tools.match_recorder as recorder
 
-    class CodedError(ValueError):
-        def errors(self) -> list[dict[str, str]]:
-            return [{"type": "owner.specific"}]
-
-    original_raises = pytest.raises
-    recorder.pytest_configure(None)
-    try:
-        expected_line = sys._getframe().f_lineno + 2
-        with pytest.raises(AssertionError):  # noqa: SIM117
-            with pytest.raises(CodedError, match="expected text"):
-                raise CodedError("different text")
-        key = f"tests/tooling/test_match_pin_rewriter.py:{expected_line}"
-        assert key not in recorder.RECORD
-    finally:
-        recorder.pytest_unconfigure(None)
-    assert pytest.raises is original_raises
-
-
-def test_recorder_does_not_record_exception_rejected_by_type() -> None:
-    import tools.match_recorder as recorder
-
-    class CodedError(ValueError):
-        def errors(self) -> list[dict[str, str]]:
-            return [{"type": "owner.specific"}]
-
-    original_raises = pytest.raises
-    recorder.pytest_configure(None)
-    try:
-        expected_line = sys._getframe().f_lineno + 2
-        with pytest.raises(TypeError):  # noqa: SIM117
-            with pytest.raises(CodedError, match="detail"):
-                raise TypeError("wrong exception class")
-        key = f"tests/tooling/test_match_pin_rewriter.py:{expected_line}"
-        assert key not in recorder.RECORD
-    finally:
-        recorder.pytest_unconfigure(None)
-    assert pytest.raises is original_raises
-
-
-def test_recorder_import_and_supported_raises_forms() -> None:
-    import tools.match_recorder as recorder
-
-    original_raises = pytest.raises
-    assert pytest.raises is original_raises
-    recorder.pytest_configure(None)
     installed_raises = pytest.raises
     recorder.pytest_configure(None)
     assert pytest.raises is installed_raises
-    try:
-        info = pytest.raises(ValueError, int, "not an integer")  # noqa: RUF061
-        assert isinstance(info.value, ValueError)
-        if "check" in inspect.signature(original_raises).parameters:
-            with pytest.raises(check=lambda exc: isinstance(exc, ValueError)):
-                int("still not an integer")
-        expected_line = sys._getframe().f_lineno + 1
-        with pytest.raises(ValueError, match="invalid literal"):
-            int("not an integer")
-        assert f"tests/tooling/test_match_pin_rewriter.py:{expected_line}" in (
-            recorder.RECORD
-        )
-    finally:
-        recorder.pytest_unconfigure(None)
-    assert pytest.raises is original_raises
+    info = pytest.raises(ValueError, int, "not an integer")  # noqa: RUF061
+    assert isinstance(info.value, ValueError)
+    expected_line = sys._getframe().f_lineno + 1
+    with pytest.raises(ValueError, match="invalid literal"):
+        int("not an integer")
+    assert f"tests/tooling/test_match_pin_rewriter.py:{expected_line}" in recorded
 
 
-def test_recorder_serializes_compiled_match_patterns() -> None:
-    import tools.match_recorder as recorder
-
-    original_raises = pytest.raises
-    recorder.pytest_configure(None)
-    try:
-        expected_line = sys._getframe().f_lineno + 1
-        with pytest.raises(ValueError, match=re.compile("compiled match", re.I)):
-            raise ValueError("compiled match")
-        key = f"tests/tooling/test_match_pin_rewriter.py:{expected_line}"
-        record = recorder.RECORD[key]
-        assert record["match"] == json.dumps(
-            {
-                "pattern": "compiled match",
-                "flags": re.compile("compiled match", re.I).flags,
-            },
-            sort_keys=True,
-        )
-        json.dumps(record)
-    finally:
-        recorder.pytest_unconfigure(None)
-    assert pytest.raises is original_raises
+def test_recorder_serializes_compiled_match_patterns(recorded: Records) -> None:
+    expected_line = sys._getframe().f_lineno + 1
+    with pytest.raises(ValueError, match=re.compile("compiled match", re.I)):
+        raise ValueError("compiled match")
+    key = f"tests/tooling/test_match_pin_rewriter.py:{expected_line}"
+    record = recorded[key]
+    assert record["match"] == json.dumps(
+        {
+            "pattern": "compiled match",
+            "flags": re.compile("compiled match", re.I).flags,
+        },
+        sort_keys=True,
+    )
+    json.dumps(record)
 
 
-def test_recorder_preserves_check_only_base_exception_semantics() -> None:
-    import tools.match_recorder as recorder
-
-    original_raises = pytest.raises
-    if "check" not in inspect.signature(original_raises).parameters:
-        pytest.skip("pytest.raises(check=...) requires pytest 8.4 or newer")
-    recorder.pytest_configure(None)
-    try:
-        with pytest.raises(check=lambda exc: isinstance(exc, SystemExit)):
-            raise SystemExit(7)
-    finally:
-        recorder.pytest_unconfigure(None)
-    assert pytest.raises is original_raises
+@pytest.mark.skipif(
+    pytest.version_tuple[:2] < (8, 4), reason="check requires pytest 8.4"
+)
+@pytest.mark.parametrize("exception", [ValueError("detail"), SystemExit(7)])
+def test_recorder_preserves_check_only_semantics(
+    recorded: Records, exception: BaseException
+) -> None:
+    expected_line = sys._getframe().f_lineno + 1
+    with pytest.raises(check=lambda exc: exc is exception):
+        raise exception
+    assert (
+        recorded[f"tests/tooling/test_match_pin_rewriter.py:{expected_line}"]["cls"]
+        == type(exception).__name__
+    )
+    with pytest.raises(AssertionError):  # noqa: SIM117
+        with pytest.raises(check=lambda exc: exc is not exception):
+            raise exception
 
 
 def test_recorder_clears_old_output_once_before_recording(

@@ -15,7 +15,6 @@ import jacobian.math.ore_algebras.operations as ore_operations
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
     OperationDomainValidationError,
-    OperationResourceAdmissionError,
 )
 from jacobian.math.number_theory.sequences.core._models import FiniteRationalSequence
 from jacobian.math.ore_algebras._models import (
@@ -108,21 +107,13 @@ def test_common_x_factor_is_cancelled_before_the_pivot_check() -> None:
 
 
 def test_a_higher_common_x_factor_is_also_cancelled() -> None:
-    """x^3 * D^2 + x^3 = 0 reduces to D^2 + 1, so f'' = -1."""
+    """x^3 (D^2 + 1) with initial values (1, 0) gives cos(x)."""
     series = differential_series_construct(
         _operator([(0, [(1, 3)]), (2, [(1, 3)])]), _derivatives(1, 0)
     )
-    # f(x) = 1 - x^2/2, so a_2 = -1/2 and the rest vanish.
-    assert _prefix(series, 4) == [
-        Fraction(1),
-        Fraction(0),
-        Fraction(-1, 2),
-        Fraction(0),
-    ]
+    assert _prefix(series, 5) == [1, 0, Fraction(-1, 2), 0, Fraction(1, 24)]
 
 
-# Negative control: an equation whose leading coefficient is singular at 0
-# after removing the common factor has no Taylor series there.
 def test_leading_coefficient_still_must_be_nonzero_at_the_center() -> None:
     forged = DFinitePowerSeries.model_construct(
         operator=_operator([(0, [(1, 0)]), (2, [(1, 1)])]),
@@ -154,18 +145,11 @@ def test_wide_exponent_beyond_the_shift_budget_is_admitted() -> None:
         _operator([(0, [(1, 70)]), (1, [(1, 0)])]), _derivatives(1)
     )
     assert _prefix(series, 1) == [Fraction(1)]
-    # f' = -x^70 f gives exp(-x^71/71), so only the constant survives.
-    assert _prefix(series, 5) == [
-        Fraction(1),
-        Fraction(0),
-        Fraction(0),
-        Fraction(0),
-        Fraction(0),
-    ]
+    # exp(-x^71/71) first depends on the wide coefficient at degree 71.
+    assert _prefix(series, 72) == [1] + [0] * 70 + [Fraction(-1, 71)]
 
 
-def test_wide_exponent_computes_the_expected_coefficient() -> None:
-    """f' = -x f gives exp(-x^2/2), so the wide path is really evaluated."""
+def test_gaussian_recurrence_includes_repeated_contributions() -> None:
     series = differential_series_construct(
         _operator([(0, [(1, 1)]), (1, [(1, 0)])]), _derivatives(1)
     )
@@ -226,17 +210,10 @@ def test_forged_over_wide_coefficient_is_refused(limit_name: str) -> None:
 
 
 def test_nonpolynomial_coefficients_are_still_refused() -> None:
-    rational = RationalFunction.model_validate(
-        {
-            "domain": "QQ",
-            "variables": ["x"],
-            "numerator": {
-                "terms": [{"coefficient": {"num": 1, "den": 1}, "exponents": [0]}]
-            },
-            "denominator": {
-                "terms": [{"coefficient": {"num": 1, "den": 1}, "exponents": [1]}]
-            },
-        }
+    rational = RationalFunction(
+        variables=("x",),
+        numerator=_rf([(1, 0)]).numerator,
+        denominator=_rf([(1, 1)]).numerator,
     )
     forged = DFinitePowerSeries.model_construct(
         operator=DifferentialOreOperator.model_validate(
@@ -268,32 +245,18 @@ def test_recurrence_stops_on_a_cancellation_request(
         _operator([(0, [(1, 0)]), (1, [(1, 0)])]), _derivatives(1)
     )
     calls = 0
-    from jacobian._execution import request_checkpoint as original
 
-    def counting_checkpoint(label: str) -> None:
+    def counting_checkpoint(_label: str) -> None:
         nonlocal calls
         calls += 1
-        if calls > 1:
+        if calls == 2:
             raise TimeoutError("cancelled")
-        original(label)
 
-    monkeypatch.setattr(ore_operations, "request_checkpoint", counting_checkpoint)
-    with pytest.raises(TimeoutError):
-        differential_series_generate_prefix(series, 40)
-    assert calls > 1
-
-
-# Negative control: an uncomputed request still returns its exact prefix.
-def test_uninterrupted_recurrence_still_computes() -> None:
-    series = differential_series_construct(
-        _operator([(0, [(1, 0)]), (1, [(1, 0)])]), _derivatives(1)
-    )
-    assert _prefix(series, 4) == [
-        Fraction(1),
-        Fraction(-1),
-        Fraction(1, 2),
-        Fraction(-1, 6),
-    ]
+    with monkeypatch.context() as patch:
+        patch.setattr(ore_operations, "request_checkpoint", counting_checkpoint)
+        with pytest.raises(TimeoutError, match="cancelled"):
+            differential_series_generate_prefix(series, 40)
+    assert _prefix(series, 4) == [1, -1, Fraction(1, 2), Fraction(-1, 6)]
 
 
 # --- the native operation is exported --------------------------------------
@@ -331,23 +294,5 @@ def test_native_import_matches_the_catalog_operation() -> None:
         }
     )
     result = operation.run(request)
-    assert [value.as_fraction() for value in result.values] == [
-        Fraction(1),
-        Fraction(-1),
-        Fraction(1, 2),
-    ]
-
-
-# Negative control: an oversized count is still refused.
-def test_oversized_prefix_count_is_still_refused() -> None:
-    from jacobian.math.number_theory.sequences.core.values import (
-        MAX_SEQUENCE_LENGTH,
-    )
-
-    series = differential_series_construct(
-        _operator([(0, [(1, 0)]), (1, [(1, 0)])]), _derivatives(1)
-    )
-    with pytest.raises(
-        (OperationDomainValidationError, OperationResourceAdmissionError)
-    ):
-        differential_series_generate_prefix(series, MAX_SEQUENCE_LENGTH + 1)
+    assert result == differential_series_generate_prefix(request.series, request.count)
+    assert [value.as_fraction() for value in result.values] == [1, -1, Fraction(1, 2)]

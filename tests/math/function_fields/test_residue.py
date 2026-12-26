@@ -1,17 +1,16 @@
 """Residue maps for rational function fields, checked by quotient arithmetic."""
 
 import pytest
+from tests.math.function_fields._examples import binary_ratio
 from tests.math.function_fields._examples import mod_five_ratio as _rf
 from tests.math.function_fields._examples import rational_field as _field
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.finite_fields.values import FiniteFieldPresentation
 from jacobian.math.function_fields._models import (
-    FiniteFunctionField,
     FiniteFunctionFieldElement,
     FunctionFieldPlace,
     PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
 )
 from jacobian.math.function_fields.operations import (
     function_field_place_residue,
@@ -48,21 +47,17 @@ def test_finite_residue_is_exact_reduction_in_irreducible_quotient() -> None:
     )
     # z^2 = -z - 1 in GF(5)[z]/(z^2+z+1).
     assert result.residue.coordinates == (4, 4)
+    # z^3 = 1, so the inverse of z is also z^2.
+    assert function_field_place_residue(
+        place, _element((1,), (0, 1))
+    ).residue.coordinates == (4, 4)
 
 
 def test_cubic_place_residue_uses_exact_extension_field_coordinates() -> None:
     # x^3 + x + 1 is irreducible over GF(2). In its quotient, z^3 = z + 1,
     # hence z^5 = z^2 + z + 1. The residue carrier must retain all three
     # power-basis coordinates and the exact place modulus.
-    field = FiniteFunctionField(
-        characteristic=2,
-        defining_polynomial=(
-            PrimeFieldRationalFunction(
-                numerator=PrimeFieldPolynomial(characteristic=2, coefficients=(1,)),
-                denominator=PrimeFieldPolynomial(characteristic=2, coefficients=(1,)),
-            ),
-        ),
-    )
+    field = _field(2)
     place = FunctionFieldPlace(
         field=field,
         kind="FINITE",
@@ -72,15 +67,7 @@ def test_cubic_place_residue_uses_exact_extension_field_coordinates() -> None:
         degree=3,
     )
     x_to_fifth = FiniteFunctionFieldElement(
-        field=field,
-        coordinates=(
-            PrimeFieldRationalFunction(
-                numerator=PrimeFieldPolynomial(
-                    characteristic=2, coefficients=(0, 0, 0, 0, 0, 1)
-                ),
-                denominator=PrimeFieldPolynomial(characteristic=2, coefficients=(1,)),
-            ),
-        ),
+        field=field, coordinates=(binary_ratio((0, 0, 0, 0, 0, 1)),)
     )
 
     assert function_field_place_valuation(place, x_to_fifth) == 0
@@ -109,17 +96,10 @@ def test_infinite_residue_of_regular_functions() -> None:
         infinity, _element((3,))
     ).residue.coordinates == (3,)
 
-
-def test_zero_element_has_zero_residue_at_every_place() -> None:
-    zero = _element((0,))
-    at_x = function_field_place_residue(_finite_place((0, 1)), zero)
-    assert at_x.residue.coordinates == (0,)
-    at_shifted = function_field_place_residue(_finite_place((2, 1)), zero)
-    assert at_shifted.residue.coordinates == (0,)
-    at_infinity = function_field_place_residue(
-        FunctionFieldPlace(field=_field(), kind="INFINITE", degree=1), zero
-    )
-    assert at_infinity.residue.coordinates == (0,)
+    # Equal degrees give the ratio of leading coefficients, 3/2 = 4.
+    assert function_field_place_residue(
+        infinity, _element((1, 3), (1, 2))
+    ).residue.coordinates == (4,)
 
 
 def test_residue_detects_zero_before_the_valuation_routine(
@@ -136,8 +116,13 @@ def test_residue_detects_zero_before_the_valuation_routine(
     # Patch the consumer's imported alias so every call made by the residue
     # operation is observable, even though the routine lives in another module.
     monkeypatch.setattr(operations, "place_valuation_of_rational_function", forbidden)
-    result = function_field_place_residue(_finite_place((0, 1)), _element((0,)))
-    assert result.residue.coordinates == (0,)
+    zero = _element((0,))
+    for place in (
+        _finite_place((0, 1)),
+        _finite_place((2, 1)),
+        FunctionFieldPlace(field=_field(), kind="INFINITE", degree=1),
+    ):
+        assert function_field_place_residue(place, zero).residue.coordinates == (0,)
 
 
 def test_residue_rejects_a_pole() -> None:

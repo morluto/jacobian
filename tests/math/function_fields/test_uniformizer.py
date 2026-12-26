@@ -21,59 +21,34 @@ def _place(coefficients: tuple[int, ...]) -> FunctionFieldPlace:
     )
 
 
-def _independent_remainder(
-    dividend: tuple[int, ...], divisor: tuple[int, ...], p: int
-) -> tuple[int, ...]:
-    """Naive coefficient elimination, independent of the operation kernel."""
-    remainder = list(dividend)
-    while len(remainder) >= len(divisor):
-        while len(remainder) > 1 and remainder[-1] == 0:
-            remainder.pop()
-        if len(remainder) < len(divisor):
-            break
-        shift = len(remainder) - len(divisor)
-        scale = remainder[-1] * pow(divisor[-1], -1, p) % p
-        for i, coefficient in enumerate(divisor):
-            remainder[shift + i] = (remainder[shift + i] - scale * coefficient) % p
-    while len(remainder) > 1 and remainder[-1] == 0:
-        remainder.pop()
-    return tuple(remainder)
-
-
-def _independent_order(poly: tuple[int, ...], q: tuple[int, ...], p: int) -> int:
+def _order(poly: tuple[int, ...], q: tuple[int, ...]) -> int:
+    # Independent long division by a known monic polynomial over GF(5).
+    assert any(poly)
     order = 0
-    value = poly
-    while value != (0,) and _independent_remainder(value, q, p) == (0,):
-        # Exact quotient via coefficient elimination on the monic divisor.
-        quotient = [0] * (len(value) - len(q) + 1)
-        work = list(value)
-        while len(work) >= len(q):
-            while len(work) > 1 and work[-1] == 0:
-                work.pop()
-            if len(work) < len(q):
-                break
-            shift = len(work) - len(q)
-            scale = work[-1] * pow(q[-1], -1, p) % p
-            quotient[shift] = scale
+    while len(poly) >= len(q):
+        work = list(poly)
+        quotient = [0] * (len(poly) - len(q) + 1)
+        for shift in reversed(range(len(quotient))):
+            scale = quotient[shift] = work[shift + len(q) - 1]
             for i, coefficient in enumerate(q):
-                work[shift + i] = (work[shift + i] - scale * coefficient) % p
-        while len(quotient) > 1 and quotient[-1] == 0:
-            quotient.pop()
-        value = tuple(quotient)
+                work[shift + i] = (work[shift + i] - scale * coefficient) % 5
+        if any(work):
+            break
         order += 1
+        poly = tuple(quotient)
     return order
 
 
-@pytest.mark.parametrize("coefficients", [(2, 2), (4, 0, 2)])
+@pytest.mark.parametrize("coefficients,q", [((2, 2), (1, 1)), ((4, 0, 2), (2, 0, 1))])
 def test_finite_uniformizer_has_independent_q_adic_order_one(
     coefficients: tuple[int, ...],
+    q: tuple[int, ...],
 ) -> None:
     result = function_field_place_uniformizer(_place(coefficients))
-    assert result.place.prime_polynomial is not None
-    q = result.place.prime_polynomial.coefficients
+    assert result.place == _place(q)
     rational = result.uniformizer.coordinates[0]
-    assert _independent_order(rational.numerator.coefficients, q, 5) == 1
-    assert _independent_order(rational.denominator.coefficients, q, 5) == 0
+    assert _order(rational.numerator.coefficients, q) == 1
+    assert _order(rational.denominator.coefficients, q) == 0
 
 
 def test_infinite_uniformizer_has_degree_difference_one() -> None:
@@ -82,10 +57,7 @@ def test_infinite_uniformizer_has_degree_difference_one() -> None:
     rational = result.uniformizer.coordinates[0]
     assert rational.numerator.coefficients == (1,)
     assert rational.denominator.coefficients == (0, 1)
-    assert (
-        len(rational.denominator.coefficients) - len(rational.numerator.coefficients)
-        == 1
-    )
+    assert result.place == place
 
 
 def test_reducible_polynomial_is_not_a_place() -> None:

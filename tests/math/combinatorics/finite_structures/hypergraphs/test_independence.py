@@ -294,7 +294,7 @@ def test_singleton_edges_forbid_their_vertices() -> None:
     assert result.incumbent_vertices == ("a", "c")
 
 
-def test_one_three_edge_differs_from_clique_expansion_independence() -> None:
+def test_one_triple_has_a_repeatable_optimal_pair_bound_to_its_source() -> None:
     source = FiniteHypergraph.model_validate(
         {"vertices": ["a", "b", "c"], "edges": [["triple", ["c", "a", "b"]]]}
     )
@@ -302,6 +302,19 @@ def test_one_three_edge_differs_from_clique_expansion_independence() -> None:
     assert result.independence_number == 2
     assert set(result.incumbent_vertices) < set(source.edges[0][1])
     assert len(result.incumbent_vertices) == 2
+    # All three pairs are optimal. A star has a unique largest witness and
+    # cannot expose nondeterministic selection between equally good answers.
+    payload = result.model_dump(mode="json")
+    assert _compute(source).model_dump(mode="json") == payload
+    assert HypergraphIndependenceResult.model_validate(payload) == result
+
+    payload["hypergraph"]["edges"] = []
+    with pytest.raises(ValidationError, match="upper bound failed"):
+        HypergraphIndependenceResult.model_validate_json(json.dumps(payload))
+    forged = result.model_copy(
+        update={"hypergraph": FiniteHypergraph.model_validate(payload["hypergraph"])}
+    )
+    assert not verify_independence_number(forged)
 
 
 def test_isolated_vertices_remain_available_to_the_incumbent() -> None:
@@ -396,23 +409,6 @@ def test_all_three_vertex_hypergraphs_match_exhaustive_search() -> None:
         result = _compute(source)
         assert result.status == "EXACT"
         assert result.independence_number == len(_brute_force_witness(source))
-
-
-def test_result_verifier_rejects_a_forged_source() -> None:
-    result = _compute(
-        {
-            "vertices": ["a", "b", "c"],
-            "edges": [["triple", ["a", "b", "c"]]],
-        }
-    )
-    payload = result.model_dump(mode="json")
-    payload["hypergraph"]["edges"] = []
-    with pytest.raises(ValidationError, match="upper bound failed"):
-        HypergraphIndependenceResult.model_validate_json(json.dumps(payload))
-    forged = result.model_copy(
-        update={"hypergraph": FiniteHypergraph.model_validate(payload["hypergraph"])}
-    )
-    assert not verify_independence_number(forged)
 
 
 def test_wire_independence_bounds_match_every_three_vertex_hypergraph() -> None:
@@ -536,19 +532,6 @@ def test_solver_call_limit_returns_only_sound_partial_bounds() -> None:
     assert not result.wall_budget_exhausted
 
 
-def test_produced_result_reparses_structurally() -> None:
-    result = _compute(
-        {
-            "vertices": ["a", "b", "c"],
-            "edges": [["triple", ["a", "b", "c"]]],
-        }
-    )
-    restored = HypergraphIndependenceResult.model_validate(
-        result.model_dump(mode="json")
-    )
-    assert restored == result
-
-
 def test_large_relabelled_cyclic_triples_retain_their_optimum() -> None:
     order = 99
     labels = tuple(f"v{i:03}" for i in range(order))
@@ -581,9 +564,7 @@ def test_produced_exact_result_meets_the_queried_threshold() -> None:
     result = _compute(source)
     assert result.status == "EXACT"
     assert result.independence_number == 2
-    assert len(result.incumbent_vertices) >= 2
-    brute_force = _brute_force_witness(result.hypergraph)
-    assert result.independence_number == len(brute_force)
+    assert result.incumbent_vertices == ("a", "b")
 
 
 def test_pair_edge_k25_establishes_exact_one_within_budget() -> None:
@@ -602,8 +583,7 @@ def test_pair_edge_k25_establishes_exact_one_within_budget() -> None:
     assert result.independence_number == 1
     assert result.lower_bound == result.upper_bound == 1
     assert result.termination_reason == "OPTIMUM_ESTABLISHED"
-    assert result.solver_calls <= MAX_HYPERGRAPH_INDEPENDENCE_SOLVER_CALLS
-    assert result.solver_calls == 4
+    assert result.solver_calls == 4 <= MAX_HYPERGRAPH_INDEPENDENCE_SOLVER_CALLS
 
 
 def test_binary_search_refines_sat_lower_bound_to_exact() -> None:
@@ -615,16 +595,7 @@ def test_binary_search_refines_sat_lower_bound_to_exact() -> None:
     )
     result = _compute(source)
     assert result.status == "EXACT"
+    assert set(result.incumbent_vertices) == {"a", "b", "d"}
     assert result.independence_number == len(_brute_force_witness(source)) == 3
     assert result.lower_bound == result.upper_bound == 3
     assert result.termination_reason == "OPTIMUM_ESTABLISHED"
-
-
-def test_backend_witness_choice_is_repeatable() -> None:
-    source = {
-        "vertices": ["a", "b", "c", "d"],
-        "edges": [["ab", ["a", "b"]], ["ac", ["a", "c"]], ["ad", ["a", "d"]]],
-    }
-    first = _compute(source)
-    second = _compute(source)
-    assert first.model_dump(mode="json") == second.model_dump(mode="json")

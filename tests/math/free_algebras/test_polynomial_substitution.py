@@ -16,7 +16,11 @@ from jacobian.math.free_algebras._models import (
     FreeAlgebraPolynomialSubstitutionRequest,
 )
 from jacobian.math.free_algebras._tools import TOOLS
-from jacobian.math.free_algebras.operations import multiply, substitute_polynomial
+from jacobian.math.free_algebras.operations import (
+    compose_polynomial_homomorphisms,
+    multiply,
+    substitute_polynomial,
+)
 
 OPERATION_ID = "free_algebra.polynomial.substitute.compute"
 
@@ -103,25 +107,12 @@ def test_substitution_preserves_products_and_composes() -> None:
     p = _polynomial(("x", "y"), {("x",): 1, ("y",): -1})
     q = _polynomial(("x", "y"), {("y", "x"): 1, (): 2})
 
-    # Multiplicativity is checked against the existing independent product kernel.
+    image_p = substitute_polynomial(first, p)
     image_product = substitute_polynomial(first, multiply(p, q).product)
-    product_images = multiply(
-        substitute_polynomial(first, p),
-        substitute_polynomial(first, q),
-    ).product
-    assert _coefficients(image_product) == _coefficients(product_images)
+    assert image_product == multiply(image_p, substitute_polynomial(first, q)).product
 
-    composed_images = tuple(
-        substitute_polynomial(second, image) for image in first.images
-    )
-    composed = FreeAlgebraPolynomialHomomorphism(
-        source_alphabet=first.source_alphabet,
-        target_alphabet=second.target_alphabet,
-        images=composed_images,
-    )
-    sequential = substitute_polynomial(second, substitute_polynomial(first, p))
-    direct = substitute_polynomial(composed, p)
-    assert _coefficients(sequential) == _coefficients(direct)
+    composed = compose_polynomial_homomorphisms(first, second)
+    assert substitute_polynomial(second, image_p) == substitute_polynomial(composed, p)
 
 
 def test_source_and_target_alphabets_are_bound() -> None:
@@ -157,10 +148,10 @@ def test_expansion_work_is_admitted_before_cartesian_expansion() -> None:
     assert exc_info.value.errors()[0]["type"] == "free_algebra.substitution_work_budget"
 
 
-def test_catalog_declaration_example_declares_a_usable_substitution() -> None:
+def test_catalog_substitution_annihilates_xy_and_preserves_the_target_unit() -> None:
     declaration = next(tool for tool in TOOLS if tool.operation_id == OPERATION_ID)
-    assert declaration.examples
+    assert declaration.request_type is FreeAlgebraPolynomialSubstitutionRequest
     request = FreeAlgebraPolynomialSubstitutionRequest.model_validate_json(
         encode_strict_json(declaration.examples[0].input), strict=True
     )
-    assert request.polynomial.alphabet == request.substitution.source_alphabet
+    assert declaration.run(request) == _polynomial(("a", "b"), {(): 1})

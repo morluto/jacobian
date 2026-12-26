@@ -151,11 +151,8 @@ def test_aggregate_growth_is_preflighted_before_any_image_expansion(
         target,
         tuple({(target[0],) * 11: 1, (target[0],) * 10: 1} for _ in middle),
     )
-    calls = 0
 
     def unexpected_expansion(*args: object, **kwargs: object) -> NoReturn:
-        nonlocal calls
-        calls += 1
         raise AssertionError("expansion started before aggregate admission")
 
     monkeypatch.setattr(
@@ -166,7 +163,6 @@ def test_aggregate_growth_is_preflighted_before_any_image_expansion(
     assert (
         exc_info.value.errors()[0]["type"] == "free_algebra.substitution_output_cells"
     )
-    assert calls == 0
 
 
 def test_composition_request_json_and_catalog_result_round_trip() -> None:
@@ -181,4 +177,4 @@ def test_composition_request_json_and_catalog_result_round_trip() -> None:
         encode_strict_json(result.model_dump(mode="json")), strict=True
     )
     assert restored == result
-    assert _coefficients(restored.images[0]) == {("a",): Fraction(3)}
+    assert restored == _map(("x",), ("a",), ({("a",): 3},))

@@ -8,7 +8,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import pytest
-from tests.process._results import CANCELLED, TIMED_OUT, completed_process
+from tests.support.worker_results import CANCELLED, TIMED_OUT, completed_process
 
 from jacobian import process as process_runtime
 from jacobian._execution import (

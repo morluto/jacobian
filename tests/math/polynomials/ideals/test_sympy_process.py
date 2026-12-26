@@ -6,30 +6,10 @@ import json
 from typing import Any
 
 import pytest
+from tests.support.worker_results import completed_process
 
 from jacobian.math.polynomials.ideals import _sympy_process
 from jacobian.process import BoundedProcessResult
-
-
-def _completed(
-    *,
-    stdout: bytes = b"",
-    stderr: bytes = b"",
-    returncode: int | None = 0,
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-    timed_out: bool = False,
-    cancelled: bool = False,
-) -> BoundedProcessResult:
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-        cancelled=cancelled,
-    )
 
 
 def _success_for_request(input_bytes: bytes) -> bytes:
@@ -49,7 +29,7 @@ def test_success_response_is_bound_to_the_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def run(*args: Any, **kwargs: Any) -> BoundedProcessResult:
-        return _completed(stdout=_success_for_request(kwargs["input_bytes"]))
+        return completed_process(stdout=_success_for_request(kwargs["input_bytes"]))
 
     monkeypatch.setattr(_sympy_process, "run_bounded_process", run)
     assert _sympy_process._run_sympy_kernel({"mode": "probe"}, 1)["value"] == 1
@@ -58,25 +38,33 @@ def test_success_response_is_bound_to_the_request(
 @pytest.mark.parametrize(
     ("result", "error", "message"),
     [
-        (_completed(timed_out=True), _sympy_process._SympyKernelTimeoutError, None),
-        (_completed(cancelled=True), _sympy_process._SympyKernelCancelledError, None),
         (
-            _completed(stdout_exceeded=True),
+            completed_process(timed_out=True),
+            _sympy_process._SympyKernelTimeoutError,
+            None,
+        ),
+        (
+            completed_process(cancelled=True),
+            _sympy_process._SympyKernelCancelledError,
+            None,
+        ),
+        (
+            completed_process(stdout_exceeded=True),
             _sympy_process._SympyKernelError,
             "result channel",
         ),
         (
-            _completed(stderr_exceeded=True),
+            completed_process(stderr_exceeded=True),
             _sympy_process._SympyKernelError,
             "diagnostic channel",
         ),
         (
-            _completed(returncode=2, stdout=b"{}", stderr=b"crashed"),
+            completed_process(returncode=2, stdout=b"{}", stderr=b"crashed"),
             _sympy_process._SympyKernelError,
             "crashed",
         ),
         (
-            _completed(stdout=b"[]"),
+            completed_process(stdout=b"[]"),
             _sympy_process._SympyKernelError,
             "must be an object",
         ),
@@ -110,7 +98,7 @@ def test_response_digest_mismatch_is_rejected(
     monkeypatch.setattr(
         _sympy_process,
         "run_bounded_process",
-        lambda *args, **kwargs: _completed(stdout=response),
+        lambda *args, **kwargs: completed_process(stdout=response),
     )
     with pytest.raises(_sympy_process._SympyKernelError, match="not bound"):
         _sympy_process._run_sympy_kernel({"mode": "probe"}, 1)

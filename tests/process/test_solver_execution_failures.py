@@ -4,6 +4,7 @@ import importlib
 from typing import Any, Never
 
 import pytest
+from tests.support.worker_results import completed_process
 
 from jacobian._execution import (
     OperationBackendError,
@@ -14,29 +15,6 @@ from jacobian._execution import (
 from jacobian._worker_protocol import encode_worker_result_frame
 from jacobian.catalog.catalog import Catalog
 from jacobian.process import BoundedProcessResult
-
-
-def _completed(
-    *,
-    returncode: int | None = 0,
-    stdout: bytes = b"",
-    stderr: bytes = b"",
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-    timed_out: bool = False,
-    cancelled: bool = False,
-) -> BoundedProcessResult:
-    """Name the operational state instead of positional result booleans."""
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-        cancelled=cancelled,
-    )
-
 
 OWNERS = [
     ("sat.solve", "jacobian.math.logic._sat"),
@@ -91,25 +69,37 @@ def test_startup_failure_raises(
 
 @pytest.mark.parametrize(("operation_id", "module"), OWNERS)
 @pytest.mark.parametrize(
-    ("changes", "expected"),
+    ("completed", "expected"),
     [
-        ({"returncode": 2}, OperationBackendError),
-        ({"stdout_exceeded": True}, OperationResourceExhaustedError),
-        ({"stderr_exceeded": True}, OperationResourceExhaustedError),
-        ({"stdout": b"not JSON"}, OperationBackendError),
-        ({"stdout": b'{"invalid":"result"}'}, OperationBackendError),
-        ({"cancelled": True, "timed_out": True}, OperationExecutionCancelledError),
-        ({"timed_out": True, "stdout_exceeded": True}, OperationExecutionTimeoutError),
+        (completed_process(returncode=2, stdout=b"{}"), OperationBackendError),
         (
-            {
-                "stdout": b'{"kind":"execution_error","stage":"operation_execution","resource":"memory"}\n'
-            },
+            completed_process(stdout_exceeded=True, stdout=b"{}"),
             OperationResourceExhaustedError,
         ),
         (
-            {
-                "stdout": b'{"kind":"execution_error","stage":"operation_execution","resource":"forged"}\n'
-            },
+            completed_process(stderr_exceeded=True, stdout=b"{}"),
+            OperationResourceExhaustedError,
+        ),
+        (completed_process(stdout=b"not JSON"), OperationBackendError),
+        (completed_process(stdout=b'{"invalid":"result"}'), OperationBackendError),
+        (
+            completed_process(cancelled=True, timed_out=True, stdout=b"{}"),
+            OperationExecutionCancelledError,
+        ),
+        (
+            completed_process(timed_out=True, stdout_exceeded=True, stdout=b"{}"),
+            OperationExecutionTimeoutError,
+        ),
+        (
+            completed_process(
+                stdout=b'{"kind":"execution_error","stage":"operation_execution","resource":"memory"}\n'
+            ),
+            OperationResourceExhaustedError,
+        ),
+        (
+            completed_process(
+                stdout=b'{"kind":"execution_error","stage":"operation_execution","resource":"forged"}\n'
+            ),
             OperationBackendError,
         ),
     ],
@@ -118,25 +108,16 @@ def test_worker_failure_matrix(
     monkeypatch: pytest.MonkeyPatch,
     operation_id: str,
     module: str,
-    changes: dict[str, Any],
+    completed: BoundedProcessResult,
     expected: type[Exception],
 ) -> None:
     operation = Catalog.open().operation(operation_id)
     assert operation is not None
     request = operation.request_type.model_validate(operation.examples[0].input)
-    values: dict[str, Any] = {
-        "returncode": 0,
-        "stdout": b"{}",
-        "stderr": b"",
-        "stdout_exceeded": False,
-        "stderr_exceeded": False,
-        "timed_out": False,
-    }
-    values.update(changes)
     monkeypatch.setattr(
         importlib.import_module(module),
         "run_bounded_process",
-        lambda *args, **kwargs: BoundedProcessResult(**values),
+        lambda *args, **kwargs: completed,
     )
     with pytest.raises(expected):
         operation.run(request)
@@ -159,7 +140,7 @@ def test_decode_cannot_finish_after_parent_deadline(
 
     def complete(*args: object, **kwargs: object) -> BoundedProcessResult:
         clock[0] += 1000
-        return _completed(stdout=b"{}")
+        return completed_process(stdout=b"{}")
 
     monkeypatch.setattr(owner, "run_bounded_process", complete)
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
@@ -245,7 +226,7 @@ def test_hypergraph_preserves_unspent_dispatch_allowance(
 
     def complete(*args: object, **kwargs: Any) -> BoundedProcessResult:
         recorded.update(kwargs)
-        return _completed(stdout=encode_worker_result_frame(projection))
+        return completed_process(stdout=encode_worker_result_frame(projection))
 
     monkeypatch.setattr(owner, "run_bounded_process", complete)
     monkeypatch.setattr(time, "monotonic", lambda: 106.0)
@@ -276,7 +257,7 @@ def test_hypergraph_error_decoding_preserves_parent_deadline(
         now[0] = 111.0
         return response
 
-    completed = _completed(
+    completed = completed_process(
         stdout=(
             b'{"kind":"execution_error","stage":"operation_execution","resource":"work"}\n'
         )

@@ -7,6 +7,7 @@ from typing import Any, cast
 import networkx as nx
 import pytest
 import z3
+from tests.support.worker_results import TIMED_OUT, completed_process
 
 from jacobian._execution import OperationExecutionTimeoutError
 from jacobian._worker_protocol import (
@@ -38,28 +39,6 @@ from jacobian.process import (
 def _graph() -> SimpleUndirectedGraph:
     return SimpleUndirectedGraph(
         vertices=("a", "b", "c"), edges=(("a", "b"), ("b", "c"))
-    )
-
-
-def _completed(
-    *,
-    returncode: int | None = 0,
-    stdout: bytes = b"",
-    stderr: bytes = b"",
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-    timed_out: bool = False,
-    cancelled: bool = False,
-) -> BoundedProcessResult:
-    """Name the operational state instead of repeating result fields."""
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-        cancelled=cancelled,
     )
 
 
@@ -209,7 +188,7 @@ def test_graph_optimization_worker_binds_encoding_and_solving_to_one_envelope(
     def complete_worker(*args: object, **kwargs: object) -> BoundedProcessResult:
         recorded["args"] = args
         recorded.update(kwargs)
-        return _completed(
+        return completed_process(
             stdout=encode_worker_result_frame(expected.model_dump(mode="json"))
         )
 
@@ -235,7 +214,7 @@ def test_graph_optimization_worker_failure_cannot_claim_an_optimum(
     monkeypatch.setattr(
         _finite_optimization,
         "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(returncode=None, timed_out=True),
+        lambda *_args, **_kwargs: TIMED_OUT,
     )
 
     with pytest.raises(OperationExecutionTimeoutError):

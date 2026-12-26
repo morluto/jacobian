@@ -6,6 +6,7 @@ from threading import Event
 from typing import Any
 
 import pytest
+from tests.support.worker_results import TIMED_OUT, completed_process
 
 from jacobian._execution import (
     OperationExecutionCancelledError,
@@ -21,29 +22,6 @@ from jacobian.math.graphs.optimization._coloring_models import (
 )
 from jacobian.math.graphs.optimization._models import GraphOptimizationRequest
 from jacobian.math.graphs.values import SimpleUndirectedGraph
-from jacobian.process import BoundedProcessResult
-
-
-def _completed(
-    *,
-    returncode: int | None = 0,
-    stdout: bytes = b"",
-    stderr: bytes = b"",
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-    timed_out: bool = False,
-    cancelled: bool = False,
-) -> BoundedProcessResult:
-    """Name the operational state instead of repeating result fields."""
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-        cancelled=cancelled,
-    )
 
 
 @pytest.mark.parametrize("kind", ["chromatic", "clique"])
@@ -81,7 +59,7 @@ def test_control_expiry_after_real_response_validation(
         result_model = type(expected)
         payload = expected.model_dump(mode="json")
         execute = module._clique_execute
-    response = _completed(stdout=encode_worker_result_frame(payload))
+    response = completed_process(stdout=encode_worker_result_frame(payload))
     monkeypatch.setattr(module, "run_bounded_process", lambda *a, **_kwargs: response)
     now = [0.0]
     event = Event()
@@ -195,7 +173,7 @@ def test_hypergraph_worker_timeout_is_not_solver_error(
     monkeypatch.setattr(
         module,
         "run_bounded_process",
-        lambda *a, **_kwargs: _completed(returncode=None, timed_out=True),
+        lambda *a, **_kwargs: TIMED_OUT,
     )
     with pytest.raises(OperationExecutionTimeoutError):
         module.solve_independence_number(
@@ -253,7 +231,7 @@ def test_expiry_during_finite_graph_witness_check_precedes_invalid_witness(
     monkeypatch.setattr(
         module,
         "run_bounded_process",
-        lambda *a, **_kwargs: _completed(
+        lambda *a, **_kwargs: completed_process(
             stdout=encode_worker_result_frame(expected.model_dump(mode="json"))
         ),
     )

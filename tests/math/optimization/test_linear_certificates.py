@@ -18,7 +18,7 @@ from jacobian.math.optimization._models import StandardFormRationalLinearProgram
 def standard_program(
     rows: list[list[int]], rhs: list[int], objective: list[int]
 ) -> StandardFormRationalLinearProgram:
-    return StandardFormRationalLinearProgram.model_validate_json(
+    program = StandardFormRationalLinearProgram.model_validate_json(
         json.dumps(
             {
                 "variables": [f"x{i}" for i in range(len(objective))],
@@ -28,9 +28,15 @@ def standard_program(
             }
         )
     )
+    assert [[v.as_fraction() for v in row] for row in program.coefficients] == rows
+    assert [v.as_fraction() for v in program.objective] == objective
+    assert [v.as_fraction() for v in program.rhs] == rhs
+    return program
 
 
-def assert_standard_certificate(program: StandardFormRationalLinearProgram) -> str:
+def assert_standard_certificate(
+    program: StandardFormRationalLinearProgram, *, expected_objective: int | None = None
+) -> str:
     result = linear_program(program)
     rows = [[v.as_fraction() for v in row] for row in program.coefficients]
     rhs = [v.as_fraction() for v in program.rhs]
@@ -54,6 +60,8 @@ def assert_standard_certificate(program: StandardFormRationalLinearProgram) -> s
         result.primal_objective is not None
         and result.primal_objective.as_fraction() == objective
     )
+    if expected_objective is not None:
+        assert objective == expected_objective
     if result.status == "UNBOUNDED":
         assert result.recession_direction is not None
         ray = [v.as_fraction() for v in result.recession_direction]
@@ -132,30 +140,19 @@ def test_cover_row_order_preserves_exact_optimum(order: tuple[int, ...]) -> None
     )
 
 
+def _standard_cover() -> StandardFormRationalLinearProgram:
+    return standard_program(
+        [[-1, -1, 1, 0, 0], [-1, 0, 0, 1, 0], [0, -1, 0, 0, 1]],
+        [-1, -1, -1],
+        [1, 1, 0, 0, 0],
+    )
+
+
 def test_standard_cover_has_valid_objective_two_certificate() -> None:
-    rows = [[-1, -1, 1, 0, 0], [-1, 0, 0, 1, 0], [0, -1, 0, 0, 1]]
-    program = StandardFormRationalLinearProgram.model_validate_json(
-        json.dumps(
-            {
-                "variables": [f"x{i}" for i in range(5)],
-                "objective": [q(1), q(1), q(0), q(0), q(0)],
-                "coefficients": [[q(a) for a in row] for row in rows],
-                "rhs": [q(-1)] * 3,
-            }
-        )
+    assert (
+        assert_standard_certificate(_standard_cover(), expected_objective=2)
+        == "OPTIMAL"
     )
-    result = linear_program(program)
-    assert result.status == "OPTIMAL"
-    assert result.primal_candidate is not None and result.dual_candidate is not None
-    x = [v.as_fraction() for v in result.primal_candidate]
-    y = [v.as_fraction() for v in result.dual_candidate]
-    assert min(x) >= 0
-    assert [sum(a * b for a, b in zip(row, x, strict=True)) for row in rows] == [-1] * 3
-    assert all(
-        sum(row[j] * v for row, v in zip(rows, y, strict=True)) <= int(j < 2)
-        for j in range(5)
-    )
-    assert x[0] + x[1] == -sum(y) == Fraction(2)
 
 
 def test_pinned_sympy_matrix_lp_defect() -> None:
@@ -293,21 +290,19 @@ def test_invalid_backend_negative_candidates_cannot_cross_trusted_boundary() -> 
     )
 
     # The actual invalid Farkas candidate from #3194 has negative A^T y.
-    p = standard_program(
-        [[-1, -1, 1, 0, 0], [-1, 0, 0, 1, 0], [0, -1, 0, 0, 1]],
-        [-1, -1, -1],
-        [1, 1, 0, 0, 0],
-    )
     with pytest.raises(RuntimeError, match="produced no mathematical result"):
-        _certify_infeasible(p, (Fraction(0), Fraction(1), Fraction(0)), 100)
+        _certify_infeasible(
+            _standard_cover(), (Fraction(0), Fraction(1), Fraction(0)), 100
+        )
     # Nonnegative improving directions still need Ad=0; homogeneous improving
     # vectors still need nonnegativity; and a ray alone needs a feasible point.
-    p = standard_program([[1, -1]], [1], [-1, 0])
-    for point, ray in [
-        ((1, 0), (1, 0)),
-        ((1, 0), (1, -1)),
-        ((0, 0), (1, 1)),
-        ((1, 0), (0, 0)),
+    difference = standard_program([[1, -1]], [1], [-1, 0])
+    total = standard_program([[1, 1]], [1], [-1, 0])
+    for p, point, ray in [
+        (difference, (1, 0), (1, 0)),
+        (total, (1, 0), (1, -1)),  # Ad=0, c.d=-1 but the second entry is negative.
+        (difference, (0, 0), (1, 1)),
+        (difference, (1, 0), (0, 0)),
     ]:
         with pytest.raises(RuntimeError, match="produced no mathematical result"):
             _certify_point(

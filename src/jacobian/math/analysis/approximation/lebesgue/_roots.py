@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import groupby
 
 from sympy import Poly, Rational, Symbol
 
@@ -86,9 +87,20 @@ def factor_roots(polynomial: Poly, bits: int) -> tuple[tuple[Root, Poly, int], .
     return tuple(result)
 
 
-def refine(root: Root, polynomial: Poly, bits: int) -> Root:
-    a, b = polynomial.intervals(eps=Rational(1, 2**bits))[root.value.real_root_index][0]
-    return Root(root.value, interval(Fraction(a), Fraction(b)))
+def _refine_roots(
+    candidates: tuple[tuple[Root, Poly, int], ...], bits: int
+) -> tuple[tuple[Root, Poly, int], ...]:
+    # factor_roots emits consecutive roots of each factor. Filtering preserves
+    # that order, but a surviving root keeps its index among *all* real roots.
+    refined = []
+    for factor, group in groupby(candidates, key=lambda entry: entry[1]):
+        request_checkpoint("during exact Lebesgue root refinement")
+        intervals = factor.intervals(eps=Rational(1, 2**bits))
+        for root, _, multiplicity in group:
+            a, b = intervals[root.value.real_root_index][0]
+            current = Root(root.value, interval(Fraction(a), Fraction(b)))
+            refined.append((current, factor, multiplicity))
+    return tuple(refined)
 
 
 def critical_points(
@@ -156,9 +168,6 @@ def critical_points(
                     "admitted critical-value separation did not resolve an image"
                 )
             bits = min(2 * bits, refinement_bits)
-            root = refine(root, factor, bits)
-            candidates = tuple(
-                (refine(image, image_factor, bits), image_factor, exponent)
-                for image, image_factor, exponent in candidates
-            )
+            root = _refine_roots(((root, factor, multiplicity),), bits)[0][0]
+            candidates = _refine_roots(candidates, bits)
     return tuple(result)

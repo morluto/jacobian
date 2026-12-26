@@ -2,9 +2,10 @@
 
 import time
 from fractions import Fraction
+from math import prod
 
 import pytest
-from sympy import Expr, Poly, Rational, Symbol, expand
+from sympy import Expr, Poly, Rational, Symbol
 
 from jacobian._exact import CanonicalRational
 from jacobian._execution import (
@@ -44,6 +45,12 @@ def expression(polynomial: RationalPolynomial) -> Expr:
     )
 
 
+def _round_trip(result: LebesgueIntervalProfile) -> None:
+    assert (
+        LebesgueIntervalProfile.model_validate_json(result.model_dump_json()) == result
+    )
+
+
 def test_complete_three_node_fixture() -> None:
     request = source((-1, 0, 1), -1, 1)
     result = lebesgue_interval_profile(request)
@@ -61,14 +68,18 @@ def test_complete_three_node_fixture() -> None:
         for c in result.cells
     )
     assert [len(c.critical_points) for c in result.cells] == [1, 1]
-    assert (
-        LebesgueIntervalProfile.model_validate_json(result.model_dump_json()) == result
-    )
+    _round_trip(result)
 
 
 @pytest.mark.parametrize(
     "nodes,lower,upper",
-    [((3,), -5, 7), ((-1, 1), -1, 1), ((-1, 1), Fraction(-1, 3), Fraction(1, 2))],
+    [
+        ((0,), -(10**2000), 10**2000),
+        ((3,), -5, 7),
+        ((-1, 1), -1, 1),
+        ((-1, 1), Fraction(-1, 3), Fraction(1, 2)),
+    ],
+    ids=["large-endpoints", "one-node", "linear", "subinterval"],
 )
 def test_constant_intervals_retain_entire_maximum_locus(
     nodes: tuple[int, ...], lower: int | Fraction, upper: int | Fraction
@@ -79,6 +90,7 @@ def test_constant_intervals_retain_entire_maximum_locus(
     assert result.maximizing_points == ()
     assert result.maximizing_intervals == (request.interval,)
     assert all(c.constant_on_cell and not c.critical_points for c in result.cells)
+    _round_trip(result)
 
 
 def test_subinterval_and_singleton_do_not_require_all_nodes() -> None:
@@ -103,25 +115,16 @@ def test_irrational_critical_values_and_affine_invariance() -> None:
     assert len(original.maximizing_points) == 2
     x = Symbol("x")
     for cell in original.cells:
-        derivative = Poly(expression(cell.polynomial), x).diff()
+        polynomial = Poly(expression(cell.polynomial), x)
+        derivative = polynomial.diff()
         a, b = cell.interval.lower.as_fraction(), cell.interval.upper.as_fraction()
-        assert derivative.count_roots(
-            Rational(a.numerator, a.denominator), Rational(b.numerator, b.denominator)
-        ) == len(cell.critical_points)
+        count = derivative.count_roots(Rational(a), Rational(b))
+        assert count == len(cell.critical_points)
         for critical in cell.critical_points:
             minimal = Poly.from_list(critical.point.polynomial, x)
             assert derivative.rem(minimal).is_zero
             value_polynomial = Poly.from_list(critical.value.polynomial, x)
-            assert (
-                Poly(
-                    expand(
-                        value_polynomial.as_expr().subs(x, expression(cell.polynomial))
-                    ),
-                    x,
-                )
-                .rem(minimal)
-                .is_zero
-            )
+            assert value_polynomial.compose(polynomial).rem(minimal).is_zero
 
 
 def test_32_node_exterior_query_remains_accepted() -> None:
@@ -129,14 +132,13 @@ def test_32_node_exterior_query_remains_accepted() -> None:
     assert len(result.cells) == 1
     assert not result.cells[0].critical_points
     assert result.maximizing_points[0].polynomial == (1, -33)
+
     # Independently evaluate product-defined cardinal polynomials at the maximum.
-    expected = Fraction(0)
-    for i in range(32):
-        value = Fraction(1)
-        for j in range(32):
-            if i != j:
-                value *= Fraction(33 - j, i - j)
-        expected += abs(value)
+    def cardinal(i: int) -> Fraction:
+        factors = (Fraction(33 - j, i - j) for j in range(32) if i != j)
+        return prod(factors, start=Fraction(1))
+
+    expected = sum((abs(cardinal(i)) for i in range(32)), Fraction())
     assert result.maximum.polynomial == (expected.denominator, -expected.numerator)
 
 
@@ -151,23 +153,21 @@ def test_inherited_deadline_is_not_replaced() -> None:
 def test_sixteen_node_complete_profile_remains_accepted() -> None:
     result = lebesgue_interval_profile(source(tuple(range(16)), 0, 15))
     assert len(result.cells) == 15
-    assert all(len(cell.critical_points) == 1 for cell in result.cells)
-    assert len(result.maximizing_points) == 2
-    assert result.maximum.real_root_index >= 0
-    assert (
-        LebesgueIntervalProfile.model_validate_json(result.model_dump_json()) == result
+    for cell in result.cells:
+        (critical,) = cell.critical_points
+        assert cell.maximum == critical.value
+        assert cell.maximizing_points == (critical.point,)
+        # Index in the full factor, even after discarding other candidates.
+        left = critical.value_isolating_interval.lower.as_fraction()
+        if critical.value_isolating_interval.interval_type == "OPEN":
+            factor = Poly.from_list(critical.value.polynomial, Symbol("x"))
+            index = factor.count_roots(sup=Rational(left))
+            assert index == critical.value.real_root_index
+    assert result.maximizing_points == (
+        result.cells[0].critical_points[0].point,
+        result.cells[-1].critical_points[0].point,
     )
-
-
-def test_constant_query_retains_large_rational_endpoints() -> None:
-    endpoint = 10**2000
-    request = source((0,), -endpoint, endpoint)
-    result = lebesgue_interval_profile(request)
-    assert result.maximizing_intervals == (request.interval,)
-    assert result.maximum.polynomial == (1, -1)
-    assert (
-        LebesgueIntervalProfile.model_validate_json(result.model_dump_json()) == result
-    )
+    _round_trip(result)
 
 
 def test_rational_endpoints_are_not_capped_by_algebraic_height() -> None:
@@ -175,9 +175,7 @@ def test_rational_endpoints_are_not_capped_by_algebraic_height() -> None:
         source((-1, 0, 1), Fraction(1, 2), Fraction(1, 2) + Fraction(1, 10**2000))
     )
     assert result.cells
-    assert (
-        LebesgueIntervalProfile.model_validate_json(result.model_dump_json()) == result
-    )
+    _round_trip(result)
 
 
 def test_unrepresentable_interior_degree_rejects_before_basis_expansion(

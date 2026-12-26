@@ -60,13 +60,10 @@ def test_catalog_schemas_distinguish_accepted_input_from_emitted_output() -> Non
 def test_builtin_snapshot_reuses_compilation_without_sharing_mutable_schemas(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    catalog = Catalog.open()
-    first = catalog.snapshot()
-    first_descriptor = next(
-        item
-        for item in first.operations
-        if item.operation_id == "matrix.determinant.compute"
-    )
+    determinant = Catalog.open().operation("matrix.determinant.compute")
+    assert determinant is not None
+    catalog = Catalog((determinant,))
+    (first_descriptor,) = catalog.snapshot().operations
     first_descriptor.input_schema["properties"]["tampered"] = True
 
     def fail_descriptor(*_args: object) -> None:
@@ -74,13 +71,7 @@ def test_builtin_snapshot_reuses_compilation_without_sharing_mutable_schemas(
 
     monkeypatch.setattr(catalog_module, "_descriptor", fail_descriptor)
 
-    second = catalog.snapshot()
-    second_descriptor = next(
-        item
-        for item in second.operations
-        if item.operation_id == "matrix.determinant.compute"
-    )
-
+    (second_descriptor,) = catalog.snapshot().operations
     assert "tampered" not in second_descriptor.input_schema["properties"]
     assert second_descriptor is not first_descriptor
 
@@ -194,8 +185,13 @@ def test_explicit_binary_profile_remains_the_published_code_profile() -> None:
 
 
 def test_compact_discovery_matches_full_descriptor_discovery() -> None:
+    from jacobian.catalog.builtins import BUILTIN_TOOLS
+
     catalog = Catalog.open()
     descriptors = catalog.snapshot().operations
+    assert tuple(item.operation_id for item in descriptors) == tuple(
+        tool.operation_id for tool in BUILTIN_TOOLS
+    )
     request = OperationMatchRequest(need="matrix determinant", limit=2)
     expected = match_operations(descriptors, request)
     assert catalog.match(request) == expected

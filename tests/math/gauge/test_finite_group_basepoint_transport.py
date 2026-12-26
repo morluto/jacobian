@@ -5,6 +5,7 @@ from itertools import permutations
 import pytest
 
 from jacobian.catalog.models import (
+    MathTools,
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
@@ -103,6 +104,17 @@ def test_nonabelian_transport_is_exact_conjugation_and_composes_after_json() -> 
         request.field, request.loop, request.connector
     )
 
+    tools: MathTools = TOOLS
+    tool = next(
+        tool
+        for tool in tools
+        if tool.operation_id == "lattice_gauge.finite_group.basepoint_transport.compute"
+    )
+    assert (
+        tool.run(tool.request_type.model_validate_json(request.model_dump_json()))
+        == result
+    )
+
     p = (0, 2, 1)
     q = (1, 0, 2)
     source_holonomy = _compose(_compose(p, q), (0, 1, 2))
@@ -192,9 +204,7 @@ def test_transported_path_admits_exactly_256_steps_and_rejects_above() -> None:
         field,
         loop,
         OrientedGaugePath(
-            steps=tuple(
-                GaugePathStep(edge_id="loop", forward=True) for _ in range(127)
-            ),
+            steps=(GaugePathStep(edge_id="loop", forward=True),) * 127,
             basepoint="v",
         ),
     )
@@ -205,21 +215,12 @@ def test_transported_path_admits_exactly_256_steps_and_rejects_above() -> None:
             field,
             loop,
             OrientedGaugePath(
-                steps=tuple(
-                    GaugePathStep(edge_id="loop", forward=True) for _ in range(128)
-                ),
+                steps=(GaugePathStep(edge_id="loop", forward=True),) * 128,
                 basepoint="v",
             ),
         )
     assert error.value.errors()[0]["type"] == (
         "lattice_gauge.finite_group.basepoint_path_bound"
-    )
-
-
-def test_catalog_publishes_the_basepoint_transport_operation() -> None:
-    assert any(
-        tool.operation_id == "lattice_gauge.finite_group.basepoint_transport.compute"
-        for tool in TOOLS
     )
 
 

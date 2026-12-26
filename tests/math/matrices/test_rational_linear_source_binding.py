@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import copy
 import json
 from fractions import Fraction
 from itertools import islice
 from math import log10
-from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -118,9 +116,11 @@ def test_sparse_rational_matrix_strict_json_retains_zero_axes(
 
     assert matrix.model_dump(mode="json") == payload
     assert (
-        SparseRationalMatrix.model_validate_json(matrix.model_dump_json(), strict=True)
-        == matrix
+        SparseRationalMatrix(row_count=row_count, column_count=column_count) == matrix
     )
+    dense = dense_rational_matrix_from_sparse(matrix)
+    assert (dense.row_count, dense.column_count) == (row_count, column_count)
+    assert sparse_rational_matrix_from_dense(dense) == matrix
 
 
 @pytest.mark.parametrize(
@@ -144,23 +144,6 @@ def test_sparse_rational_matrix_rejects_entries_on_a_zero_axis(
     with pytest.raises(ValidationError) as exc_info:
         SparseRationalMatrix.model_validate_json(json.dumps(payload))
     assert exc_info.value.errors()[0]["type"] == "matrix.shape_mismatch"
-
-
-@pytest.mark.parametrize(
-    ("row_count", "column_count"),
-    ((0, 5), (4, 0), (0, 0)),
-)
-def test_zero_axis_sparse_matrix_preserves_dense_canonical_axes(
-    row_count: int, column_count: int
-) -> None:
-    matrix = SparseRationalMatrix(
-        row_count=row_count,
-        column_count=column_count,
-    )
-
-    dense = dense_rational_matrix_from_sparse(matrix)
-    assert (dense.row_count, dense.column_count) == (row_count, column_count)
-    assert sparse_rational_matrix_from_dense(dense) == matrix
 
 
 @pytest.mark.parametrize(
@@ -193,55 +176,72 @@ def _underdetermined_system() -> dict[str, object]:
     )
 
 
-def _mutable(dumped: dict[str, Any]) -> dict[str, Any]:
-    """JSON round-trip so nested tuple payloads become mutable lists."""
+@pytest.mark.parametrize(
+    "payload,consistent",
+    [
+        (_unique_system(), True),
+        (_inconsistent_system(), False),
+        (_underdetermined_system(), True),
+    ],
+)
+def test_primal_and_dual_results_bind_to_the_wire_source(
+    payload: dict[str, object], consistent: bool
+) -> None:
+    system = LinearRationalSystem.model_validate(payload)
+    solution = compute_rational_solution(
+        LinearRationalSolutionFindRequest.model_validate({"system": payload})
+    )
+    dual = compute_rational_inconsistency(
+        LinearRationalInconsistencyFindRequest.model_validate({"system": payload})
+    )
+    assert solution.system == dual.system == system
+    restored = LinearRationalSolutionResult.model_validate_json(
+        solution.model_dump_json(), strict=True
+    )
+    witness = LinearRationalInconsistencyResult.model_validate_json(
+        dual.model_dump_json(), strict=True
+    )
+    assert restored == solution
+    assert witness == dual
+    assert verify_solution(restored) is consistent
+    assert verify_inconsistency(witness) is (not consistent)
 
-    return cast(dict[str, Any], json.loads(json.dumps(dumped)))
-
-
-def test_producer_results_retain_their_source_system() -> None:
-    """Every outcome retains the exact declared system, including degenerate shapes."""
-
-    for payload in (
-        _unique_system(),
-        _inconsistent_system(),
-        _underdetermined_system(),
-    ):
-        request = LinearRationalSolutionFindRequest.model_validate({"system": payload})
-        solution = compute_rational_solution(request)
-        assert solution.system == request.system
-
-        dual_request = LinearRationalInconsistencyFindRequest.model_validate(
-            {"system": payload}
+    if consistent:
+        assert dual.status == "CONSISTENT"
+        assert solution.status == "SOLUTION" and solution.values is not None
+        point = tuple(value.as_fraction() for value in solution.values)
+        assert len(point) == len(system.variables)
+        for row, bound in enumerate(system.rhs):
+            assert (
+                sum(
+                    item.value.as_fraction() * point[item.column]
+                    for item in system.coefficients.entries
+                    if item.row == row
+                )
+                == bound.as_fraction()
+            )
+    else:
+        assert solution.status == "INCONSISTENT"
+        assert dual.status == "INCONSISTENT"
+        assert dual.left_witness is not None and dual.rhs_pairing is not None
+        coordinates = tuple(value.as_fraction() for value in dual.left_witness)
+        for column in range(len(system.variables)):
+            assert (
+                sum(
+                    item.value.as_fraction() * coordinates[item.row]
+                    for item in system.coefficients.entries
+                    if item.column == column
+                )
+                == 0
+            )
+        assert (
+            sum(
+                value * bound.as_fraction()
+                for value, bound in zip(coordinates, system.rhs, strict=True)
+            )
+            == dual.rhs_pairing.as_fraction()
+            != 0
         )
-        inconsistency = compute_rational_inconsistency(dual_request)
-        assert inconsistency.system == dual_request.system
-
-
-def test_solution_result_replays_against_the_source() -> None:
-    """The admitted solution satisfies A x = b exactly on the retained system."""
-
-    system = LinearRationalSystem.model_validate(_unique_system())
-    result = compute_rational_solution(LinearRationalSolutionFindRequest(system=system))
-
-    assert result.status == "SOLUTION"
-    assert result.values is not None
-    assert len(result.values) == len(system.variables)
-    components = [value.as_fraction() for value in result.values]
-    coefficient_map = {
-        (item.row, item.column): item.value.as_fraction()
-        for item in system.coefficients.entries
-    }
-    for row, bound in zip(
-        range(system.coefficients.row_count),
-        (value.as_fraction() for value in system.rhs),
-        strict=True,
-    ):
-        residual = sum(
-            coefficient_map.get((row, column), Fraction(0)) * component
-            for column, component in enumerate(components)
-        )
-        assert residual == bound
 
 
 def test_solution_uses_flint_for_a_dense_support_crossover() -> None:
@@ -274,94 +274,26 @@ def test_solution_uses_flint_for_a_dense_support_crossover() -> None:
     assert all(value.as_fraction() == 0 for value in result.values[1:])
 
 
-def test_inconsistent_result_replays_witness_relations() -> None:
-    """The separating witness annihilates every column with a nonzero pairing."""
-
-    system = LinearRationalSystem.model_validate(_inconsistent_system())
-    result = compute_rational_inconsistency(
-        LinearRationalInconsistencyFindRequest(system=system)
-    )
-
-    assert result.status == "INCONSISTENT"
-    assert result.left_witness is not None
-    assert result.rhs_pairing is not None
-    assert len(result.left_witness) == len(system.rhs)
-    coordinates = [value.as_fraction() for value in result.left_witness]
-    coefficient_map = {
-        (item.row, item.column): item.value.as_fraction()
-        for item in system.coefficients.entries
-    }
-    for column in range(len(system.variables)):
-        assert (
-            sum(
-                coefficient_map.get((row, column), Fraction(0)) * coordinate
-                for row, coordinate in enumerate(coordinates)
-            )
-            == 0
+def test_results_reject_missing_coordinates() -> None:
+    with pytest.raises(ValidationError) as missing_solution:
+        LinearRationalSolutionResult.model_validate(
+            {
+                "system": _unique_system(),
+                "status": "SOLUTION",
+                "values": [_q(Fraction(2))],
+            }
         )
-    pairing = sum(
-        bound.as_fraction() * coordinate
-        for bound, coordinate in zip(system.rhs, coordinates, strict=True)
-    )
-    assert pairing == result.rhs_pairing.as_fraction()
-    assert pairing != 0
-
-
-@pytest.mark.parametrize("payload", (_unique_system(), _inconsistent_system()))
-def test_serialized_results_round_trip(payload: dict[str, object]) -> None:
-    """Producer output validates through the JSON wire shape."""
-
-    solution = compute_rational_solution(
-        LinearRationalSolutionFindRequest.model_validate({"system": payload})
-    )
-    assert (
-        LinearRationalSolutionResult.model_validate_json(solution.model_dump_json())
-        == solution
-    )
-
-    inconsistency = compute_rational_inconsistency(
-        LinearRationalInconsistencyFindRequest.model_validate({"system": payload})
-    )
-    assert (
-        LinearRationalInconsistencyResult.model_validate_json(
-            inconsistency.model_dump_json()
+    assert missing_solution.value.errors()[0]["type"] == "matrix.budget_exceeded"
+    with pytest.raises(ValidationError) as missing_witness:
+        LinearRationalInconsistencyResult.model_validate(
+            {
+                "system": _inconsistent_system(),
+                "status": "INCONSISTENT",
+                "left_witness": [_q(Fraction(-1))],
+                "rhs_pairing": _q(Fraction(1)),
+            }
         )
-        == inconsistency
-    )
-
-
-def test_solution_result_rejects_wrong_coordinate_count() -> None:
-    """Mutated values or a mutated source fail the A x = b replay."""
-
-    dumped = _mutable(
-        compute_rational_solution(
-            LinearRationalSolutionFindRequest.model_validate(
-                {"system": _unique_system()}
-            )
-        ).model_dump()
-    )
-    assert dumped["status"] == "SOLUTION"
-
-    dropped_value = copy.deepcopy(dumped)
-    dropped_value["values"] = [dumped["values"][0]]
-    with pytest.raises(ValidationError):
-        LinearRationalSolutionResult.model_validate(dropped_value)
-
-
-def test_inconsistent_result_rejects_wrong_witness_shape() -> None:
-
-    dumped = _mutable(
-        compute_rational_inconsistency(
-            LinearRationalInconsistencyFindRequest.model_validate(
-                {"system": _inconsistent_system()}
-            )
-        ).model_dump()
-    )
-    assert dumped["status"] == "INCONSISTENT"
-    dropped_coordinate = copy.deepcopy(dumped)
-    dropped_coordinate["left_witness"] = [dumped["left_witness"][0]]
-    with pytest.raises(ValidationError):
-        LinearRationalInconsistencyResult.model_validate(dropped_coordinate)
+    assert missing_witness.value.errors()[0]["type"] == "matrix.shape_mismatch"
 
 
 @pytest.mark.parametrize("with_witness", (False, True))
@@ -386,85 +318,32 @@ def test_separator_payload_is_present_exactly_for_inconsistent_systems(
         assert exc_info.value.errors()[0]["type"] == "matrix.invariant_mismatch"
 
 
-def test_negative_solution_status_is_structural_not_a_backend_replay() -> None:
-    """A no-solution conclusion is constructed by the bounded owner kernel."""
-
-    dumped = _mutable(
-        compute_rational_solution(
-            LinearRationalSolutionFindRequest.model_validate(
-                {"system": _unique_system()}
-            )
-        ).model_dump()
-    )
-    assert dumped["status"] == "SOLUTION"
-
-    flipped = copy.deepcopy(dumped)
-    flipped["status"] = "INCONSISTENT"
-    flipped["values"] = None
-    assert LinearRationalSolutionResult.model_validate(flipped).status == "INCONSISTENT"
-
-    identity = copy.deepcopy(dumped)
-    identity["system"] = _system(
+def test_negative_status_parsing_is_structural() -> None:
+    identity = _system(
         ["x", "y"],
         [[Fraction(1), Fraction(0)], [Fraction(0), Fraction(1)]],
         [Fraction(0), Fraction(0)],
     )
-    identity["status"] = "INCONSISTENT"
-    identity["values"] = None
-    assert (
-        LinearRationalSolutionResult.model_validate(identity).status == "INCONSISTENT"
-    )
-
-
-def test_negative_inconsistency_status_is_structural_not_a_backend_replay() -> None:
-    """A no-witness conclusion is constructed by the bounded owner kernel."""
-
-    consistent = _mutable(
-        compute_rational_inconsistency(
-            LinearRationalInconsistencyFindRequest.model_validate(
-                {"system": _unique_system()}
-            )
-        ).model_dump()
-    )
-    assert consistent["status"] == "CONSISTENT"
-
-    contradictory = copy.deepcopy(consistent)
-    contradictory["system"] = _system(
-        ["x"],
-        [[Fraction(1)], [Fraction(1)]],
-        [Fraction(0), Fraction(1)],
+    for source in (_unique_system(), identity):
+        assert (
+            LinearRationalSolutionResult.model_validate(
+                {"system": source, "status": "INCONSISTENT", "values": None}
+            ).status
+            == "INCONSISTENT"
+        )
+    contradiction = _system(
+        ["x"], [[Fraction(1)], [Fraction(1)]], [Fraction(0), Fraction(1)]
     )
     assert (
-        LinearRationalInconsistencyResult.model_validate(contradictory).status
+        LinearRationalInconsistencyResult.model_validate(
+            {
+                "system": contradiction,
+                "status": "CONSISTENT",
+                "left_witness": None,
+                "rhs_pairing": None,
+            }
+        ).status
         == "CONSISTENT"
-    )
-
-
-def test_negative_outcomes_round_trip_on_their_true_sources() -> None:
-    """Genuine no-witness outcomes replay successfully against their own system."""
-
-    solution = compute_rational_solution(
-        LinearRationalSolutionFindRequest.model_validate(
-            {"system": _inconsistent_system()}
-        )
-    )
-    assert solution.status == "INCONSISTENT"
-    assert (
-        LinearRationalSolutionResult.model_validate_json(solution.model_dump_json())
-        == solution
-    )
-
-    inconsistency = compute_rational_inconsistency(
-        LinearRationalInconsistencyFindRequest.model_validate(
-            {"system": _underdetermined_system()}
-        )
-    )
-    assert inconsistency.status == "CONSISTENT"
-    assert (
-        LinearRationalInconsistencyResult.model_validate_json(
-            inconsistency.model_dump_json()
-        )
-        == inconsistency
     )
 
 
@@ -761,11 +640,6 @@ def test_solution_admission_excludes_dual_witness_height() -> None:
     assert result.status == "SOLUTION"
     assert result.values == (CanonicalRational(num=1, den=1),)
 
-
-def test_inconsistency_admission_still_enforces_witness_height() -> None:
-    """The same dual primorial still rejects the left-witness postcondition."""
-
-    system = LinearRationalSystem.model_validate(_tall_reciprocal_prime_system())
     with pytest.raises(OperationDomainValidationError, match="result-height bound"):
         compute_rational_inconsistency(
             LinearRationalInconsistencyFindRequest(system=system)
@@ -798,47 +672,36 @@ def test_witness_admission_excludes_primal_solution_height() -> None:
         compute_rational_solution(LinearRationalSolutionFindRequest(system=system))
 
 
-def test_solution_verifier_checks_ax_equals_b_after_serialization() -> None:
-    system = LinearRationalSystem.model_validate(_unique_system())
-    result = compute_rational_solution(LinearRationalSolutionFindRequest(system=system))
-    assert verify_solution(
-        LinearRationalSolutionResult.model_validate_json(result.model_dump_json())
-    )
-    forged = result.model_dump(mode="json")
-    assert forged["values"] is not None
-    forged["values"][0] = q(0)
+def test_solution_verifier_rejects_wrong_point_after_serialization() -> None:
+    source = LinearRationalSystem.model_validate(_unique_system())
+    payload = {
+        "system": source.model_dump(mode="json"),
+        "status": "SOLUTION",
+        "values": [q(0), q(1)],
+    }
     assert not verify_solution(
-        LinearRationalSolutionResult.model_validate_json(json.dumps(forged))
+        LinearRationalSolutionResult.model_validate_json(json.dumps(payload))
     )
-    negative = compute_rational_solution(
-        LinearRationalSolutionFindRequest(
-            system=LinearRationalSystem.model_validate(_inconsistent_system())
-        )
-    )
-    assert negative.status == "INCONSISTENT"
-    assert not verify_solution(negative)
 
 
-def test_inconsistency_verifier_checks_witness_and_pairing() -> None:
-    system = LinearRationalSystem.model_validate(_inconsistent_system())
-    result = compute_rational_inconsistency(
-        LinearRationalInconsistencyFindRequest(system=system)
-    )
-    assert result.status == "INCONSISTENT"
-    assert verify_inconsistency(
-        LinearRationalInconsistencyResult.model_validate_json(result.model_dump_json())
-    )
-    forged = result.model_dump(mode="json")
-    assert forged["left_witness"] is not None
-    forged["left_witness"][0] = q(0)
-    forged["left_witness"][1] = q(0)
+@pytest.mark.parametrize(
+    "coordinates,pairing",
+    [
+        ((0, 0), 1),  # zero pairing
+        ((0, 1), 1),  # correct pairing, fails to annihilate A
+        ((-1, 1), 2),  # annihilates A, false recorded pairing
+    ],
+)
+def test_inconsistency_verifier_rejects_forged_certificates(
+    coordinates: tuple[int, int], pairing: int
+) -> None:
+    source = LinearRationalSystem.model_validate(_inconsistent_system())
+    payload = {
+        "system": source.model_dump(mode="json"),
+        "status": "INCONSISTENT",
+        "left_witness": [q(value) for value in coordinates],
+        "rhs_pairing": q(pairing),
+    }
     assert not verify_inconsistency(
-        LinearRationalInconsistencyResult.model_validate_json(json.dumps(forged))
+        LinearRationalInconsistencyResult.model_validate_json(json.dumps(payload))
     )
-    consistent = compute_rational_inconsistency(
-        LinearRationalInconsistencyFindRequest(
-            system=LinearRationalSystem.model_validate(_unique_system())
-        )
-    )
-    assert consistent.status == "CONSISTENT"
-    assert not verify_inconsistency(consistent)

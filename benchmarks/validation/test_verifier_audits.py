@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
+import pytest
 from benchmarks.tooling.verifier_audits import (
     canonical_string_rational_schema_failures,
     formula_string_schema_failures,
@@ -10,33 +12,8 @@ from benchmarks.tooling.verifier_audits import (
     mirror_witness_failures,
     prose_witness_failures,
     unread_hash_witness_failures,
+    verifier_audit_failures,
 )
-
-
-def test_flags_fraction_coprimality_gate(tmp_path: Path) -> None:
-    verifier = tmp_path / "verifier.py"
-    verifier.write_text(
-        "from fractions import Fraction\n"
-        "def parse(value):\n"
-        "    numerator = value['numerator']\n"
-        "    denominator = value['denominator']\n"
-        "    parsed = Fraction(numerator, denominator)\n"
-        "    return parsed if parsed.numerator == numerator else None\n"
-    )
-    failures = fraction_coprimality_failures(verifier)
-    assert failures
-    assert "do not compare Fraction.numerator" in failures[0]
-
-
-def test_allows_normalized_fraction_comparison(tmp_path: Path) -> None:
-    verifier = tmp_path / "verifier.py"
-    verifier.write_text(
-        "from fractions import Fraction\n"
-        "def parse(value):\n"
-        "    parsed = Fraction(value['numerator'], value['denominator'])\n"
-        "    return parsed == Fraction(1, 4)\n"
-    )
-    assert fraction_coprimality_failures(verifier) == []
 
 
 def test_flags_canonical_rational_string_schema(tmp_path: Path) -> None:
@@ -48,52 +25,6 @@ def test_flags_canonical_rational_string_schema(tmp_path: Path) -> None:
     failures = canonical_string_rational_schema_failures(schema)
     assert failures
     assert "structured objects" in failures[0]
-
-
-def test_flags_mirror_result_witness(tmp_path: Path) -> None:
-    verifier = tmp_path / "verifier.py"
-    verifier.write_text(
-        "def evidence_ok(payload, result):\n"
-        "    return set(payload) == {'schema_version', 'task_id', 'result'}"
-        " and payload['result'] == result\n"
-    )
-    failures = mirror_witness_failures(verifier)
-    assert failures
-    assert "mirror submission.result" in failures[0]
-
-
-def test_flags_mirror_result_dict_literal(tmp_path: Path) -> None:
-    verifier = tmp_path / "verifier.py"
-    verifier.write_text(
-        "def evidence_ok(payload, result):\n"
-        "    return payload == {'schema_version': '1', 'task_id': 't', 'result': result}\n"
-    )
-    failures = mirror_witness_failures(verifier)
-    assert failures
-    assert "mirror submission.result" in failures[0]
-
-
-def test_flags_unread_hash_only_witness(tmp_path: Path) -> None:
-    verifier = tmp_path / "verifier.py"
-    verifier.write_text(
-        "from verifier_support import witness_list_is_bound\n"
-        "def check(submission):\n"
-        "    return witness_list_is_bound(submission.get('witness'))\n"
-    )
-    failures = unread_hash_witness_failures(verifier)
-    assert failures
-    assert "semantic evidence read" in failures[0]
-
-
-def test_allows_semantically_read_witness(tmp_path: Path) -> None:
-    verifier = tmp_path / "verifier.py"
-    verifier.write_text(
-        "from verifier_support import read_evidence_json, witness_list_is_bound\n"
-        "def check(submission):\n"
-        "    return witness_list_is_bound(submission.get('witness')) and "
-        "read_evidence_json(submission['witness'][0])\n"
-    )
-    assert unread_hash_witness_failures(verifier) == []
 
 
 def test_flags_formula_string_schema(tmp_path: Path) -> None:
@@ -124,22 +55,87 @@ def test_ignores_witness_path_consts(tmp_path: Path) -> None:
     assert formula_string_schema_failures(schema) == []
 
 
-def test_flags_hidden_expected_math(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("audit", "source", "diagnostic"),
+    [
+        (
+            fraction_coprimality_failures,
+            "def parse(numerator, denominator):\n"
+            "    parsed = Fraction(numerator, denominator)\n"
+            "    return parsed if parsed.numerator == numerator else None",
+            "do not compare Fraction.numerator",
+        ),
+        (
+            fraction_coprimality_failures,
+            "def parse(numerator, denominator):\n"
+            "    return Fraction(numerator, denominator) == Fraction(1, 4)",
+            None,
+        ),
+        (
+            mirror_witness_failures,
+            "set(payload) == {'schema_version', 'task_id', 'result'} and payload['result'] == result",
+            "mirror submission.result",
+        ),
+        (
+            mirror_witness_failures,
+            "payload == {'schema_version': '1', 'task_id': 't', 'result': result}",
+            "mirror submission.result",
+        ),
+        (
+            unread_hash_witness_failures,
+            "witness_list_is_bound(submission.get('witness'))",
+            "semantic evidence read",
+        ),
+        (
+            unread_hash_witness_failures,
+            "witness_list_is_bound(submission.get('witness')) and "
+            "read_evidence_json(submission['witness'][0])",
+            None,
+        ),
+        (
+            hidden_expected_scoring_failures,
+            "def _math(s, x, e):\n    return s['result'] == e['expected_rank']",
+            "frozen input",
+        ),
+        (
+            prose_witness_failures,
+            "'RESULT_JSON:' in text and 'column' in text",
+            "RESULT_JSON",
+        ),
+    ],
+    ids=[
+        "lowest-terms",
+        "normalized",
+        "mirror-set",
+        "mirror-dict",
+        "hash-only",
+        "read",
+        "expected",
+        "prose",
+    ],
+)
+def test_verifier_audit(
+    tmp_path: Path,
+    audit: Callable[[Path], list[str]],
+    source: str,
+    diagnostic: str | None,
+) -> None:
     verifier = tmp_path / "verifier.py"
-    verifier.write_text(
-        "def _math(s, x, e):\n    return s['result'] == e['expected_rank']\n"
-    )
-    failures = hidden_expected_scoring_failures(verifier)
-    assert failures
-    assert "frozen input" in failures[0]
+    verifier.write_text(source, encoding="utf-8")
+    failures = verifier_audit_failures(verifier)
+    assert failures == audit(verifier)
+    if diagnostic is None:
+        assert failures == []
+    else:
+        assert any(diagnostic in failure for failure in failures)
 
 
-def test_flags_prose_result_copy_witness(tmp_path: Path) -> None:
+def test_verifier_audit_reports_bad_source_once_and_rechecks_edits(
+    tmp_path: Path,
+) -> None:
     verifier = tmp_path / "verifier.py"
-    verifier.write_text(
-        "def evidence_ok(text):\n"
-        "    return 'RESULT_JSON:' in text and 'column' in text\n"
-    )
-    failures = prose_witness_failures(verifier)
-    assert failures
-    assert "RESULT_JSON" in failures[0]
+    verifier.write_text("def broken(", encoding="utf-8")
+    (failure,) = verifier_audit_failures(verifier)
+    assert "cannot parse verifier" in failure
+    verifier.write_text("pass", encoding="utf-8")
+    assert verifier_audit_failures(verifier) == []

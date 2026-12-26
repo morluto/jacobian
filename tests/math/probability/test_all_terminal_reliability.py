@@ -66,20 +66,6 @@ def _independent_counts(graph: SimpleUndirectedGraph) -> tuple[int, ...]:
     return tuple(counts)
 
 
-def test_triangle_returns_exact_coefficient_vector_and_probability() -> None:
-    result = all_terminal_reliability(
-        _graph(
-            ("a", "b", "c"),
-            (("a", "b"), ("a", "c"), ("b", "c")),
-        ),
-        Fraction(1, 2),
-    )
-
-    assert result.connected_spanning_subgraph_counts == (0, 0, 3, 1)
-    assert result.reliability_probability.as_fraction() == Fraction(1, 2)
-    assert result.visited_states == 8
-
-
 def test_rosenstock_canale_nine_vertex_profile() -> None:
     # Figure 1 and Appendix B of https://arxiv.org/abs/2212.03912.
     graph = _graph(
@@ -151,6 +137,8 @@ def test_all_terminal_event_differs_from_two_terminal_connectivity() -> None:
     all_terminal = all_terminal_reliability(graph, Fraction(1, 2))
 
     assert two_terminal.connection_probability.as_fraction() == Fraction(5, 8)
+    assert all_terminal.connected_spanning_subgraph_counts == (0, 0, 3, 1)
+    assert all_terminal.visited_states == 8
     assert all_terminal.reliability_probability.as_fraction() == Fraction(1, 2)
 
 
@@ -248,15 +236,18 @@ def test_successful_compute_enumerates_each_edge_subset_once(
 
     monkeypatch.setattr(native_module, "_connected_spanning_subgraph_counts", counted)
     if wire:
-        compute_all_terminal_reliability(
+        counts = compute_all_terminal_reliability(
             AllTerminalReliabilityRequest(
                 graph=graph,
                 open_probability=CanonicalRational(num=1, den=2),
             )
-        )
+        ).connected_spanning_subgraph_counts
     else:
-        all_terminal_reliability(graph, Fraction(1, 2))
+        counts = all_terminal_reliability(
+            graph, Fraction(1, 2)
+        ).connected_spanning_subgraph_counts
 
+    assert counts == (0, 0, 0, 16, 15, 6, 1)
     assert call_count == 1
 
 
@@ -334,22 +325,11 @@ def test_operation_executes_the_twenty_edge_boundary_with_exact_presolve() -> No
     assert result.visited_states < 1 << 20
 
 
-def test_disconnected_twenty_edge_source_is_presolved_without_subset_search() -> None:
-    vertices = tuple(f"v{index:02d}" for index in range(22))
-    graph = _graph(
-        vertices,
-        tuple((vertices[index], vertices[index + 1]) for index in range(20)),
-    )
-
-    result = all_terminal_reliability(graph, Fraction(1, 2))
-
-    assert result.connected_spanning_subgraph_counts == (0,) + (0,) * 20
-    assert result.reliability_probability.as_fraction() == 0
-    assert result.visited_states == 1
-
-
-def test_sparse_large_vertex_carrier_does_not_recurse_through_vertices() -> None:
-    vertices = tuple(f"v{index:05d}" for index in range(12_256))
+@pytest.mark.parametrize("size", [22, 12_256])
+def test_disconnected_twenty_edge_source_is_presolved_without_subset_search(
+    size: int,
+) -> None:
+    vertices = tuple(f"v{index:05d}" for index in range(size))
     graph = _graph(
         vertices,
         tuple((vertices[index], vertices[index + 1]) for index in range(20)),

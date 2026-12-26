@@ -64,37 +64,22 @@ def test_norm_work_envelope_is_decided_before_field_algebra(
     irreducibility path, while the norm envelope is a cheap growth question
     about coordinates the operand preflight has already bounded.
     """
-    order: list[str] = []
-    admit_field = ff_operations.__dict__["_admit_field"]
-    admit_growth = ff_operations.__dict__["_admit_norm_growth"]
-
-    def recording_field(field: FiniteFunctionField) -> None:
-        order.append("admit_field")
-        admit_field(field)
-
-    def recording_growth(field: FiniteFunctionField, canonical: object) -> None:
-        order.append("admit_norm_growth")
-        admit_growth(field, canonical)
-
-    monkeypatch.setattr(ff_operations, "_admit_field", recording_field)
-    monkeypatch.setattr(ff_operations, "_admit_norm_growth", recording_growth)
     field = _field()
-    element = _element(field, (0,), (1,))  # y, whose norm is -x
+    element = _element(field, (0,), (1,))
+    assert function_field_element_norm(element).norm == _rf((0, 4, 0, 1))
 
-    function_field_element_norm(element)
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("a refused norm must not reach field factorization")
 
-    assert order == ["admit_norm_growth", "admit_field"]
-
-    order.clear()
+    monkeypatch.setattr(
+        ff_operations, "is_irreducible_over_rational_function", unexpected
+    )
     monkeypatch.setattr(ff_operations, "MAX_NORM_WORK", 0)
-
     with pytest.raises(OperationResourceAdmissionError) as error:
         function_field_element_norm(element)
-
     assert (
         error.value.errors()[0]["type"] == "function_field.norm_work_exceeds_envelope"
     )
-    assert order == ["admit_norm_growth"]
 
 
 def test_generic_infinity_place_is_admitted_on_an_extension_field() -> None:
@@ -106,12 +91,19 @@ def test_generic_infinity_place_is_admitted_on_an_extension_field() -> None:
     """
     field = _field()
     element = _element(field, (0,), (1,))  # y
-    generic = FunctionFieldPlace(field=field, kind="INFINITE", degree=1)
-
-    result = function_field_hyperelliptic_infinity_valuation(generic, element)
-
-    assert isinstance(result.valuation, FunctionFieldFiniteValuation)
-    assert result.valuation.value == -3
+    divisor = FunctionFieldDivisor(
+        field=field,
+        terms=(
+            FunctionFieldDivisorTerm(
+                place=FunctionFieldPlace(field=field, kind="INFINITE", degree=1),
+                multiplicity=3,
+            ),
+        ),
+    )
+    space = ff_operations.function_field_riemann_roch_space(divisor)
+    support = space.divisor.terms[0].place
+    result = function_field_hyperelliptic_infinity_valuation(support, element)
+    assert result.valuation == FunctionFieldFiniteValuation(kind="FINITE", value=-3)
 
     wrong_kind = FunctionFieldPlace(
         field=field,
@@ -158,34 +150,6 @@ def test_infinity_valuation_result_accepts_matching_parents() -> None:
 
     assert revived == result
     assert revived.place.field == revived.element.field
-
-
-def test_divisor_support_composes_with_the_infinity_valuation() -> None:
-    """The support a divisor reports must be usable by its own operation.
-
-    ``_preflight_hyperelliptic_infinity_divisor`` returns generic
-    ``FunctionFieldPlace`` values, so a caller could not feed them to the
-    published infinity valuation without rebuilding the place by hand.
-    """
-    field = _field()
-    divisor = FunctionFieldDivisor(
-        field=field,
-        terms=(
-            FunctionFieldDivisorTerm(
-                place=FunctionFieldPlace(field=field, kind="INFINITE", degree=1),
-                multiplicity=3,
-            ),
-        ),
-    )
-    space = ff_operations.function_field_riemann_roch_space(divisor)
-    support = space.divisor.terms[0].place
-
-    result = function_field_hyperelliptic_infinity_valuation(
-        support, _element(field, (0,), (1,))
-    )
-
-    assert isinstance(result.valuation, FunctionFieldFiniteValuation)
-    assert result.valuation.value == -3
 
 
 def test_published_operations_are_exported_from_the_native_package() -> None:

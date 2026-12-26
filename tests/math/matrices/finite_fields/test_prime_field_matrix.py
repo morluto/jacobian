@@ -1,6 +1,7 @@
 """Tests for prime-field matrix operations."""
 
 from collections.abc import Callable
+from itertools import product
 from typing import cast
 
 import pytest
@@ -127,75 +128,28 @@ class TestRank:
             for index, vector in enumerate(nullspace_result.nullspace_matrix.entries)
         )
 
-    def test_full_rank_gf2(self) -> None:
-        """Identity 3x3 over GF(2) has rank 3."""
-        req = pfm(prime=2, entries=((1, 0, 0), (0, 1, 0), (0, 0, 1)))
-        result = compute_rank(req)
-        assert result.rank == 3
-        assert result.prime == 2
-        assert len(result.source.matrix.entries) == 3
-        assert len(result.source.matrix.entries[0]) == 3
-
-    def test_zero_matrix_gf2(self) -> None:
-        """Zero matrix over GF(2) has rank 0."""
-        req = pfm(prime=2, entries=((0, 0), (0, 0)))
-        result = compute_rank(req)
-        assert result.rank == 0
-
-    def test_characteristic_dependent_rank(self) -> None:
-        """The same integer matrix has different rank over different primes.
-
-        This is the core motivation from issue #2183: the integer matrix
-            [[2, 0],
-             [0, 2]]
-        is rank 0 over GF(2) (where 2 == 0) but rank 2 over GF(3).
-        Since our API requires canonical residues, the caller reduces
-        mod p before sending: over GF(2) this becomes [[0,0],[0,0]] (rank 0)
-        and over GF(3) it stays [[2,0],[0,2]] (rank 2).
-        """
-        # Over GF(2), 2 mod 2 = 0.
-        rank_gf2 = compute_rank(pfm(prime=2, entries=((0, 0), (0, 0))))
-        assert rank_gf2.rank == 0
-        # Over GF(3), 2 mod 3 = 2.
-        rank_gf3 = compute_rank(pfm(prime=3, entries=((2, 0), (0, 2))))
-        assert rank_gf3.rank == 2
-
-    def test_rank_gf5(self) -> None:
-        """3x3 matrix with one zero row over GF(5)."""
-        req = pfm(
-            prime=5,
-            entries=((1, 2, 3), (4, 0, 1), (0, 0, 0)),
-        )
-        result = compute_rank(req)
-        assert result.rank == 2
-
-    def test_dependency_rows(self) -> None:
-        """Dependent rows produce lower rank."""
-        req = pfm(
-            prime=7,
-            entries=((1, 2, 3), (2, 4, 6), (1, 0, 1)),
-        )
-        result = compute_rank(req)
-        # Row 2 is 2 * row 1 over GF(7), so rank 2.
-        assert result.rank == 2
-
-    def test_rectangular_tall(self) -> None:
-        """Tall rectangular matrix."""
-        req = pfm(
-            prime=2,
-            entries=((1, 0), (0, 1), (1, 1)),
-        )
-        result = compute_rank(req)
-        assert result.rank == 2
-
-    def test_rectangular_wide(self) -> None:
-        """Wide rectangular matrix."""
-        req = pfm(
-            prime=2,
-            entries=((1, 0, 1), (0, 1, 1)),
-        )
-        result = compute_rank(req)
-        assert result.rank == 2
+    @pytest.mark.parametrize(
+        ("prime", "entries", "expected"),
+        [
+            (2, ((1, 0, 0), (0, 1, 0), (0, 0, 1)), 3),
+            (2_147_483_647, ((1, 0, 0), (0, 1, 0), (0, 0, 1)), 3),
+            (5, ((1, 2, 3), (4, 0, 1), (0, 0, 0)), 2),
+            (7, ((1, 2, 3), (2, 4, 6), (1, 0, 1)), 2),
+            (2, ((1, 0), (0, 1), (1, 1)), 2),
+            (2, ((1, 0, 1), (0, 1, 1)), 2),
+            # The same determinant -2 vanishes only in characteristic two.
+            (2, ((1, 1, 0), (1, 0, 1), (0, 1, 1)), 2),
+            (3, ((1, 1, 0), (1, 0, 1), (0, 1, 1)), 3),
+            (3, ((2, 0), (0, 2)), 2),
+        ],
+    )
+    def test_rank_and_source(
+        self, prime: int, entries: tuple[tuple[int, ...], ...], expected: int
+    ) -> None:
+        result = compute_rank(pfm(prime, entries))
+        assert result.rank == expected
+        assert result.prime == prime
+        assert result.source.matrix.entries == entries
 
     def test_empty_entries_with_explicit_columns_accepted(self) -> None:
         """The canonical empty matrix composes as a bounded request.
@@ -227,119 +181,74 @@ class TestRank:
         assert relayed_ns.nullspace_matrix.columns == 2
         assert relayed_ns.nullity == 2
 
-    def test_prime_2147483647(self) -> None:
-        """Large prime from the issue example."""
-        req = pfm(
-            prime=2147483647,
-            entries=((1, 0, 0), (0, 1, 0), (0, 0, 1)),
+
+@pytest.mark.parametrize(
+    ("prime", "entries", "reduced", "pivots"),
+    [
+        (2, ((1, 0), (0, 1)), ((1, 0), (0, 1)), (0, 1)),
+        (
+            2,
+            ((1, 0, 1), (0, 1, 1), (1, 1, 0)),
+            ((1, 0, 1), (0, 1, 1), (0, 0, 0)),
+            (0, 1),
+        ),
+        (3, ((1, 1), (1, 1)), ((1, 1), (0, 0)), (0,)),
+        (5, ((3, 1), (2, 4)), ((1, 2), (0, 0)), (0,)),
+        (
+            11,
+            ((1, 2, 3), (4, 5, 6), (7, 8, 9)),
+            ((1, 0, 10), (0, 1, 2), (0, 0, 0)),
+            (0, 1),
+        ),
+    ],
+)
+def test_reduced_rows_and_pivots(
+    prime: int,
+    entries: tuple[tuple[int, ...], ...],
+    reduced: tuple[tuple[int, ...], ...],
+    pivots: tuple[int, ...],
+) -> None:
+    result = compute_rref(pfm(prime, entries))
+    assert result.rref_matrix.entries == reduced
+    assert result.pivot_columns == pivots
+    assert result.rank == len(pivots)
+
+
+@pytest.mark.parametrize(
+    ("prime", "entries"),
+    [
+        (2, ((1, 0), (0, 1))),
+        (2, ((1, 0, 1), (0, 1, 1))),
+        (2, ((0, 0), (0, 0))),
+        (5, ((1, 2, 3, 1), (4, 1, 0, 2))),
+        (3, ((1, 0, 1), (0, 1, 1), (1, 1, 2))),
+    ],
+)
+def test_basis_spans_the_entire_right_kernel(
+    prime: int, entries: tuple[tuple[int, ...], ...]
+) -> None:
+    request = pfm(prime, entries)
+    width = len(entries[0])
+    result = compute_nullspace(request)
+    basis = result.nullspace_matrix.entries
+    assert result.nullity == len(basis) == width - compute_rank(request).rank
+    assert all(0 <= x < prime for row in basis for x in row)
+    kernel = {
+        v
+        for v in product(range(prime), repeat=width)
+        if all(
+            sum(a * b for a, b in zip(row, v, strict=True)) % prime == 0
+            for row in entries
         )
-        result = compute_rank(req)
-        assert result.rank == 3
-
-
-class TestRref:
-    def test_identity_gf2(self) -> None:
-        """Identity matrix is already in RREF."""
-        req = pfm(prime=2, entries=((1, 0), (0, 1)))
-        result = compute_rref(req)
-        assert result.rref_matrix.entries == ((1, 0), (0, 1))
-        assert result.pivot_columns == (0, 1)
-        assert result.rank == 2
-
-    def test_rref_gf2_dependent(self) -> None:
-        """RREF of a matrix with a dependent row over GF(2)."""
-        req = pfm(
-            prime=2,
-            entries=((1, 0, 1), (0, 1, 1), (1, 1, 0)),
+    }
+    assert len(kernel) == prime ** len(basis)
+    assert {
+        tuple(
+            sum(c * row[j] for c, row in zip(weights, basis, strict=True)) % prime
+            for j in range(width)
         )
-        result = compute_rref(req)
-        assert result.rank == 2
-        assert len(result.pivot_columns) == 2
-
-    def test_rref_gf3(self) -> None:
-        """RREF over GF(3)."""
-        req = pfm(
-            prime=3,
-            entries=((1, 1), (1, 1)),
-        )
-        result = compute_rref(req)
-        assert result.rank == 1
-        assert result.pivot_columns == (0,)
-
-    def test_rref_entries_canonical(self) -> None:
-        """RREF entries should be canonical residues."""
-        req = pfm(
-            prime=5,
-            entries=((3, 1), (2, 4)),
-        )
-        result = compute_rref(req)
-        for row in result.rref_matrix.entries:
-            for value in row:
-                assert 0 <= value < 5
-
-    def test_rref_rank_equals_pivots(self) -> None:
-        """Rank must equal the number of pivot columns."""
-        req = pfm(
-            prime=11,
-            entries=((1, 2, 3), (4, 5, 6), (7, 8, 9)),
-        )
-        result = compute_rref(req)
-        assert result.rank == len(result.pivot_columns)
-
-
-class TestNullspace:
-    def test_full_rank_nullspace_empty(self) -> None:
-        """Full rank matrix has empty nullspace."""
-        req = pfm(prime=2, entries=((1, 0), (0, 1)))
-        result = compute_nullspace(req)
-        assert result.nullity == 0
-        assert result.nullspace_matrix.entries == ()
-
-    def test_nullspace_gf2(self) -> None:
-        """Nullspace of [[1,0,1],[0,1,1]] over GF(2)."""
-        req = pfm(
-            prime=2,
-            entries=((1, 0, 1), (0, 1, 1)),
-        )
-        result = compute_nullspace(req)
-        assert result.nullity == 1
-        assert len(result.nullspace_matrix.entries) == 1
-        # Nullspace vector should have 3 components.
-        assert len(result.nullspace_matrix.entries[0]) == 3
-        # All entries should be in [0, prime).
-        for v in result.nullspace_matrix.entries:
-            for x in v:
-                assert 0 <= x < 2
-
-    def test_zero_matrix_nullspace(self) -> None:
-        """Zero matrix has full nullspace."""
-        req = pfm(
-            prime=2,
-            entries=((0, 0), (0, 0)),
-        )
-        result = compute_nullspace(req)
-        assert result.nullity == 2
-
-    def test_nullspace_entries_canonical(self) -> None:
-        """Nullspace entries should be canonical residues."""
-        req = pfm(
-            prime=5,
-            entries=((1, 2, 3, 1), (4, 1, 0, 2)),
-        )
-        result = compute_nullspace(req)
-        for v in result.nullspace_matrix.entries:
-            for x in v:
-                assert 0 <= x < 5
-
-    def test_nullity_plus_rank_equals_columns(self) -> None:
-        """Rank-nullity theorem: rank + nullity = columns."""
-        req = pfm(
-            prime=3,
-            entries=((1, 0, 1), (0, 1, 1), (1, 1, 2)),
-        )
-        rank_result = compute_rank(req)
-        null_result = compute_nullspace(req)
-        assert rank_result.rank + null_result.nullity == 3
+        for weights in product(range(prime), repeat=len(basis))
+    } == kernel
 
 
 class TestRequestValidation:
@@ -372,48 +281,23 @@ class TestRequestValidation:
 
 
 class TestResultStructure:
-    def test_prime_mismatch_rejected(self) -> None:
-        request = pfm(prime=2, entries=((1, 0), (0, 1)))
-        result = compute_rank(request)
-        with pytest.raises(ValidationError) as exc_info:
-            PrimeFieldMatrixRankResult(prime=3, source=result.source, rank=result.rank)
-        assert_error_type(exc_info, "prime_field_matrix.result.source_prime")
-        rref_result = compute_rref(request)
-        with pytest.raises(ValidationError) as exc_info:
-            PrimeFieldRrefResult(
-                prime=3,
-                source=rref_result.source,
-                rref_matrix=rref_result.rref_matrix,
-                pivot_columns=rref_result.pivot_columns,
-                rank=rref_result.rank,
-            )
-        assert_error_type(exc_info, "prime_field_matrix.result.source_prime")
-        ns_result = compute_nullspace(request)
-        with pytest.raises(ValidationError) as exc_info:
-            PrimeFieldNullspaceResult(
-                prime=3,
-                source=ns_result.source,
-                nullspace_matrix=ns_result.nullspace_matrix,
-                nullity=ns_result.nullity,
-            )
-        assert_error_type(exc_info, "prime_field_matrix.result.source_prime")
-
-    def test_genuine_results_round_trip_structurally(self) -> None:
+    @pytest.mark.parametrize("compute", [compute_rank, compute_rref, compute_nullspace])
+    def test_result_round_trip_and_field_binding(
+        self,
+        compute: Callable[
+            [PrimeFieldMatrixRequest],
+            PrimeFieldMatrixRankResult
+            | PrimeFieldRrefResult
+            | PrimeFieldNullspaceResult,
+        ],
+    ) -> None:
         request = pfm(prime=5, entries=((1, 2, 3), (2, 4, 1)))
-        rank_result = compute_rank(request)
-        rref_result = compute_rref(request)
-        ns_result = compute_nullspace(request)
-        assert (
-            PrimeFieldMatrixRankResult.model_validate(rank_result.model_dump())
-            == rank_result
-        )
-        assert (
-            PrimeFieldRrefResult.model_validate(rref_result.model_dump()) == rref_result
-        )
-        assert (
-            PrimeFieldNullspaceResult.model_validate(ns_result.model_dump())
-            == ns_result
-        )
+        result = compute(request)
+        payload = result.model_dump()
+        assert type(result).model_validate(payload) == result
+        with pytest.raises(ValidationError) as exc_info:
+            type(result).model_validate({**payload, "prime": 3})
+        assert_error_type(exc_info, "prime_field_matrix.result.source_prime")
 
     def test_producer_executes_rank_kernel_once(
         self, monkeypatch: pytest.MonkeyPatch

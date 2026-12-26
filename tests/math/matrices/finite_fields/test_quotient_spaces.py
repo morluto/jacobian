@@ -1,5 +1,7 @@
 """Exact quotient-space values over bounded prime fields."""
 
+from itertools import product
+
 import pytest
 from pydantic import ValidationError
 
@@ -37,21 +39,6 @@ def _mat_vec(
     )
 
 
-def _span(generators: tuple[tuple[int, ...], ...], p: int) -> set[tuple[int, ...]]:
-    coefficients = range(p)
-    vectors = {tuple(0 for _ in (generators[0] if generators else ()))}
-    for generator in generators:
-        vectors = {
-            tuple(
-                (entry + scalar * value) % p
-                for entry, value in zip(vector, generator, strict=True)
-            )
-            for vector in vectors
-            for scalar in coefficients
-        }
-    return vectors
-
-
 @pytest.mark.parametrize("prime", [2, 3, 5])
 def test_projection_has_denominator_kernel_and_coordinates_in_returned_basis(
     prime: int,
@@ -80,6 +67,7 @@ def test_quotient_and_projected_vector_roundtrip_unchanged_through_json() -> Non
     )
     assert decoded_quotient == quotient
     projected = project_quotient_vector(decoded_quotient, (2, 0))
+    assert type(projected).model_validate_json(projected.model_dump_json()) == projected
     assert projected.coordinates == (2,)
     assert projected.quotient == quotient
 
@@ -114,9 +102,8 @@ def test_quotient_projection_is_invariant_under_adding_denominator_vectors() -> 
     quotient = _quotient(7, 3, ((1, 2, 0),))
     vector = (3, 4, 5)
     representative_in_same_class = tuple(
-        (entry + scale * basis_entry) % 7
+        (entry + 3 * basis_entry) % 7
         for entry, basis_entry in zip(vector, (1, 2, 0), strict=True)
-        for scale in [3]
     )
     first = project_quotient_vector(quotient, vector)
     second = project_quotient_vector(quotient, representative_in_same_class)
@@ -126,13 +113,9 @@ def test_quotient_projection_is_invariant_under_adding_denominator_vectors() -> 
 def test_projection_classes_match_exhaustive_cosets_in_gf2_cubed() -> None:
     generators = ((1, 1, 0), (0, 1, 1), (1, 0, 1))
     quotient = _quotient(2, 3, generators)
-    denominator = _span(generators, 2)
-    vectors = tuple(
-        (first, second, third)
-        for first in range(2)
-        for second in range(2)
-        for third in range(2)
-    )
+    # The three generators span exactly the even-parity triples.
+    vectors = tuple(product(range(2), repeat=3))
+    denominator = {v for v in vectors if sum(v) % 2 == 0}
     projected = {
         vector: project_quotient_vector(quotient, vector).coordinates
         for vector in vectors

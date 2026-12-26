@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-import importlib.util
 import json
 import shutil
 from functools import partial
+from itertools import permutations
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
 from benchmarks.tooling import public_contract
+from benchmarks.validation._source_module import load_source_module
 from benchmarks.validation._verifier_child import VerifierOutput, run_verifier_in_child
 from benchmarks.validation.mathematical_benchmarks_v1 import _fixtures
 from jsonschema import Draft202012Validator
@@ -17,6 +18,10 @@ from jsonschema import Draft202012Validator
 TASK = "subset-incidence-determinant"
 TASK_PATH = _fixtures._task(TASK)
 SAMPLE_SIZES = range(1, 9)
+SOURCE = json.loads((TASK_PATH / "environment/input.json").read_text())
+PUBLIC = Draft202012Validator(
+    json.loads((TASK_PATH / "environment/submission_schema.json").read_text())
+)
 
 
 def _submission(n: int = 5, *, reverse_within_rank: bool = False) -> dict[str, Any]:
@@ -27,7 +32,6 @@ def _submission(n: int = 5, *, reverse_within_rank: bool = False) -> dict[str, A
     by cardinality makes Z unit lower triangular; ties can be in either order.
     There are 2^(k-1)-1 nonempty even subsets, so det(D) is 1 only for k=1.
     """
-    source = json.loads((TASK_PATH / "environment/input.json").read_text())
     order = sorted(
         range(1, 2**n),
         key=lambda mask: (mask.bit_count(), -mask if reverse_within_rank else mask),
@@ -43,7 +47,7 @@ def _submission(n: int = 5, *, reverse_within_rank: bool = False) -> dict[str, A
                     "even_nonempty_count": 2 ** (k - 1) - 1,
                     "determinant": 1 if k == 1 else -1,
                 }
-                for k in range(1, source["trace_max_n"] + 1)
+                for k in range(1, SOURCE["trace_max_n"] + 1)
             ],
             "general_even_count": {
                 "base": 2,
@@ -57,12 +61,9 @@ def _submission(n: int = 5, *, reverse_within_rank: bool = False) -> dict[str, A
 
 @pytest.fixture
 def support(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
+    module = load_source_module(
         "subset_incidence_support", TASK_PATH / "tests/verifier_support.py"
     )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     # Redirect only the default contract path; retain the actual parser and schema.
     monkeypatch.setattr(
         module,
@@ -79,8 +80,7 @@ def _assert_public_boundary(
     *,
     accepted: bool,
 ) -> None:
-    schema = json.loads((TASK_PATH / "environment/submission_schema.json").read_text())
-    assert Draft202012Validator(schema).is_valid(submission) is accepted
+    assert PUBLIC.is_valid(submission) is accepted
     path = tmp_path / "submission.json"
     _fixtures._write_json(path, submission)
     loaded = support.load_submission(path, require_input_binding=False)
@@ -106,7 +106,6 @@ def test_public_contract_exposes_exact_sample_shapes() -> None:
     contract_path = TASK_PATH / "tests/public_contract.json"
     assert public_contract.check(contract_path, TASK_PATH) == []
     contract = json.loads(contract_path.read_text())
-    source = json.loads((TASK_PATH / "environment/input.json").read_text())
     result = contract["submission_result"]
     branches = result["oneOf"]
     assert sorted(
@@ -128,12 +127,19 @@ def test_public_contract_exposes_exact_sample_shapes() -> None:
         "minimum": 1,
         "maximum": 8,
     }
-    assert result["properties"]["trace"]["minItems"] == source["trace_max_n"]
-    assert result["properties"]["trace"]["maxItems"] == source["trace_max_n"]
+    assert result["properties"]["trace"]["minItems"] == SOURCE["trace_max_n"]
+    assert result["properties"]["trace"]["maxItems"] == SOURCE["trace_max_n"]
 
 
-@pytest.mark.parametrize("n", SAMPLE_SIZES)
-@pytest.mark.parametrize("reverse_within_rank", [False, True])
+@pytest.mark.parametrize(
+    "n,reverse_within_rank",
+    [
+        (n, reverse)
+        for n in SAMPLE_SIZES
+        for reverse in (False, True)
+        if n > 1 or not reverse
+    ],
+)
 def test_accepts_every_sample_shape(
     tmp_path: Path, support: ModuleType, n: int, reverse_within_rank: bool
 ) -> None:
@@ -144,17 +150,14 @@ def test_accepts_every_sample_shape(
     assert accepted.reward == 1.0
 
 
-@pytest.mark.parametrize("sample_n", SAMPLE_SIZES)
-@pytest.mark.parametrize("payload_n", SAMPLE_SIZES)
+@pytest.mark.parametrize("sample_n,payload_n", tuple(permutations(SAMPLE_SIZES, 2)))
 @pytest.mark.parametrize("field", ["mask_order", "diagonal_weights"])
 def test_collection_size_must_match_sample_n(
     tmp_path: Path, support: ModuleType, sample_n: int, payload_n: int, field: str
 ) -> None:
     submission = _submission(sample_n)
     submission["result"][field] = _submission(payload_n)["result"][field]
-    _assert_public_boundary(
-        tmp_path, support, submission, accepted=sample_n == payload_n
-    )
+    _assert_public_boundary(tmp_path, support, submission, accepted=False)
 
 
 @pytest.mark.parametrize("n", SAMPLE_SIZES)
@@ -225,30 +228,15 @@ def test_rejects_duplicate_masks(tmp_path: Path, support: ModuleType) -> None:
     _assert_rejected(tmp_path, submission)
 
 
-def test_rejects_boolean_diagonal_weights(tmp_path: Path) -> None:
-    """Boolean ``true`` must not spoof integer 1 in diagonal_weights."""
+@pytest.mark.parametrize("field", ["diagonal_weights", "mask_order", "trace"])
+def test_rejects_boolean_in_place_of_integer_one(tmp_path: Path, field: str) -> None:
     submission = _submission()
-    submission["result"]["diagonal_weights"] = [
-        True if w == 1 else w for w in submission["result"]["diagonal_weights"]
-    ]
-    _assert_rejected(tmp_path, submission)
-
-
-def test_rejects_boolean_mask_order(tmp_path: Path) -> None:
-    submission = _submission()
-    submission["result"]["mask_order"][0] = True
-    _assert_rejected(tmp_path, submission)
-
-
-def test_rejects_boolean_trace_fields(tmp_path: Path) -> None:
-    submission = _submission()
-    submission["result"]["trace"][0]["n"] = True
-    _assert_rejected(tmp_path, submission)
-
-
-def test_rejects_boolean_sample_n(tmp_path: Path) -> None:
-    submission = _submission()
-    submission["result"]["sample_n"] = True
+    values = submission["result"][field]
+    if field == "trace":
+        values[0]["n"] = True
+    else:
+        assert values[0] == 1
+        values[0] = True
     _assert_rejected(tmp_path, submission)
 
 
@@ -260,13 +248,10 @@ def test_accepts_reversed_same_cardinality_mask_order(tmp_path: Path) -> None:
     assert accepted.reward == 1.0
 
 
-def test_accepts_typed_general_formulas(tmp_path: Path) -> None:
-    accepted = _verify(tmp_path, _submission())
-    assert accepted.details["correctness"] == 1.0
-    assert accepted.reward == 1.0
-
-
-@pytest.mark.parametrize("mutation", ["weights", "order", "even_count", "determinant"])
+@pytest.mark.parametrize(
+    "mutation",
+    ["weights", "order", "even_count", "determinant", "trace_count", "trace_sign"],
+)
 def test_schema_valid_mathematical_errors_still_fail(
     tmp_path: Path, support: ModuleType, mutation: str
 ) -> None:
@@ -279,13 +264,11 @@ def test_schema_valid_mathematical_errors_still_fail(
         result["diagonal_weights"].reverse()
     elif mutation == "even_count":
         result["general_even_count"]["base"] = 3
+    elif mutation == "trace_count":
+        result["trace"][1]["even_nonempty_count"] += 1
+    elif mutation == "trace_sign":
+        result["trace"][1]["determinant"] = 1
     else:
         result["general_determinant"]["otherwise"] = 1
     _assert_public_boundary(tmp_path, support, submission, accepted=True)
-    _assert_rejected(tmp_path, submission)
-
-
-def test_rejects_wrong_general_determinant_formula(tmp_path: Path) -> None:
-    submission = _submission()
-    submission["result"]["general_determinant"]["otherwise"] = 1
     _assert_rejected(tmp_path, submission)

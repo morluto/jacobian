@@ -126,7 +126,7 @@ def test_scalar_helper_obeys_caller_raw_bound_before_fraction(
     ) == CanonicalRational(num=499, den=498)
 
     def forbidden(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("Fraction must not run on an unadmitted raw ratio")
+        pytest.fail("Fraction must not run on an unadmitted raw ratio")
 
     monkeypatch.setattr("jacobian.math.matrices._rational_input.Fraction", forbidden)
     for payload in [

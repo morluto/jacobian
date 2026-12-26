@@ -909,17 +909,18 @@ def test_forged_action_generator_row_is_bounded_despite_reported_length() -> Non
         tuple_family_orbit_profile(source)
 
 
+class _UnvisitedList(list[Any]):
+    def __iter__(self) -> Iterator[Any]:
+        pytest.fail("nested container was traversed")
+
+
 def test_nested_tuple_coordinate_is_rejected_before_container_copy() -> None:
     """A nested container coordinate is rejected without traversing it."""
-
-    class _BoomList(list[Any]):
-        def __iter__(self) -> Iterator[Any]:
-            raise AssertionError("nested coordinate was traversed")
 
     payload = {
         "action": {"domain": ["a"], "generators": [[0]]},
         "arity": 1,
-        "family": [[_BoomList([0])]],
+        "family": [[_UnvisitedList([0])]],
     }
     with pytest.raises(ValidationError):
         TupleFamilyOrbitSource.model_validate(payload)
@@ -1007,14 +1008,10 @@ def test_forged_family_member_is_materialized_before_coordinate_scan() -> None:
 def test_standalone_row_rejects_nested_container_axis() -> None:
     """A standalone row axis rejects container entries before recursive copy."""
 
-    class _BoomList(list[Any]):
-        def __iter__(self) -> Iterator[Any]:
-            raise AssertionError("nested axis entry was traversed")
-
     with pytest.raises(ValidationError):
         TupleOrbitRow.model_validate(
             {
-                "representative": [_BoomList([0])],
+                "representative": [_UnvisitedList([0])],
                 "source_indices": (0,),
                 "orbit_size": 1,
                 "stabilizer_size": 1,

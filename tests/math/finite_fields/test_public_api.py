@@ -359,7 +359,9 @@ def test_orbit_count_wire_schemas_match_the_json_decoder() -> None:
                 OrbitDistribution.model_validate_json(json.dumps(payload))
 
 
-def test_orbit_count_digit_bound_accepts_inclusive_power_of_two_boundary() -> None:
+def test_orbit_count_digit_bound_before_formatting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     subspace, directions = _slice_a_values()
     distribution = orbit_distribution(direction_rank_ledger(subspace, directions))
     payload = distribution.model_dump()
@@ -369,24 +371,18 @@ def test_orbit_count_digit_bound_accepts_inclusive_power_of_two_boundary() -> No
     decoded = type(distribution).model_validate(payload)
     assert decoded.counts == ((1, boundary),)
 
-
-def test_orbit_count_digit_bound_rejects_just_over_boundary_before_formatting(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    subspace, directions = _slice_a_values()
-    distribution = orbit_distribution(direction_rank_ledger(subspace, directions))
-    payload = distribution.model_dump()
     payload["counts"] = ((1, 10**32_768),)
 
     def fail(_value: object) -> str:
-        raise AssertionError("oversized count was formatted")
+        pytest.fail("oversized count was formatted")
 
     monkeypatch.setattr(
         "jacobian.math.finite_fields.values.format_canonical_integer",
         fail,
     )
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as error:
         type(distribution).model_validate(payload)
+    assert error.value.errors()[0]["type"] == "finite_field.orbit_count_integer_digits"
 
 
 def _orbit_counts_at_aggregate_digit_boundary(

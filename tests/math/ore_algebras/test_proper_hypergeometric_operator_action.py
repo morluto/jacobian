@@ -1,6 +1,6 @@
 from collections.abc import Iterable
 from fractions import Fraction
-from math import factorial
+from math import comb, factorial
 from typing import cast
 
 import pytest
@@ -77,28 +77,11 @@ def _bivariate_rf(
     numerator_terms: Iterable[tuple[tuple[int, int], int]],
     denominator_terms: Iterable[tuple[tuple[int, int], int]],
 ) -> RationalFunction:
-    def polynomial(
-        terms: Iterable[tuple[tuple[int, int], int]],
-    ) -> SparseRationalPolynomial:
-        return SparseRationalPolynomial(
-            terms=tuple(
-                RationalPolynomialTerm(
-                    coefficient=CanonicalRational(num=coefficient, den=1),
-                    exponents=exponents,
-                )
-                for exponents, coefficient in terms
-            )
-        )
-
     return RationalFunction(
         variables=("n", "k"),
-        numerator=polynomial(numerator_terms),
-        denominator=polynomial(denominator_terms),
+        numerator=_polynomial(numerator_terms).polynomial,
+        denominator=_polynomial(denominator_terms).polynomial,
     )
-
-
-def _direct_binomial(n: int, k: int) -> int:
-    return factorial(n) // (factorial(k) * factorial(n - k))
 
 
 def _operator(*terms: int) -> ShiftOreOperator:
@@ -117,31 +100,27 @@ def _operator(*terms: int) -> ShiftOreOperator:
     )
 
 
-def test_shift_operator_action_matches_independent_binomial_values() -> None:
+@pytest.mark.parametrize(
+    "shifts,numerator",
+    [
+        ((1,), [((1, 0), 1), ((0, 0), 1)]),
+        ((0, 1), [((1, 0), 2), ((0, 1), -1), ((0, 0), 2)]),
+    ],
+)
+def test_binomial_action_has_canonical_multiplier_and_exact_source(
+    shifts: tuple[int, ...], numerator: list[tuple[tuple[int, int], int]]
+) -> None:
     term = _binomial_term()
-    result = proper_hypergeometric_operator_action(_operator(1), term)
+    operator = _operator(*shifts)
+    result = proper_hypergeometric_operator_action(operator, term)
+    assert (result.operator, result.term) == (operator, term)
     assert result.relative_multiplier == _bivariate_rf(
-        [((1, 0), 1), ((0, 0), 1)],
-        [((1, 0), 1), ((0, 1), -1), ((0, 0), 1)],
+        numerator, [((1, 0), 1), ((0, 1), -1), ((0, 0), 1)]
     )
     for n, k in ((5, 2), (8, 3), (12, 7)):
-        multiplier = _rf_value(result.relative_multiplier, n, k)
-        assert multiplier * _direct_binomial(n, k) == _direct_binomial(n + 1, k)
-    assert _rf_value(result.relative_multiplier, 5, 2) == Fraction(3, 2)
-
-
-def test_multiple_operator_terms_sum_their_exact_shift_actions() -> None:
-    term = _binomial_term()
-    result = proper_hypergeometric_operator_action(_operator(0, 1), term)
-    assert result.relative_multiplier == _bivariate_rf(
-        [((1, 0), 2), ((0, 1), -1), ((0, 0), 2)],
-        [((1, 0), 1), ((0, 1), -1), ((0, 0), 1)],
-    )
-    assert _rf_value(result.relative_multiplier, 5, 2) == Fraction(5, 2)
-    # Directly evaluate (I + S)T at an integer point, independent of quotient formulas.
-    assert _rf_value(result.relative_multiplier, 5, 2) * _direct_binomial(
-        5, 2
-    ) == _direct_binomial(5, 2) + _direct_binomial(6, 2)
+        assert _rf_value(result.relative_multiplier, n, k) * comb(n, k) == sum(
+            comb(n + i, k) for i in shifts
+        )
 
 
 def test_left_coefficient_remains_unshifted_in_ore_action() -> None:
@@ -169,26 +148,23 @@ def test_left_coefficient_remains_unshifted_in_ore_action() -> None:
     # n*S acts as n*T(n+1,k), so its relative multiplier is n times
     # (n+1)/(n+1-k), not (n+1) times that quotient.
     assert _rf_value(result.relative_multiplier, 5, 2) == Fraction(15, 2)
-    assert _rf_value(result.relative_multiplier, 5, 2) * _direct_binomial(
-        5, 2
-    ) == 5 * _direct_binomial(6, 2)
+    assert _rf_value(result.relative_multiplier, 5, 2) * comb(5, 2) == 5 * comb(6, 2)
 
 
 def test_zero_operator_and_zero_term_have_canonical_zero_multiplier() -> None:
-    zero_operator = ShiftOreOperator(terms=())
-    result = proper_hypergeometric_operator_action(zero_operator, _binomial_term())
-    assert result.relative_multiplier.numerator.terms == ()
-
     zero_term = ProperHypergeometricTerm(polynomial=_polynomial([]))
-    result = proper_hypergeometric_operator_action(_operator(0, 2), zero_term)
-    assert result.relative_multiplier.numerator.terms == ()
+    for operator, term in (
+        (_operator(), _binomial_term()),
+        (_operator(0, 2), zero_term),
+    ):
+        result = proper_hypergeometric_operator_action(operator, term)
+        assert (result.operator, result.term) == (operator, term)
+        assert result.relative_multiplier == _bivariate_rf([], [((0, 0), 1)])
 
 
 def test_degree_nine_expansion_is_accepted_and_larger_expansion_is_rejected() -> None:
     result = proper_hypergeometric_operator_action(_operator(9), _binomial_term())
-    assert _rf_value(result.relative_multiplier, 20, 4) * _direct_binomial(
-        20, 4
-    ) == _direct_binomial(29, 4)
+    assert _rf_value(result.relative_multiplier, 20, 4) * comb(20, 4) == comb(29, 4)
 
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         proper_hypergeometric_operator_action(_operator(16), _binomial_term())
@@ -196,19 +172,6 @@ def test_degree_nine_expansion_is_accepted_and_larger_expansion_is_rejected() ->
         exc_info.value.errors()[0]["type"]
         == "ore_algebra.hypergeometric_action_term_budget"
     )
-
-
-def test_sparse_univariate_shift_product_uses_its_actual_axis_support() -> None:
-    term = ProperHypergeometricTerm(
-        polynomial=_polynomial([((0, 0), 1)]),
-        factorial_factors=(
-            IntegerAffineFactorial(
-                n_coefficient=1, k_coefficient=0, offset=0, power=12
-            ),
-        ),
-    )
-    result = proper_hypergeometric_operator_action(_operator(2), term)
-    assert _rf_value(result.relative_multiplier, 3, 7) == 4**12 * 5**12
 
 
 def test_tenth_shift_of_twelfth_factorial_power_fits_admitted_bounds() -> None:
@@ -224,7 +187,10 @@ def test_tenth_shift_of_twelfth_factorial_power_fits_admitted_bounds() -> None:
     result = proper_hypergeometric_operator_action(_operator(10), term)
 
     assert len(result.relative_multiplier.numerator.terms) == 121
-    assert len(result.relative_multiplier.denominator.terms) == 1
+    assert (
+        result.relative_multiplier.denominator == _polynomial([((0, 0), 1)]).polynomial
+    )
+    assert all(t.exponents[1] == 0 for t in result.relative_multiplier.numerator.terms)
     assert (
         _rf_value(result.relative_multiplier, 3, 7)
         == (factorial(13) // factorial(3)) ** 12

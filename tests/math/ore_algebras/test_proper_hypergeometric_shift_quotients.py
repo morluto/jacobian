@@ -210,13 +210,15 @@ def test_scalar_prefactor_cancels_before_coefficient_admission() -> None:
 
 def test_native_entry_rejects_malformed_term_without_raw_validation_errors() -> None:
     forged = ProperHypergeometricTerm.model_construct(polynomial=None)
-    for malformed in (cast(ProperHypergeometricTerm, {}), forged):
+    for malformed, code in (
+        (cast(ProperHypergeometricTerm, {}), "type"),
+        (forged, "invalid"),
+    ):
         with pytest.raises(OperationDomainValidationError) as error:
             proper_hypergeometric_shift_quotients(malformed)
-        assert error.value.errors()[0]["type"] in {
-            "ore_algebra.hypergeometric_term_type",
-            "ore_algebra.hypergeometric_term_invalid",
-        }
+        assert (
+            error.value.errors()[0]["type"] == f"ore_algebra.hypergeometric_term_{code}"
+        )
 
 
 def test_zero_term_has_no_generic_shift_quotients() -> None:
@@ -226,12 +228,13 @@ def test_zero_term_has_no_generic_shift_quotients() -> None:
     assert exc_info.value.errors()[0]["type"] == "ore_algebra.hypergeometric_zero_term"
 
 
-def test_large_affine_offsets_are_admitted_before_symbolic_expansion() -> None:
+@pytest.mark.parametrize("digits", [256, 5000])
+def test_large_offsets_are_refused_before_symbolic_expansion(digits: int) -> None:
     term = ProperHypergeometricTerm(
         polynomial=polynomial([((0, 0), 1)]),
         factorial_factors=(
             IntegerAffineFactorial(
-                n_coefficient=1, k_coefficient=0, offset=10**256, power=1
+                n_coefficient=1, k_coefficient=0, offset=10**digits + 12345, power=1
             ),
         ),
     )
@@ -252,8 +255,12 @@ def test_factorial_growth_is_rejected_before_expansion() -> None:
             ),
         ),
     )
-    with pytest.raises(OperationResourceAdmissionError):
+    with pytest.raises(OperationResourceAdmissionError) as error:
         proper_hypergeometric_shift_quotients(term)
+    assert (
+        error.value.errors()[0]["type"]
+        == "ore_algebra.hypergeometric_factorial_ratio_budget"
+    )
 
 
 def test_distinct_denominators_are_bounded_before_expansion() -> None:
@@ -286,8 +293,12 @@ def test_distinct_denominators_are_bounded_before_expansion() -> None:
             polynomial=SparseRationalPolynomial(terms=terms),
         )
     )
-    with pytest.raises(OperationResourceAdmissionError):
+    with pytest.raises(OperationResourceAdmissionError) as error:
         proper_hypergeometric_shift_quotients(term)
+    assert (
+        error.value.errors()[0]["type"]
+        == "ore_algebra.hypergeometric_quotient_coefficient_budget"
+    )
 
 
 @pytest.mark.parametrize("component", ("prefactor", "n_base", "k_base"))
@@ -315,28 +326,9 @@ def test_oversized_exact_components_raise_admission_error(component: str) -> Non
         ),
         **kwargs,
     )
-    with pytest.raises(OperationResourceAdmissionError):
+    with pytest.raises(OperationResourceAdmissionError) as error:
         proper_hypergeometric_shift_quotients(term)
-
-
-def test_unbounded_affine_offset_is_charged_before_expansion() -> None:
-    """Charge an uncapped affine offset against the output digit envelope.
-
-    ``IntegerAffineFactorial.offset`` accepts arbitrary-size integers, so a
-    many-thousand-digit offset would otherwise survive admission and fail inside
-    the ``RationalFunction`` coefficient validator during cancellation.
-    """
-
-    term = ProperHypergeometricTerm(
-        polynomial=polynomial([((0, 0), 1)]),
-        factorial_factors=(
-            IntegerAffineFactorial(
-                n_coefficient=1,
-                k_coefficient=0,
-                offset=10**5000 + 12345,
-                power=1,
-            ),
-        ),
+    assert (
+        error.value.errors()[0]["type"]
+        == "ore_algebra.hypergeometric_quotient_coefficient_budget"
     )
-    with pytest.raises(OperationResourceAdmissionError):
-        proper_hypergeometric_shift_quotients(term)

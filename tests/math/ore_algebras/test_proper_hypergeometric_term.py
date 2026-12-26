@@ -124,26 +124,15 @@ def test_affine_factor_bounds_and_zero_power_are_rejected() -> None:
         IntegerAffineFactorial(n_coefficient=129, k_coefficient=0, offset=0, power=1)
 
 
-def test_large_offset_is_accepted_without_increasing_carrier_size() -> None:
-    factor = IntegerAffineFactorial(
-        n_coefficient=1, k_coefficient=0, offset=129, power=1
-    )
-    assert factor.offset == 129
-    assert factor.model_dump()["offset"] == 129
-
-
-def test_affine_offset_uses_the_exact_integer_wire_codec() -> None:
-    # Offsets past the interoperable JSON integer range must not be emitted as
-    # bare JSON numbers, which JavaScript consumers would round.
-    offset = (1 << 53) + 1
+@pytest.mark.parametrize("offset", [129, (1 << 53) - 1, (1 << 53) + 1])
+def test_affine_offset_uses_the_exact_integer_wire_codec(offset: int) -> None:
     factor = IntegerAffineFactorial(
         n_coefficient=1, k_coefficient=0, offset=offset, power=1
     )
-    wire = json.loads(factor.model_dump_json())
-    assert wire["offset"] == str(offset)
-    assert (
-        IntegerAffineFactorial.model_validate_json(factor.model_dump_json()) == factor
-    )
+    assert factor.model_dump()["offset"] == offset
+    encoded = factor.model_dump_json()
+    assert json.loads(encoded)["offset"] == str(offset)
+    assert IntegerAffineFactorial.model_validate_json(encoded) == factor
 
 
 def test_affine_offset_digit_bound_is_enforced() -> None:

@@ -63,28 +63,27 @@ def test_inventory_covers_every_published_sibling_and_argument_branch() -> None:
 
 
 @pytest.mark.parametrize("case", RATIONAL_REQUEST_CASES, ids=lambda case: case.name)
-@pytest.mark.parametrize(
-    "num,den", [("2", "4"), ("2", "-4"), ("-2", "-4"), ("-" + "9" * 256, "9" * 256)]
-)
-def test_published_schema_accepts_exact_request_presentations(
-    case: RationalRequestCase, num: str, den: str
+def test_published_ratio_schema_matches_request_decoder(
+    case: RationalRequestCase,
 ) -> None:
-    descriptor = Catalog.open().inspect(case.operation_id)
-    assert descriptor is not None
+    catalog = Catalog.open()
+    descriptor = catalog.inspect(case.operation_id)
+    operation = catalog.operation(case.operation_id)
+    assert descriptor is not None and operation is not None
     schema = descriptor.input_schema
+    assert schema == operation.request_type.model_json_schema(mode="validation")
     Draft202012Validator.check_schema(schema)
-    Draft202012Validator(schema).validate(case.payload(ratio(num, den)))
-    operation = Catalog.open().operation(case.operation_id)
-    assert operation is not None
-    operation.request_type.model_validate_json(
-        json.dumps(case.payload(ratio(num, den))), strict=True
-    )
-
-
-@pytest.mark.parametrize("case", RATIONAL_REQUEST_CASES, ids=lambda case: case.name)
-@pytest.mark.parametrize(
-    "num,den",
-    [
+    validator = Draft202012Validator(schema)
+    for num, den in (
+        ("2", "4"),
+        ("2", "-4"),
+        ("-2", "-4"),
+        ("-" + "9" * 256, "9" * 256),
+    ):
+        payload = case.payload(ratio(num, den))
+        validator.validate(payload)
+        operation.request_type.model_validate_json(json.dumps(payload), strict=True)
+    for num, den in (
         ("1", "0"),
         ("1", "-0"),
         ("1", "+4"),
@@ -93,19 +92,11 @@ def test_published_schema_accepts_exact_request_presentations(
         ("٢", "4"),
         ("1", "4\n"),
         ("9" * 257, "9" * 257),
-    ],
-)
-def test_published_schema_rejects_invalid_raw_components(
-    case: RationalRequestCase, num: str, den: str
-) -> None:
-    operation = Catalog.open().operation(case.operation_id)
-    assert operation is not None
-    payload = case.payload(ratio(num, den))
-    assert not Draft202012Validator(
-        operation.request_type.model_json_schema(mode="validation")
-    ).is_valid(payload)
-    with pytest.raises(ValidationError):
-        operation.request_type.model_validate_json(json.dumps(payload), strict=True)
+    ):
+        payload = case.payload(ratio(num, den))
+        assert not validator.is_valid(payload), (num, den)
+        with pytest.raises(ValidationError):
+            operation.request_type.model_validate_json(json.dumps(payload), strict=True)
 
 
 def _resolve(schema: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:

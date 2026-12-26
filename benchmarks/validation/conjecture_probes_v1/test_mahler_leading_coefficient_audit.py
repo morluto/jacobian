@@ -3,6 +3,7 @@ from __future__ import annotations
 from fractions import Fraction
 from pathlib import Path
 
+import pytest
 from benchmarks.validation._source_module import load_task_verifier
 
 ROOT = Path(__file__).parents[3]
@@ -45,7 +46,7 @@ def test_oracle_mathematics():
 
 def test_rejects_missing_leading_coefficient():
     result = _result()
-    result["corrected_mahler_measure"] = _pair(["3", "1"])
+    result["corrected_mahler_measure"] = result["flawed_monic_result"]
     assert not _module().mathematics(result)
 
 
@@ -70,19 +71,20 @@ def test_rejects_malformed_contribution_collection_without_crashing():
     assert not _module().mathematics(result)
 
 
-def test_rejects_string_rational_before_fraction_construction(monkeypatch):
+def test_invalid_rationals_are_rejected_before_conversion(monkeypatch):
     module = _module()
 
-    def unexpected_fraction(_value):
+    def unexpected_fraction(*_args):
         raise AssertionError("invalid rational syntax must not reach Fraction")
 
     monkeypatch.setattr(module, "Fraction", unexpected_fraction)
-    try:
-        module._q("1e10000000000")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("string rational was accepted")
+    for value in (
+        "1e10000000000",
+        {"numerator": False, "denominator": 1},
+        {"numerator": 1, "denominator": True},
+    ):
+        with pytest.raises(ValueError):
+            module._q(value)
 
 
 def test_rejects_boolean_factor_coefficients():

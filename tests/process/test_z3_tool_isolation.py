@@ -14,7 +14,9 @@ def test_concurrent_z3_tools_do_not_load_z3_in_the_service_host() -> None:
         """
         import json
         import sys
+        from itertools import combinations
         from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
 
         from jacobian.catalog.catalog import Catalog
 
@@ -24,31 +26,22 @@ def test_concurrent_z3_tools_do_not_load_z3_in_the_service_host() -> None:
         assert maximum_cut is not None
         assert discrepancy is not None
 
+        # The bipartite shortcut bypasses Z3. K4 needs a genuine search.
         maximum_cut_payload = {
             "graph": {
-                "vertices": [str(index) for index in range(12)],
-                "edges": sorted(
-                    {
-                        tuple(sorted((str(index), str((index + 1) % 12))))
-                        for index in range(12)
-                    }
-                    | {
-                        tuple(sorted((str(index), str((index + 3) % 12))))
-                        for index in range(12)
-                    }
-                ),
+                "vertices": list("abcd"),
+                "edges": list(combinations("abcd", 2)),
             }
         }
         discrepancy_payload = {
             "set_system": {
                 "ground_set_size": 15,
-                "sets": [
-                    sorted({index, (index + step) % 15, (index + 2 * step) % 15})
-                    for step in range(1, 6)
-                    for index in range(15)
-                ],
+                "sets": [sorted((i, (i + 1) % 15)) for i in range(15)],
             }
         }
+
+        # Start two requests per operation together, including same-tool races.
+        ready = Barrier(4)
 
         def invoke(index):
             operation, payload = (
@@ -57,14 +50,13 @@ def test_concurrent_z3_tools_do_not_load_z3_in_the_service_host() -> None:
                 else (discrepancy, discrepancy_payload)
             )
             request = operation.request_type.model_validate(payload)
-            return operation.run(request).model_dump(mode="json")
+            ready.wait(timeout=10)
+            result = operation.run(request).model_dump(mode="json")
+            return result["cut_value" if index % 2 else "optimal_discrepancy"]
 
-        with ThreadPoolExecutor(max_workers=16) as executor:
-            results = tuple(executor.map(invoke, range(16)))
-
-        assert all(result for result in results)
-        assert "z3" not in sys.modules
-        print(json.dumps({"results": len(results), "host_loaded_z3": False}))
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            results = list(executor.map(invoke, range(4)))
+        print(json.dumps([results, "z3" in sys.modules]))
         """
     )
 
@@ -78,7 +70,5 @@ def test_concurrent_z3_tools_do_not_load_z3_in_the_service_host() -> None:
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert json.loads(completed.stdout) == {
-        "results": 16,
-        "host_loaded_z3": False,
-    }
+    # An odd cycle forces a monochromatic edge. K4 has a maximum 2-by-2 cut.
+    assert json.loads(completed.stdout) == [[2, 4, 2, 4], False]

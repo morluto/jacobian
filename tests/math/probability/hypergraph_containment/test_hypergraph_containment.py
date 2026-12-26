@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from fractions import Fraction
+from itertools import combinations
 from math import comb
+
+import pytest
 
 from jacobian._exact import CanonicalRational
 from jacobian.math.combinatorics.finite_structures.hypergraphs._models import (
@@ -22,171 +25,72 @@ def _hg(
     )
 
 
-def test_single_edge_p1() -> None:
-    """With p=1, every vertex is retained, probability 1."""
-    hg = _hg(["a", "b"], [("e0", ("a", "b"))])
+@pytest.mark.parametrize(
+    ("vertices", "edges"),
+    [
+        ("ab", ("ab",)),
+        ("ab", ()),
+        ("abc", ("abc",)),
+        ("abc", ("ab",)),
+        ("abc", ("ab", "bc")),
+        ("abc", ("ab", "ab")),
+        ("abcd", ("a", "b")),
+        ("abcd", ("ab", "bc", "ac")),
+    ],
+)
+def test_containment_by_retained_subset(vertices: str, edges: tuple[str, ...]) -> None:
+    graph = _hg(vertices, [(f"e{i}", edge) for i, edge in enumerate(edges)])
+    n = len(vertices)
+    counts = tuple(
+        sum(
+            any(set(edge) <= set(kept) for edge in edges)
+            for kept in combinations(vertices, k)
+        )
+        for k in range(n + 1)
+    )
+    for p in (Fraction(), Fraction(1, 3), Fraction(1, 2), Fraction(1)):
+        retention = CanonicalRational.from_fraction(p)
+        result = compute_hypergraph_vertex_containment(graph, retention)
+        assert result.hypergraph == graph and result.retention_probability == retention
+        assert result.total_state_count == 2**n
+        assert result.containing_subset_counts == counts
+        assert result.success_count == sum(counts)
+        assert result.probability.as_fraction() == sum(
+            count * p**k * (1 - p) ** (n - k) for k, count in enumerate(counts)
+        )
+
+
+@pytest.mark.parametrize(
+    "case", ["edgeless", "empty-edge", "full-edge", "singleton", "two", "three"]
+)
+def test_full_profile_beyond_subset_limit(case: str) -> None:
+    vertices = tuple(f"v{i}" for i in range(23))
+    members: tuple[tuple[str, ...], ...]
+    counts: tuple[int, ...]
+    if case == "edgeless":
+        members = ()
+        counts = (0,) * 24
+    elif case == "empty-edge":
+        members = ((),)
+        counts = tuple(comb(23, k) for k in range(24))
+    elif case == "full-edge":
+        members = (vertices,)
+        counts = (0,) * 23 + (1,)
+    elif case == "singleton":
+        members = (("v0",),)
+        counts = tuple(0 if k == 0 else comb(22, k - 1) for k in range(24))
+    else:
+        omitted = (0, 22) if case == "two" else (0, 1, 2)
+        members = tuple(vertices[:i] + vertices[i + 1 :] for i in omitted)
+        counts = (0,) * 22 + (len(omitted), 1)
+    graph = _hg(vertices, [(f"e{i}", edge) for i, edge in enumerate(members)])
     result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1))
+        graph, CanonicalRational(num=1, den=2)
     )
-    assert result.success_count == 1
-    assert result.total_state_count == 4
-    assert result.probability.as_fraction() == Fraction(1)
-
-
-def test_single_edge_p0() -> None:
-    """With p=0, no vertices retained, probability 0."""
-    hg = _hg(["a", "b"], [("e0", ("a", "b"))])
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(0))
-    )
-    assert result.probability.as_fraction() == Fraction(0)
-
-
-def test_single_edge_p_half() -> None:
-    """With p=1/2: P(contains edge) = P(both retained) = (1/2)^2 = 1/4."""
-    hg = _hg(["a", "b"], [("e0", ("a", "b"))])
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1, 2))
-    )
-    assert result.probability.as_fraction() == Fraction(1, 4)
-    assert result.success_count == 1
-
-
-def test_empty_hypergraph() -> None:
-    """Empty hypergraph: no edge can be contained, probability 0."""
-    hg = _hg(["a", "b"], [])
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1))
-    )
-    assert result.success_count == 0
-    assert result.probability.as_fraction() == Fraction(0)
-
-
-def test_two_edges() -> None:
-    """Two edges: success = contains edge 0 OR contains edge 1."""
-    hg = _hg(["a", "b", "c"], [("e0", ("a", "b")), ("e1", ("b", "c"))])
-    p = CanonicalRational.from_fraction(Fraction(1))
-    result = compute_hypergraph_vertex_containment(hg, p)
-    assert result.success_count == 3
-
-
-def test_subset_counts_sum() -> None:
-    """Sum of counts equals success_count."""
-    hg = _hg(["a", "b", "c"], [("e0", ("a", "b", "c"))])
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1, 3))
-    )
-    assert (
-        sum(value for value in result.containing_subset_counts) == result.success_count
-    )
-
-
-def test_total_state_count() -> None:
-    """Total state count = 2^n."""
-    hg = _hg(["a", "b", "c"], [("e0", ("a", "b"))])
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1, 2))
-    )
-    assert result.total_state_count == 8
-
-
-def test_result_preserves_source() -> None:
-    hg = _hg(["a", "b"], [("e0", ("a", "b"))])
-    p = CanonicalRational.from_fraction(Fraction(1, 2))
-    result = compute_hypergraph_vertex_containment(hg, p)
-    assert result.hypergraph == hg
-    assert result.retention_probability == p
-
-
-def test_edgeless_large_hypergraph_uses_closed_form() -> None:
-    hg = _hg([f"v{i}" for i in range(23)], [])
-
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1, 2))
-    )
-
-    assert result.total_state_count == 1 << 23
-    assert result.success_count == 0
-    assert result.probability.as_fraction() == 0
-
-
-def test_empty_edge_large_hypergraph_uses_closed_form() -> None:
-    hg = _hg([f"v{i}" for i in range(23)], [("empty", ())])
-
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1, 2))
-    )
-
-    assert result.success_count == 1 << 23
-    assert result.containing_subset_counts[11] == comb(23, 11)
-
-
-def test_single_large_edge_uses_closed_form_before_state_cap() -> None:
-    vertices = [f"v{i}" for i in range(23)]
-    hg = _hg(vertices, [("all", tuple(vertices))])
-
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1, 2))
-    )
-
-    assert result.success_count == 1
-    assert result.containing_subset_counts[22] == 0
-    assert result.containing_subset_counts[23] == 1
-    assert result.probability.as_fraction() == Fraction(1, 2**23)
-
-
-def test_two_large_minimal_edges_use_inclusion_exclusion() -> None:
-    vertices = [f"v{i}" for i in range(23)]
-    hg = _hg(
-        vertices,
-        [
-            ("left", tuple(vertices[:22])),
-            ("right", tuple(vertices[1:])),
-        ],
-    )
-
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1, 2))
-    )
-
-    assert result.success_count == 3
-    assert result.containing_subset_counts[22] == 2
-    assert result.containing_subset_counts[23] == 1
-    assert result.probability.as_fraction() == Fraction(3, 2**23)
-
-
-def test_three_large_minimal_edges_use_inclusion_exclusion() -> None:
-    vertices = [f"v{i}" for i in range(23)]
-    hg = _hg(
-        vertices,
-        [
-            ("e0", tuple(vertices[1:])),
-            ("e1", (vertices[0], *vertices[2:])),
-            ("e2", (vertices[0], vertices[1], *vertices[3:])),
-        ],
-    )
-
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1, 2))
-    )
-
-    assert result.success_count == 4
-    assert result.containing_subset_counts[22] == 3
-    assert result.containing_subset_counts[23] == 1
-    assert result.probability.as_fraction() == Fraction(4, 2**23)
-
-
-def test_duplicate_edge_members_are_scanned_once() -> None:
-    hg = _hg(
-        ["a", "b", "c"],
-        [("e0", ("a", "b")), ("e1", ("a", "b"))],
-    )
-
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1))
-    )
-
-    assert result.success_count == 2
+    assert result.total_state_count == 2**23
+    assert result.success_count == sum(counts)
+    assert result.containing_subset_counts == counts
+    assert result.probability.as_fraction() == Fraction(sum(counts), 2**23)
 
 
 def test_probability_growth_uses_event_support() -> None:
@@ -196,18 +100,6 @@ def test_probability_growth_uses_event_support() -> None:
     result = compute_hypergraph_vertex_containment(hg, p)
 
     assert result.probability == p
-
-
-def test_enumerates_active_support_and_lifts_isolates() -> None:
-    hg = _hg([f"v{i}" for i in range(23)], [("e0", ("v0",))])
-
-    result = compute_hypergraph_vertex_containment(
-        hg, CanonicalRational.from_fraction(Fraction(1, 2))
-    )
-
-    assert result.success_count == 1 << 22
-    assert result.containing_subset_counts[1] == 1
-    assert result.containing_subset_counts[23] == 1
 
 
 def test_dominated_edges_are_removed_before_work_admission() -> None:

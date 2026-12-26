@@ -1,11 +1,13 @@
-"""Exact public API contract for ``jacobian.math.combinatorics.additive``."""
+"""Required public API for ``jacobian.math.combinatorics.additive``."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.combinatorics import additive as additive_combinatorics
 
 
-def test_exact_public_api_symbols() -> None:
+def test_required_public_api_symbols() -> None:
     """Keep canonical additive-combinatorics values and kernels explicit."""
 
     expected = (
@@ -24,13 +26,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_representation_profile",
         "verify_sumset_cardinality",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(additive_combinatorics.__all__)
-    assert len(additive_combinatorics.__all__) == len(
-        set(additive_combinatorics.__all__)
-    )
-    assert all(not name.startswith("_") for name in additive_combinatorics.__all__)
-    assert all(
-        hasattr(additive_combinatorics, name) for name in additive_combinatorics.__all__
-    )
+    assert_public_exports(additive_combinatorics, expected)

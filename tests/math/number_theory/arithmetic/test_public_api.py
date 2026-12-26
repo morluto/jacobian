@@ -3,6 +3,7 @@ from fractions import Fraction
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian._exact import MAX_CANONICAL_RATIONAL_DIGITS, CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
@@ -185,8 +186,7 @@ def test_all_fourteen_rational_operations_are_published() -> None:
     assert len({operation.operation_id for operation in RATIONAL_OPERATIONS}) == 14
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the arithmetic public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "IntegerValue",
         "absolute_value",
@@ -224,9 +224,4 @@ def test_exact_public_api_symbols() -> None:
         "sum_rationals",
         "verify_continued_fraction",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(arithmetic.__all__)
-    assert len(arithmetic.__all__) == len(set(arithmetic.__all__))
-    assert all(not name.startswith("_") for name in arithmetic.__all__)
-    assert all(hasattr(arithmetic, name) for name in arithmetic.__all__)
+    assert_public_exports(arithmetic, expected)

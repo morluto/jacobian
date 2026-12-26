@@ -1,13 +1,14 @@
-"""Exact public API contract for jacobian.math.logic.games.impartial."""
+"""Required public API for jacobian.math.logic.games.impartial."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.logic.games import impartial as impartial_games
 from jacobian.math.logic.games.impartial import values
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the impartial_games public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "GameMove",
         "GrundyAnalysis",
@@ -27,12 +28,7 @@ def test_exact_public_api_symbols() -> None:
         "verify_disjunctive_sum",
         "verify_outcome_profile",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(impartial_games.__all__)
-    assert len(impartial_games.__all__) == len(set(impartial_games.__all__))
-    assert all(not name.startswith("_") for name in impartial_games.__all__)
-    assert all(hasattr(impartial_games, name) for name in impartial_games.__all__)
+    assert_public_exports(impartial_games, expected)
 
 
 def test_nim_option_rows_are_not_public_canonical_values() -> None:

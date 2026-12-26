@@ -1,11 +1,13 @@
-"""Exact public API contract for jacobian.math.universal_algebra."""
+"""Required public API for jacobian.math.universal_algebra."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math import universal_algebra
 
 
-def test_exact_public_api_symbols() -> None:
+def test_required_public_api_symbols() -> None:
     expected = (
         "ApplicationTerm",
         "FiniteAlgebra",
@@ -29,9 +31,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_evaluate",
         "verify_generated_subalgebra",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(universal_algebra.__all__)
-    assert len(universal_algebra.__all__) == len(set(universal_algebra.__all__))
-    assert all(not name.startswith("_") for name in universal_algebra.__all__)
-    assert all(hasattr(universal_algebra, name) for name in universal_algebra.__all__)
+    assert_public_exports(universal_algebra, expected)

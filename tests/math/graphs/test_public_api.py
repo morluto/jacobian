@@ -1,5 +1,6 @@
 import networkx as nx
 import pytest
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math import graphs
 from jacobian.math.graphs import constructors
@@ -100,8 +101,7 @@ def test_native_independence_number_matches_the_catalog_kernel() -> None:
     assert native == wire
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the graphs public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "ColoredUndirectedGraph",
         "IndependenceNumberResult",
@@ -118,12 +118,7 @@ def test_exact_public_api_symbols() -> None:
         "strongly_connected_components",
         "triangle_count",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(graphs.__all__)
-    assert len(graphs.__all__) == len(set(graphs.__all__))
-    assert all(not name.startswith("_") for name in graphs.__all__)
-    assert all(hasattr(graphs, name) for name in graphs.__all__)
+    assert_public_exports(graphs, expected)
 
 
 def test_constructor_native_surface_excludes_wire_handlers() -> None:
@@ -141,13 +136,6 @@ def test_constructor_native_surface_excludes_wire_handlers() -> None:
         "verify_triangle_profile",
     )
 
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(constructors.__all__)
-    assert len(constructors.__all__) == len(set(constructors.__all__))
-    # The subset assertion above cannot see a newly added name, so the
-    # private-name rule is checked over the complete __all__.
-    assert all(not name.startswith("_") for name in constructors.__all__)
-    assert all(hasattr(constructors, name) for name in constructors.__all__)
+    assert_public_exports(constructors, expected)
     assert "HypercubeGraphRequest" not in constructors.__all__
     assert "_run_triangle_profile" not in constructors.__all__

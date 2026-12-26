@@ -1,12 +1,13 @@
-"""Exact public API contract for jacobian.math.groups.finite_abelian."""
+"""Required public API for jacobian.math.groups.finite_abelian."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.groups import finite_abelian as finite_abelian_groups
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the finite_abelian_groups public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "FiniteAbelianCharacterSumCell",
         "FiniteAbelianCharacterSumIntervalProfileRequest",
@@ -26,11 +27,4 @@ def test_exact_public_api_symbols() -> None:
         "finite_abelian_group_factorization",
         "verify_finite_abelian_group_factorization",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(finite_abelian_groups.__all__)
-    assert len(finite_abelian_groups.__all__) == len(set(finite_abelian_groups.__all__))
-    assert all(not name.startswith("_") for name in finite_abelian_groups.__all__)
-    assert all(
-        hasattr(finite_abelian_groups, name) for name in finite_abelian_groups.__all__
-    )
+    assert_public_exports(finite_abelian_groups, expected)

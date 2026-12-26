@@ -1,12 +1,13 @@
-"""Exact public API contract for jacobian.math.topology.finite.open_sets."""
+"""Required public API for jacobian.math.topology.finite.open_sets."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.topology.finite import open_sets as finite_topology
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the finite_topology public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "BeatPointAnalysis",
         "BeatPointWitness",
@@ -24,9 +25,4 @@ def test_exact_public_api_symbols() -> None:
         "specialization_preorder",
         "verify_topology",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(finite_topology.__all__)
-    assert len(finite_topology.__all__) == len(set(finite_topology.__all__))
-    assert all(not name.startswith("_") for name in finite_topology.__all__)
-    assert all(hasattr(finite_topology, name) for name in finite_topology.__all__)
+    assert_public_exports(finite_topology, expected)

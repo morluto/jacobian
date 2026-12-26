@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 from sympy import Poly, apart, symbols
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math import polynomials
 
@@ -129,7 +130,7 @@ def test_native_quadratic_discriminant_is_computed_in_its_field(
         assert polynomials.discriminant(quadratic, x) == expected
 
 
-def test_exact_public_api_symbols() -> None:
+def test_required_public_api_symbols() -> None:
     expected = (
         "PolynomialExpressionSource",
         "QuarticCubicResolventResult",
@@ -186,16 +187,7 @@ def test_exact_public_api_symbols() -> None:
         "verify_polynomial_resultant",
         "verify_polynomial_square_free_decomposition",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(polynomials.__all__)
-    assert len(polynomials.__all__) == len(set(polynomials.__all__))
-    assert all(
-        not name.startswith("_") and hasattr(polynomials, name) for name in expected
-    )
-    # The checks above are scoped to `expected`, so a newly added private name
-    # would pass; the private-name rule also holds over the complete __all__.
-    assert all(not name.startswith("_") for name in polynomials.__all__)
+    assert_public_exports(polynomials, expected)
 
 
 def test_native_laurent_api_preserves_signed_support_and_zero_parent() -> None:

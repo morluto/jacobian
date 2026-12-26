@@ -1,11 +1,13 @@
-"""Exact public API contract for jacobian.math.matrices.combinatorial."""
+"""Required public API for jacobian.math.matrices.combinatorial."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.matrices import combinatorial as combinatorial_matrices
 
 
-def test_exact_public_api_symbols() -> None:
+def test_required_public_api_symbols() -> None:
     expected = (
         "HadamardMatrix",
         "SignMatrix",
@@ -17,13 +19,4 @@ def test_exact_public_api_symbols() -> None:
         "sign_profile",
         "sylvester",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(combinatorial_matrices.__all__)
-    assert len(combinatorial_matrices.__all__) == len(
-        set(combinatorial_matrices.__all__)
-    )
-    assert all(not name.startswith("_") for name in combinatorial_matrices.__all__)
-    assert all(
-        hasattr(combinatorial_matrices, name) for name in combinatorial_matrices.__all__
-    )
+    assert_public_exports(combinatorial_matrices, expected)

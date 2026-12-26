@@ -5,6 +5,7 @@ from fractions import Fraction
 from itertools import product
 
 import pytest
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian._exact import MAX_CANONICAL_INTEGER_DIGITS
 from jacobian.catalog.models import OperationDomainValidationError
@@ -12,7 +13,7 @@ from jacobian.math.combinatorics.finite_structures import sets
 from jacobian.math.combinatorics.finite_structures.sets._tools import TOOLS
 
 
-def test_exact_public_api_symbols() -> None:
+def test_required_public_api_symbols() -> None:
     expected = (
         "FiniteIntegerSet",
         "FiniteSetCoverageResult",
@@ -29,14 +30,7 @@ def test_exact_public_api_symbols() -> None:
         "union_cardinality",
     )
 
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(sets.__all__)
-    assert len(sets.__all__) == len(set(sets.__all__))
-    # The subset assertion above cannot see a newly added name, so the
-    # private-name rule is checked over the complete __all__.
-    assert all(not name.startswith("_") for name in sets.__all__)
-    assert all(hasattr(sets, name) for name in sets.__all__)
+    assert_public_exports(sets, expected)
 
 
 def test_all_eleven_finite_set_operations_are_published() -> None:

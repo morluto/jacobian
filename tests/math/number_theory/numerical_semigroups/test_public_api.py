@@ -2,6 +2,7 @@ from fractions import Fraction
 
 import pytest
 from pydantic import ValidationError
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.number_theory import numerical_semigroups
 from jacobian.math.number_theory import numerical_semigroups as ns
@@ -64,8 +65,7 @@ def test_native_operations_reject_invalid_or_undefined_inputs() -> None:
         ns.factorization_distance((1,), (1, 0))
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the numerical_semigroups public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "FactorizationGraph",
         "MinimalPresentationRelation",
@@ -89,11 +89,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_element_elasticity",
         "verify_summary",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(numerical_semigroups.__all__)
-    assert len(numerical_semigroups.__all__) == len(set(numerical_semigroups.__all__))
-    assert all(not name.startswith("_") for name in numerical_semigroups.__all__)
-    assert all(
-        hasattr(numerical_semigroups, name) for name in numerical_semigroups.__all__
-    )
+    assert_public_exports(numerical_semigroups, expected)

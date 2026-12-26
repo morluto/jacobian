@@ -1,12 +1,13 @@
-"""Exact public API contract for jacobian.math.logic.automata.tree."""
+"""Required public API for jacobian.math.logic.automata.tree."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.logic.automata import tree as tree_automata
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the tree_automata public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "AcceptedTreeHeightProfileResult",
         "BottomUpTreeAutomaton",
@@ -58,9 +59,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_tree_run",
         "verify_trim_tree_automaton",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(tree_automata.__all__)
-    assert len(tree_automata.__all__) == len(set(tree_automata.__all__))
-    assert all(not name.startswith("_") for name in tree_automata.__all__)
-    assert all(hasattr(tree_automata, name) for name in tree_automata.__all__)
+    assert_public_exports(tree_automata, expected)

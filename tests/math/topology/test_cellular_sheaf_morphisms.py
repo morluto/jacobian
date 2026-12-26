@@ -7,6 +7,8 @@ from fractions import Fraction
 
 import pytest
 from pydantic import ValidationError
+from tests.math.topology._triangle import q as _q
+from tests.math.topology._triangle import triangle_sheaf
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
@@ -21,11 +23,9 @@ from jacobian.math.topology.cellular_sheaves import (
     SheafField,
     SheafMorphismResult,
     SheafStalk,
-    from_cover_maps,
     morphism,
 )
 from jacobian.math.topology.cellular_sheaves._models import (
-    CoverRestrictionMatrix,
     SheafScalar,
 )
 from jacobian.math.topology.cellular_sheaves.extensions import (
@@ -33,52 +33,6 @@ from jacobian.math.topology.cellular_sheaves.extensions import (
     cochain_map,
     compose_morphisms,
 )
-
-
-def _q(value: str | int) -> CanonicalRational:
-    return CanonicalRational.from_fraction(Fraction(value))
-
-
-def _triangle_sheaf(
-    edge_scalar: CanonicalRational | None = None,
-    rank: int = 1,
-    all_cover_scalar: bool = False,
-) -> FiniteCellularSheaf:
-    if edge_scalar is None:
-        edge_scalar = _q(1)
-    complex_ = canonical_complex(("a", "b", "c"), (("a", "b", "c"),))
-    faces = tuple(face for group in complex_.faces_by_dimension for face in group.faces)
-    covers = tuple(
-        (face, coface)
-        for coface in faces
-        for face in faces
-        if len(coface) == len(face) + 1 and set(face) < set(coface)
-    )
-    result = from_cover_maps(
-        complex_,
-        SheafField.RATIONAL,
-        None,
-        tuple(
-            SheafStalk(simplex=face, basis=tuple(f"x{index}" for index in range(rank)))
-            for face in faces
-        ),
-        tuple(
-            CoverRestrictionMatrix(
-                source=face,
-                target=coface,
-                entries=(
-                    tuple(
-                        edge_scalar if all_cover_scalar or len(coface) == 2 else _q("1")
-                        for _ in range(rank)
-                    ),
-                )
-                * rank,
-            )
-            for face, coface in covers
-        ),
-    )
-    assert result.sheaf is not None
-    return result.sheaf
 
 
 def _fraction(value: SheafScalar) -> Fraction:
@@ -109,8 +63,8 @@ def _independent_square_oracle(
 
 
 def test_triangle_morphism_naturality_matches_independent_incidence_oracle() -> None:
-    source = _triangle_sheaf()
-    target = _triangle_sheaf()
+    source = triangle_sheaf()
+    target = triangle_sheaf()
     axis = source.canonical_face_order
     valid = tuple((face, ((_q("2"),),)) for face in axis)
     result = morphism(source, target, valid)
@@ -126,7 +80,7 @@ def test_triangle_morphism_naturality_matches_independent_incidence_oracle() -> 
 
 
 def test_morphism_revalidates_authored_parent_diamonds() -> None:
-    valid = _triangle_sheaf()
+    valid = triangle_sheaf()
     covers = tuple(
         restriction.model_copy(update={"entries": ((_q("2"),),)})
         if restriction.source == ("a",) and restriction.target == ("a", "b")
@@ -144,14 +98,14 @@ def test_morphism_revalidates_authored_parent_diamonds() -> None:
 
 
 def test_morphism_bounds_only_cover_coefficients_not_derived_composites() -> None:
-    sheaf = _triangle_sheaf(_q(10**40), all_cover_scalar=True)
+    sheaf = triangle_sheaf(_q(10**40))
     identity = tuple((cell, ((_q(1),),)) for cell in sheaf.canonical_face_order)
     result = morphism(sheaf, sheaf, identity)
     assert result.natural
 
 
 def test_composition_preserves_zero_dimensional_middle_stalks() -> None:
-    f, g, h = _triangle_sheaf(), _triangle_sheaf(rank=0), _triangle_sheaf()
+    f, g, h = triangle_sheaf(), triangle_sheaf(rank=0), triangle_sheaf()
     axis = f.canonical_face_order
     zero_components = tuple((face, ()) for face in axis)
     into_zero = morphism(f, g, zero_components)
@@ -163,7 +117,7 @@ def test_composition_preserves_zero_dimensional_middle_stalks() -> None:
 
 
 def test_cochain_map_consumer_rechecks_serialized_naturality_claim() -> None:
-    sheaf = _triangle_sheaf()
+    sheaf = triangle_sheaf()
     components = tuple(
         (face, ((_q("3") if face == ("a", "b") else _q("2"),),))
         for face in sheaf.canonical_face_order
@@ -183,14 +137,14 @@ def test_cochain_map_consumer_rechecks_serialized_naturality_claim() -> None:
 
 
 def test_cochain_map_structural_axes_survive_serialization_without_replay() -> None:
-    sheaf = _triangle_sheaf()
+    sheaf = triangle_sheaf()
     components = tuple((face, ((_q("2"),),)) for face in sheaf.canonical_face_order)
     result = cochain_map(morphism(sheaf, sheaf, components))
     assert SheafCochainMapResult.model_validate_json(result.model_dump_json()) == result
 
 
 def test_cochain_map_json_rejects_malformed_model_construct_axes_and_shapes() -> None:
-    sheaf = _triangle_sheaf()
+    sheaf = triangle_sheaf()
     components = tuple((face, ((_q("2"),),)) for face in sheaf.canonical_face_order)
     result = cochain_map(morphism(sheaf, sheaf, components))
     malformed_values = (
@@ -329,7 +283,7 @@ def test_cochain_map_admits_face_count_before_zero_rank_axes() -> None:
 
 
 def test_component_scalar_digit_bound_precedes_scalar_parsing() -> None:
-    sheaf = _triangle_sheaf()
+    sheaf = triangle_sheaf()
     huge = CanonicalRational(num=10**64, den=1)
     components = tuple((face, ((huge,),)) for face in sheaf.canonical_face_order)
     try:
@@ -354,7 +308,7 @@ def test_image_preflight_bounds_parent_containers_before_rebuilding() -> None:
         image_of_morphism,
     )
 
-    sheaf = _triangle_sheaf()
+    sheaf = triangle_sheaf()
     components = tuple((cell, ((_q(1),),)) for cell in sheaf.canonical_face_order)
     clean = morphism(sheaf, sheaf, components)
 

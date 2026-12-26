@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import copy
 import json
-import shutil
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from jacobian.backends import BackendUnavailableError, check_backend
 from jacobian.catalog.catalog import Catalog
-from jacobian.catalog.models import MathTool, OperationMatchRequest
+from jacobian.catalog.models import OperationMatchRequest
 from jacobian.dispatch import invoke_operation
 
 SINGULAR_OPERATIONS = (
@@ -23,19 +24,11 @@ SINGULAR_OPERATIONS = (
 )
 
 
-@pytest.fixture
-def without_native_backends(monkeypatch: pytest.MonkeyPatch) -> None:
-    original = shutil.which
-    monkeypatch.setattr(
-        shutil,
-        "which",
-        lambda command: (
-            None if command in ("Singular", "qepcad") else original(command)
-        ),
-    )
+@pytest.fixture(autouse=True)
+def without_native_backends(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
 
 
-@pytest.mark.usefixtures("without_native_backends")
 def test_default_python_operations_work_without_system_backends() -> None:
     import sympy
 
@@ -46,8 +39,10 @@ def test_default_python_operations_work_without_system_backends() -> None:
         "integer.compute.extended_gcd", {"left": "84", "right": "30"}, Catalog.open()
     )
     assert result.output["gcd"] == "6"
-    assert check_backend("singular").status == "MISSING"
-    assert check_backend("qepcad").status == "MISSING"
+    singular, qepcad = check_backend("singular"), check_backend("qepcad")
+    assert singular.status == qepcad.status == "MISSING"
+    assert singular.required_version == "4.4.x"
+    assert qepcad.required_version == "B 1.74"
 
 
 @pytest.mark.parametrize(
@@ -57,7 +52,6 @@ def test_default_python_operations_work_without_system_backends() -> None:
         "real_algebraic.plane_semialgebraic.component_profile.compute",
     ),
 )
-@pytest.mark.usefixtures("without_native_backends")
 def test_native_calls_raise_actionable_error(operation_id: str) -> None:
     catalog = Catalog.open()
     operation = catalog.operation(operation_id)
@@ -92,7 +86,6 @@ def test_native_calls_raise_actionable_error(operation_id: str) -> None:
     assert "server operator" in caught.value.installation
 
 
-@pytest.mark.usefixtures("without_native_backends")
 def test_discovery_keeps_declarations_when_backends_are_missing() -> None:
     catalog = Catalog.open()
     declared = {
@@ -115,12 +108,4 @@ def test_unknown_requirement_fails_catalog_declaration() -> None:
     operation = Catalog.open().operation(SINGULAR_OPERATIONS[1])
     assert operation is not None
     with pytest.raises(ValueError, match="unknown optional runtime"):
-        MathTool(
-            operation_id=operation.operation_id,
-            title=operation.title,
-            description=operation.description,
-            request_type=operation.request_type,
-            result_type=operation.result_type,
-            run=operation.run,
-            runtime_requirements=("unknown",),  # type: ignore[arg-type]
-        )
+        replace(operation, runtime_requirements=("unknown",))  # type: ignore[arg-type]

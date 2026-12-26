@@ -22,36 +22,30 @@ def _matrix(rows: list[list[str]]) -> list[list[dict[str, int]]]:
     return [[_q(entry) for entry in row] for row in rows]
 
 
-def _case(tmp_path: Path):
-    return _fixtures._prepare_case(tmp_path, TASK, "computed")
-
-
-def _rewrite(app: Path, submission: dict) -> None:
-    _fixtures._write_json(app / "submission.json", submission)
+def _check(tmp_path: Path, expected: float, **updates: object) -> None:
+    task, app, logs = _fixtures._prepare_case(tmp_path, TASK, "computed")
+    path = app / "submission.json"
+    submission = json.loads(path.read_text())
+    submission["result"].update(updates)
+    _fixtures._write_json(path, submission)
+    outcome = _verifier._run_verifier(task, app, logs)
+    assert outcome.details["correctness"] == expected
+    assert outcome.reward == expected
 
 
 def test_accepts_alternative_sum_zero_basis(tmp_path: Path) -> None:
-    task, app, logs = _case(tmp_path)
-    submission = json.loads((app / "submission.json").read_text())
-    submission["result"]["basis_change"] = _matrix(
-        [
-            ["1", "1", "0"],
-            ["1", "-1", "1"],
-            ["1", "0", "-1"],
-        ]
+    _check(
+        tmp_path,
+        1.0,
+        basis_change=_matrix([["1", "1", "0"], ["1", "-1", "1"], ["1", "0", "-1"]]),
+        basis_change_inverse=_matrix(
+            [
+                ["1/3", "1/3", "1/3"],
+                ["2/3", "-1/3", "-1/3"],
+                ["1/3", "1/3", "-2/3"],
+            ]
+        ),
     )
-    submission["result"]["basis_change_inverse"] = _matrix(
-        [
-            ["1/3", "1/3", "1/3"],
-            ["2/3", "-1/3", "-1/3"],
-            ["1/3", "1/3", "-2/3"],
-        ]
-    )
-    _rewrite(app, submission)
-
-    accepted = _verifier._run_verifier(task, app, logs)
-    assert accepted.details["correctness"] == 1.0
-    assert accepted.reward == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize(
@@ -73,40 +67,38 @@ def test_rejects_corrupted_certificates(
     field: str,
     replacement: object,
 ) -> None:
-    task, app, logs = _case(tmp_path)
-    submission = json.loads((app / "submission.json").read_text())
-    submission["result"][field] = replacement
-    _rewrite(app, submission)
-
-    rejected = _verifier._run_verifier(task, app, logs)
-    assert rejected.details["correctness"] == 0.0
-    assert rejected.reward == 0.0
+    _check(tmp_path, 0.0, **{field: replacement})
 
 
-def test_reordered_determinant_factors_are_accepted(tmp_path: Path) -> None:
-    task, app, logs = _case(tmp_path)
-    submission = json.loads((app / "submission.json").read_text())
-    submission["result"]["determinant_identity"]["factors"] = [
-        {"matrix": "A+2B", "exponent": 1},
-        {"matrix": "A-B", "exponent": 2},
-    ]
-    _rewrite(app, submission)
-    accepted = _verifier._run_verifier(task, app, logs)
-    assert accepted.details["correctness"] == 1.0
-    assert accepted.reward == pytest.approx(1.0)
+@pytest.mark.parametrize("powers,expected", [((1, 2), 1.0), ((2, 1), 0.0)])
+def test_reordered_factors_retain_channel_multiplicities(
+    tmp_path: Path, powers: tuple[int, int], expected: float
+) -> None:
+    _check(
+        tmp_path,
+        expected,
+        determinant_identity={
+            "factors": [
+                {"matrix": "A+2B", "exponent": powers[0]},
+                {"matrix": "A-B", "exponent": powers[1]},
+            ]
+        },
+    )
 
 
 def test_enforces_common_channel_first(tmp_path: Path) -> None:
-    task, app, logs = _case(tmp_path)
-    submission = json.loads((app / "submission.json").read_text())
-    result = submission["result"]
-    for row in result["basis_change"]:
-        row[0], row[1] = row[1], row[0]
-    result["basis_change_inverse"][0], result["basis_change_inverse"][1] = (
-        result["basis_change_inverse"][1],
-        result["basis_change_inverse"][0],
+    # Swap the first two columns and the corresponding inverse rows together.
+    # This is a valid diagonalization with the common channel second.
+    _check(
+        tmp_path,
+        0.0,
+        basis_change=_matrix([["1", "1", "1"], ["-1", "1", "0"], ["0", "1", "-1"]]),
+        basis_change_inverse=_matrix(
+            [
+                ["1/3", "-2/3", "1/3"],
+                ["1/3", "1/3", "1/3"],
+                ["1/3", "1/3", "-2/3"],
+            ]
+        ),
+        channels=["A-B", "A+2B", "A-B"],
     )
-    result["channels"] = ["A-B", "A+2B", "A-B"]
-    _rewrite(app, submission)
-    rejected = _verifier._run_verifier(task, app, logs)
-    assert rejected.details["correctness"] == 0.0

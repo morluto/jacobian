@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from types import ModuleType
+
 import pytest
 
 from jacobian._execution import (
+    BackendFailureReason,
     OperationBackendError,
     OperationResourceExhaustedError,
 )
 from jacobian.catalog.catalog import Catalog
-from jacobian.dispatch import OperationRequestValidationError, invoke_operation
+from jacobian.dispatch import invoke_operation
 from jacobian.math.logic import _sat, _smt, _unsat_core
 from jacobian.process import BoundedProcessResult
 
@@ -40,38 +43,10 @@ def _positive_cnf_query() -> dict[str, object]:
     return {"cnf": {"variables": ["x"], "clauses": [[1]]}}
 
 
-def _smt_worker_memory_exhaustion() -> BoundedProcessResult:
+def _worker_result(returncode: int, stdout: bytes) -> BoundedProcessResult:
     return BoundedProcessResult(
-        returncode=0,
-        stdout=(
-            b'{"kind":"execution_error","stage":"operation_execution",'
-            b'"resource":"memory"}'
-        ),
-        stderr=b"",
-        stdout_exceeded=False,
-        stderr_exceeded=False,
-        timed_out=False,
-    )
-
-
-def _sat_worker_memory_exhaustion() -> BoundedProcessResult:
-    return BoundedProcessResult(
-        returncode=0,
-        stdout=(
-            b'{"kind":"execution_error","stage":"operation_execution",'
-            b'"resource":"memory"}'
-        ),
-        stderr=b"",
-        stdout_exceeded=False,
-        stderr_exceeded=False,
-        timed_out=False,
-    )
-
-
-def _unsat_core_worker_unavailable() -> BoundedProcessResult:
-    return BoundedProcessResult(
-        returncode=2,
-        stdout=b"",
+        returncode=returncode,
+        stdout=stdout,
         stderr=b"",
         stdout_exceeded=False,
         stderr_exceeded=False,
@@ -80,96 +55,39 @@ def _unsat_core_worker_unavailable() -> BoundedProcessResult:
 
 
 @pytest.mark.parametrize(
-    ("operation_id", "payload"),
+    ("operation_id", "owner", "payload"),
     [
-        ("sat.solve", _positive_cnf_query()),
-        ("smt.solve", _positive_integer_query()),
-        ("smt.unsat_core", _contradictory_bounds_core()),
+        ("sat.solve", _sat, _positive_cnf_query()),
+        ("smt.solve", _smt, _positive_integer_query()),
     ],
+    ids=["sat", "smt"],
 )
-def test_dispatch_types_parser_resource_failure_as_execution_failure(
-    monkeypatch: pytest.MonkeyPatch, operation_id: str, payload: dict[str, object]
-) -> None:
-    """A fresh request validation cannot claim parser exhaustion is malformed.
-
-    ``math.run`` revalidates every payload. Backend parsing happens only in
-    the bounded owner worker, so a resource failure remains admissible and
-    surfaces as typed execution failure instead of
-    ``OperationRequestValidationError``.
-    """
-
-    if operation_id == "sat.solve":
-        monkeypatch.setattr(
-            _sat,
-            "run_bounded_process",
-            lambda *_args, **_kwargs: _sat_worker_memory_exhaustion(),
-        )
-    elif operation_id == "smt.solve":
-        monkeypatch.setattr(
-            _smt,
-            "run_bounded_process",
-            lambda *_args, **_kwargs: _smt_worker_memory_exhaustion(),
-        )
-    else:
-        monkeypatch.setattr(
-            _unsat_core,
-            "run_bounded_process",
-            lambda *_args, **_kwargs: _unsat_core_worker_unavailable(),
-        )
-
-    try:
-        with pytest.raises(
-            OperationBackendError
-            if operation_id == "smt.unsat_core"
-            else OperationResourceExhaustedError
-        ):
-            invoke_operation(operation_id, payload, Catalog.open())
-    except OperationRequestValidationError as exc:
-        raise AssertionError(
-            f"{operation_id} rejected a parser resource failure as caller error"
-        ) from exc
-
-
-def test_dispatch_reports_memory_exhaustion_for_smt_solve(
+def test_dispatch_reports_worker_memory_exhaustion(
     monkeypatch: pytest.MonkeyPatch,
+    operation_id: str,
+    owner: ModuleType,
+    payload: dict[str, object],
 ) -> None:
-    """The smt.solve execution path names the exhausted budget it translated."""
-
-    monkeypatch.setattr(
-        _smt,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _smt_worker_memory_exhaustion(),
+    """A valid request must surface the worker's exhausted budget."""
+    completed = _worker_result(
+        0,
+        b'{"kind":"execution_error","stage":"operation_execution","resource":"memory"}',
     )
-
+    monkeypatch.setattr(
+        owner, "run_bounded_process", lambda *_args, **_kwargs: completed
+    )
     with pytest.raises(OperationResourceExhaustedError) as caught:
-        invoke_operation("smt.solve", _positive_integer_query(), Catalog.open())
+        invoke_operation(operation_id, payload, Catalog.open())
     assert caught.value.resource == "memory"
 
 
-def test_dispatch_reports_memory_exhaustion_for_sat_solve(
+def test_dispatch_reports_unsat_core_worker_exit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    completed = _worker_result(2, b"")
     monkeypatch.setattr(
-        _sat,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _sat_worker_memory_exhaustion(),
+        _unsat_core, "run_bounded_process", lambda *_args, **_kwargs: completed
     )
-
-    with pytest.raises(OperationResourceExhaustedError) as caught:
-        invoke_operation("sat.solve", _positive_cnf_query(), Catalog.open())
-    assert caught.value.resource == "memory"
-
-
-def test_dispatch_types_unsat_core_initialization_failure_as_execution_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A failed core worker must not turn an accepted request into an import error."""
-
-    monkeypatch.setattr(
-        _unsat_core,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _unsat_core_worker_unavailable(),
-    )
-
-    with pytest.raises(OperationBackendError):
+    with pytest.raises(OperationBackendError) as caught:
         invoke_operation("smt.unsat_core", _contradictory_bounds_core(), Catalog.open())
+    assert caught.value.reason == BackendFailureReason.ABNORMAL_EXIT

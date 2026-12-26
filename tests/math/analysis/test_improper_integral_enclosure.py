@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from fractions import Fraction
-from time import sleep
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from jacobian._execution import OperationExecutionTimeoutError
+from jacobian import _execution
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
@@ -201,45 +202,40 @@ def test_smooth_factor_intermediate_overflow_is_typed_admission() -> None:
     )
 
 
-def test_large_positive_target_width_does_not_require_a_large_fraction() -> None:
+@pytest.mark.parametrize(
+    ("exponent", "truncation"),
+    [(MAX_DYADIC_EXPONENT, 1), (-56, 64)],
+    ids=["huge-width", "last-admitted-truncation"],
+)
+def test_unit_interval_tail_budget(exponent: int, truncation: int) -> None:
     result = enclose_endpoint_log_improper_integral(
-        _request(target_width={"mantissa": 1, "exponent": MAX_DYADIC_EXPONENT})
+        _request(target_width={"mantissa": 1, "exponent": exponent})
     )
-
-    assert result.left_tail.truncation == 1
-    assert result.right_tail.truncation == 1
-
-
-def test_unit_interval_tail_budget_boundary_uses_truncation_64() -> None:
-    result = enclose_endpoint_log_improper_integral(
-        _request(target_width={"mantissa": 1, "exponent": -56})
-    )
-
-    assert result.left_tail.truncation == 64
-    assert result.right_tail.truncation == 64
+    assert result.left_tail.truncation == result.right_tail.truncation == truncation
 
 
 def test_direct_native_call_checks_deadline_after_combined_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original_compute = improper_module.__dict__["_compute_definite_integral_enclosure"]
-    calls = 0
+    request = _request()
 
-    def delayed_second_quadrature(request: object) -> object:
-        nonlocal calls
-        result = original_compute(request)
-        calls += 1
-        if calls == 2:
-            sleep(1.05)
+    def finish_at_deadline(**data: Any) -> EndpointLogImproperIntegralResult:
+        result = EndpointLogImproperIntegralResult(**data)
+        execution = _execution.current_request_execution()
+        assert execution is not None
+        deadline = execution.started_at + request.wall_seconds
+        monkeypatch.setattr(
+            _execution, "time", SimpleNamespace(monotonic=lambda: deadline)
+        )
         return result
 
     monkeypatch.setattr(
-        improper_module,
-        "_compute_definite_integral_enclosure",
-        delayed_second_quadrature,
+        improper_module, "EndpointLogImproperIntegralResult", finish_at_deadline
     )
-    with pytest.raises(OperationExecutionTimeoutError):
-        enclose_endpoint_log_improper_integral(_request(wall_seconds=1))
+    with pytest.raises(_execution.OperationExecutionTimeoutError) as caught:
+        enclose_endpoint_log_improper_integral(request)
+    assert caught.value.elapsed_seconds == pytest.approx(request.wall_seconds, abs=1e-8)
+    assert caught.value.stage is _execution.OperationExecutionStage.RESULT_PROJECTION
 
 
 def test_tail_target_beyond_the_admitted_truncation_is_rejected() -> None:

@@ -1,6 +1,7 @@
 import json
 from collections.abc import Sequence
 from fractions import Fraction
+from math import factorial
 from unittest.mock import patch
 
 import pytest
@@ -26,13 +27,12 @@ from jacobian.math.polynomials.values import RationalFunction
 def _rf(
     terms: Sequence[tuple[Fraction | int, int]],
     *,
-    variable: str = "x",
     denominator: tuple[tuple[int, int], ...] = ((1, 0),),
 ) -> RationalFunction:
     return RationalFunction.model_validate(
         {
             "domain": "QQ",
-            "variables": [variable],
+            "variables": ["x"],
             "numerator": {
                 "terms": [
                     {
@@ -69,29 +69,12 @@ def _sinh_operator() -> DifferentialOreOperator:
     )
 
 
-def test_sinh_ode_carrier_matches_independent_taylor_recurrence() -> None:
+def test_sinh_carrier_preserves_the_initial_value_problem() -> None:
     carrier = differential_series_construct(
         _sinh_operator(),
         FiniteRationalSequence.model_validate({"values": [0, 1]}),
     )
 
-    # Independent coefficient comparison in y''-y=0 gives
-    # (n+2)(n+1)a_(n+2)=a_n; this oracle does not call the Ore kernel.
-    coefficients = [Fraction(0), Fraction(1)]
-    for n in range(8):
-        coefficients.append(coefficients[n] / ((n + 2) * (n + 1)))
-    assert coefficients == [
-        Fraction(0),
-        Fraction(1),
-        Fraction(0),
-        Fraction(1, 6),
-        Fraction(0),
-        Fraction(1, 120),
-        Fraction(0),
-        Fraction(1, 5040),
-        Fraction(0),
-        Fraction(1, 362880),
-    ]
     assert carrier.center == 0
     assert carrier.operator == _sinh_operator()
     assert [value.as_fraction() for value in carrier.initial_derivatives.values] == [
@@ -140,18 +123,7 @@ def test_singular_ode_center_is_not_misrepresented_as_unique_series() -> None:
 
 
 def test_coefficient_pole_at_center_is_rejected() -> None:
-    pole = RationalFunction.model_validate(
-        {
-            "domain": "QQ",
-            "variables": ["x"],
-            "numerator": {
-                "terms": [{"coefficient": {"num": 1, "den": 1}, "exponents": [0]}]
-            },
-            "denominator": {
-                "terms": [{"coefficient": {"num": 1, "den": 1}, "exponents": [1]}]
-            },
-        }
-    )
+    pole = _rf([(1, 0)], denominator=((1, 1),))
     with pytest.raises(OperationDomainValidationError, match="ordinary center"):
         differential_series_construct(
             DifferentialOreOperator.model_validate(
@@ -167,18 +139,7 @@ def test_coefficient_pole_at_center_is_rejected() -> None:
 
 
 def test_rational_unit_with_common_pole_preserves_ordinary_point() -> None:
-    pole = RationalFunction.model_validate(
-        {
-            "domain": "QQ",
-            "variables": ["x"],
-            "numerator": {
-                "terms": [{"coefficient": {"num": 1, "den": 1}, "exponents": [0]}]
-            },
-            "denominator": {
-                "terms": [{"coefficient": {"num": 1, "den": 1}, "exponents": [1]}]
-            },
-        }
-    )
+    pole = _rf([(1, 0)], denominator=((1, 1),))
     operator = DifferentialOreOperator.model_validate(
         {
             "terms": [
@@ -206,33 +167,13 @@ def test_series_value_decoding_does_not_repeat_ordinary_point_admission() -> Non
     assert DFinitePowerSeries.model_validate_json(value.model_dump_json()) == value
 
 
-def test_order_zero_operator_represents_the_zero_formal_series() -> None:
-    carrier = differential_series_construct(
-        DifferentialOreOperator.model_validate(
-            {"terms": [{"order": 0, "coefficient": _rf([(1, 0)]).model_dump()}]}
-        ),
-        {"values": []},
-    )
-    assert carrier.operator.order == 0
-    assert carrier.initial_derivatives.values == ()
-
-
 def test_sinh_prefix_matches_factorial_oracle_and_catalog_example() -> None:
     carrier = differential_series_construct(
         _sinh_operator(), FiniteRationalSequence.model_validate({"values": [0, 1]})
     )
     result = differential_series_generate_prefix(carrier, 10)
     assert [value.as_fraction() for value in result.values] == [
-        Fraction(0),
-        Fraction(1),
-        Fraction(0),
-        Fraction(1, 6),
-        Fraction(0),
-        Fraction(1, 120),
-        Fraction(0),
-        Fraction(1, 5040),
-        Fraction(0),
-        Fraction(1, 362880),
+        Fraction(i % 2, factorial(i)) for i in range(10)
     ]
 
     tool = next(
@@ -254,14 +195,12 @@ def test_initial_derivatives_are_converted_to_taylor_coefficients() -> None:
         ),
         {"values": [0, 0, 2]},
     )
-    result = differential_series_generate_prefix(carrier, 5)
-    assert [value.as_fraction() for value in result.values] == [
-        Fraction(0),
-        Fraction(0),
-        Fraction(1),
-        Fraction(0),
-        Fraction(0),
-    ]
+    # Both initial-only and recurrence paths must convert f''(0) to a_2.
+    for count in (3, 5):
+        result = differential_series_generate_prefix(carrier, count)
+        assert [value.as_fraction() for value in result.values] == [0, 0, 1, 0, 0][
+            :count
+        ]
 
 
 def test_order_zero_and_empty_prefix_have_exact_sequence_semantics() -> None:
@@ -271,6 +210,8 @@ def test_order_zero_and_empty_prefix_have_exact_sequence_semantics() -> None:
         ),
         {"values": []},
     )
+    assert carrier.operator.order == 0
+    assert carrier.initial_derivatives.values == ()
     assert [
         value.as_fraction()
         for value in differential_series_generate_prefix(carrier, 4).values
@@ -278,9 +219,9 @@ def test_order_zero_and_empty_prefix_have_exact_sequence_semantics() -> None:
     assert differential_series_generate_prefix(carrier, 0).values == ()
 
 
-def test_polynomial_coefficient_precondition_applies_to_degenerate_prefixes() -> None:
+def test_polynomial_coefficients_required_even_for_degenerate_prefixes() -> None:
     rational_coefficient = _rf([(1, 0)], denominator=((1, 1), (-1, 0)))
-    for order, count in ((1, 0), (0, 3)):
+    for order, count in ((1, 0), (0, 3), (1, 4)):
         series = differential_series_construct(
             DifferentialOreOperator.model_validate(
                 {
@@ -300,36 +241,6 @@ def test_polynomial_coefficient_precondition_applies_to_degenerate_prefixes() ->
             exc_info.value.errors()[0]["type"]
             == "ore_algebra.dfinite_prefix_polynomial_coefficients"
         )
-
-
-def test_rational_coefficient_outside_current_prefix_domain_is_rejected() -> None:
-    coefficient = RationalFunction.model_validate(
-        {
-            "domain": "QQ",
-            "variables": ["x"],
-            "numerator": {
-                "terms": [{"coefficient": {"num": 1, "den": 1}, "exponents": [0]}]
-            },
-            "denominator": {
-                "terms": [
-                    {"coefficient": {"num": 1, "den": 1}, "exponents": [1]},
-                    {"coefficient": {"num": -1, "den": 1}, "exponents": [0]},
-                ]
-            },
-        }
-    )
-    carrier = differential_series_construct(
-        DifferentialOreOperator.model_validate(
-            {"terms": [{"order": 1, "coefficient": coefficient.model_dump()}]}
-        ),
-        {"values": [1]},
-    )
-    with pytest.raises(OperationDomainValidationError) as exc_info:
-        differential_series_generate_prefix(carrier, 4)
-    assert (
-        exc_info.value.errors()[0]["type"]
-        == "ore_algebra.dfinite_prefix_polynomial_coefficients"
-    )
 
 
 def test_large_prefix_is_rejected_by_admission() -> None:
@@ -396,11 +307,11 @@ def test_recurrence_admission_uses_the_actual_common_denominator() -> None:
 
 
 def test_prefix_count_respects_existing_finite_sequence_length() -> None:
-    carrier = differential_series_construct(
-        _sinh_operator(), FiniteRationalSequence.model_validate({"values": [0, 1]})
-    )
+    from jacobian.math.number_theory.sequences.core.values import MAX_SEQUENCE_LENGTH
+
+    carrier = differential_series_construct(_sinh_operator(), {"values": [0, 1]})
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        differential_series_generate_prefix(carrier, 100_001)
+        differential_series_generate_prefix(carrier, MAX_SEQUENCE_LENGTH + 1)
     assert exc_info.value.errors()[0]["type"] == "ore_algebra.dfinite_prefix_request"
 
 

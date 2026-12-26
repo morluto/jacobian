@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from tests.math.function_fields._examples import artin_schreier_field, square_root_x
 from tests.math.function_fields._examples import element as _element
 from tests.math.function_fields._examples import rational as _rf
 
@@ -60,27 +61,12 @@ def _x(characteristic: int) -> PrimeFieldRationalFunction:
     return _rf(characteristic, (0, 1), (1,))
 
 
-# GF(2)(x)[y]/(y^2 + y + x): the standard elliptic-like quadratic model.
-GF2_FIELD = _field(
-    2,
-    (
-        _x(2),
-        _one(2),
-        _one(2),
-    ),
-)
+GF2_FIELD = artin_schreier_field()
 GF2_Y = _element(GF2_FIELD, (_zero(2), _one(2)))
 GF2_ONE = _element(GF2_FIELD, (_one(2), _zero(2)))
 
 # GF(3)(x)[y]/(y^2 - x).
-GF3_FIELD = _field(
-    3,
-    (
-        _rf(3, (0, 2), (1,)),  # -x
-        _zero(3),
-        _one(3),
-    ),
-)
+GF3_FIELD = square_root_x(3)
 GF3_Y = _element(GF3_FIELD, (_zero(3), _one(3)))
 
 # Every GF(3)-point specializes this polynomial to y^2, while the rational
@@ -102,29 +88,7 @@ def _multiply(
     return function_field_element_multiply(left, right).product
 
 
-def _equal(left: FiniteFunctionFieldElement, right: FiniteFunctionFieldElement) -> bool:
-    return left.model_dump_json() == right.model_dump_json()
-
-
 class TestKnownAnswers:
-    def test_gf2_generator_squared_reduces_to_y_plus_x(self) -> None:
-        product = _multiply(GF2_Y, GF2_Y)
-        assert product.coordinates[0] == _x(2)
-        assert product.coordinates[1] == _one(2)
-
-    def test_gf3_generator_squared_reduces_to_x(self) -> None:
-        product = _multiply(GF3_Y, GF3_Y)
-        assert product.coordinates[0] == _x(3)
-        assert product.coordinates[1] == _zero(3)
-
-    def test_gf2_mixed_product(self) -> None:
-        y_plus_x = _element(GF2_FIELD, (_x(2), _one(2)))
-        y_plus_one = _element(GF2_FIELD, (_one(2), _one(2)))
-        # (y + x)(y + 1) = x*y after reducing y^2 = y + x.
-        product = _multiply(y_plus_x, y_plus_one)
-        assert product.coordinates[0] == _zero(2)
-        assert product.coordinates[1] == _x(2)
-
     def test_gf3_subfield_product_is_ordinary_rational_function_product(self) -> None:
         x_squared = _element(GF3_FIELD, (_rf(3, (0, 0, 1), (1,)), _zero(3)))
         two = _element(GF3_FIELD, (_rf(3, (2,), (1,)), _zero(3)))
@@ -137,36 +101,42 @@ class TestKnownAnswers:
         # In the degree-one quotient y = -x, so the element y is the constant
         # coordinate -x and y^2 is x^2.
         y = _element(field, (_rf(3, (0, 2), (1,)),))
-        product = _multiply(y, y)
-        assert product.coordinates[0] == _rf(3, (0, 0, 1), (1,))
+        result = function_field_element_multiply(y, y)
+        expected = _rf(3, (0, 0, 1))
+        assert result.product.coordinates == (expected,)
+        assert [(t.y_power, t.coefficient) for t in result.raw_product_terms] == [
+            (0, expected)
+        ]
+        assert result.reduction_steps == ()
 
 
 class TestDefiningInvariants:
     def test_identity(self) -> None:
-        assert _equal(_multiply(GF2_Y, GF2_ONE), GF2_Y)
-        assert _equal(_multiply(GF2_ONE, GF2_Y), GF2_Y)
+        assert _multiply(GF2_Y, GF2_ONE) == GF2_Y
+        assert _multiply(GF2_ONE, GF2_Y) == GF2_Y
 
     def test_commutativity(self) -> None:
         a = _element(GF2_FIELD, (_x(2), _one(2)))
         b = _element(GF2_FIELD, (_one(2), _x(2)))
-        assert _equal(_multiply(a, b), _multiply(b, a))
+        assert _multiply(a, b) == _multiply(b, a)
 
     def test_associativity(self) -> None:
         a = _element(GF2_FIELD, (_x(2), _one(2)))
         b = _element(GF2_FIELD, (_one(2), _x(2)))
         c = _element(GF2_FIELD, (_one(2), _one(2)))
-        assert _equal(_multiply(_multiply(a, b), c), _multiply(a, _multiply(b, c)))
+        assert _multiply(_multiply(a, b), c) == _multiply(a, _multiply(b, c))
 
     def test_left_and_right_inverse(self) -> None:
         a = _element(GF3_FIELD, (_x(3), _one(3)))
         inverse = _element_inverse(a)
-        assert _equal(_multiply(a, inverse), _element(GF3_FIELD, (_one(3), _zero(3))))
-        assert _equal(_multiply(inverse, a), _element(GF3_FIELD, (_one(3), _zero(3))))
+        assert _multiply(a, inverse) == _element(GF3_FIELD, (_one(3), _zero(3)))
+        assert _multiply(inverse, a) == _element(GF3_FIELD, (_one(3), _zero(3)))
 
     def test_zero_is_absorbing(self) -> None:
         zero = _element(GF2_FIELD, (_zero(2), _zero(2)))
-        product = _multiply(GF2_Y, zero)
-        assert _equal(product, _element(GF2_FIELD, (_zero(2), _zero(2))))
+        result = function_field_element_multiply(GF2_Y, zero)
+        assert result.product == zero
+        assert not result.raw_product_terms and not result.reduction_steps
 
     def test_valuation_identity_on_the_subfield(self) -> None:
         # v_0 is the order of vanishing at the rational place x = 0.
@@ -203,91 +173,62 @@ def _valuation(value: PrimeFieldRationalFunction, characteristic: int) -> int:
 
 
 class TestIndependentBackendCrossCheck:
-    @staticmethod
-    def _reduce_with_sympy(
-        prime: int,
-        defining_numerators: tuple[tuple[int, ...], ...],
-        left_numerators: tuple[tuple[int, ...], ...],
-        right_numerators: tuple[tuple[int, ...], ...],
-    ) -> list[Any]:
+    @pytest.mark.parametrize(
+        "left,right,expected",
+        [
+            (GF2_Y, GF2_Y, (_x(2), _one(2))),
+            (GF3_Y, GF3_Y, (_x(3), _zero(3))),
+            (
+                _element(GF2_FIELD, (_x(2), _one(2))),
+                _element(GF2_FIELD, (_one(2), _one(2))),
+                (_zero(2), _x(2)),
+            ),
+        ],
+    )
+    def test_quadratic_product_matches_known_answer_and_sympy(
+        self,
+        left: FiniteFunctionFieldElement,
+        right: FiniteFunctionFieldElement,
+        expected: tuple[PrimeFieldRationalFunction, ...],
+    ) -> None:
         from sympy import GF, Poly, symbols
-        from sympy.polys.fields import FractionField
 
-        x_symbol, y_symbol = symbols("x y")
-        fraction_field = FractionField(GF(prime), [x_symbol])
+        x, y = symbols("x y")
+        domain = GF(left.field.characteristic).frac_field(x)
 
-        def as_poly(numerators: tuple[tuple[int, ...], ...]) -> Any:
+        def polynomial(values: tuple[PrimeFieldRationalFunction, ...]) -> Any:
             return Poly(
                 sum(
-                    _poly_expression(coefficient, x_symbol) * y_symbol**power
-                    for power, coefficient in enumerate(numerators)
+                    _poly_expression(c.numerator.coefficients, x)
+                    * y**i
+                    / _poly_expression(c.denominator.coefficients, x)
+                    for i, c in enumerate(values)
                 ),
-                y_symbol,
-                domain=fraction_field,
+                y,
+                domain=domain,
             )
 
-        defining = as_poly(defining_numerators)
-        product = Poly(
-            (as_poly(left_numerators) * as_poly(right_numerators)).as_expr(),
-            y_symbol,
-            domain=fraction_field,
-        )
-        return cast(list[Any], product.rem(defining).all_coeffs())
-
-    @staticmethod
-    def _coordinates_descending(
-        element: FiniteFunctionFieldElement,
-    ) -> list[Any]:
-        from sympy import GF, symbols
-        from sympy.polys.fields import FractionField
-
-        x_symbol = symbols("x")
-        fraction_field = FractionField(GF(element.field.characteristic), [x_symbol])
-
-        def convert(coordinate: PrimeFieldRationalFunction) -> Any:
-            numerator = fraction_field(
-                _poly_expression(coordinate.numerator.coefficients, x_symbol)
-            )
-            denominator = fraction_field(
-                _poly_expression(coordinate.denominator.coefficients, x_symbol)
-            )
-            return numerator / denominator
-
-        descending = [
-            convert(coordinate) for coordinate in reversed(element.coordinates)
-        ]
-        while descending and str(descending[0]) == "0":
-            descending.pop(0)
-        return [str(value) for value in descending]
-
-    def test_gf2_generator_squared_matches_sympy(self) -> None:
-        result = function_field_element_multiply(GF2_Y, GF2_Y)
-        expected = self._reduce_with_sympy(
-            2, ((0, 1), (1,), (1,)), ((), (1,)), ((), (1,))
-        )
-        assert [str(value) for value in expected] == self._coordinates_descending(
-            result.product
-        )
-
-    def test_gf3_generator_squared_matches_sympy(self) -> None:
-        result = function_field_element_multiply(GF3_Y, GF3_Y)
-        expected = self._reduce_with_sympy(
-            3, ((0, 2), (), (1,)), ((), (1,)), ((), (1,))
-        )
-        assert [str(value) for value in expected] == self._coordinates_descending(
-            result.product
-        )
-
-    def test_gf2_mixed_product_matches_sympy(self) -> None:
-        left = _element(GF2_FIELD, (_x(2), _one(2)))
-        right = _element(GF2_FIELD, (_one(2), _one(2)))
         result = function_field_element_multiply(left, right)
-        expected = self._reduce_with_sympy(
-            2, ((0, 1), (1,), (1,)), ((0, 1), (1,)), ((1,), (1,))
-        )
-        assert [str(value) for value in expected] == self._coordinates_descending(
-            result.product
-        )
+        assert (result.left, result.right) == (left, right)
+        assert result.product == _element(left.field, expected)
+        raw = polynomial(left.coordinates) * polynomial(right.coordinates)
+        modulus = polynomial(left.field.defining_polynomial)
+        assert raw.rem(modulus) == polynomial(result.product.coordinates)
+        # Each product has one monic y² to eliminate. Replacements
+        # record the terms subtracted from the unreduced polynomial.
+        (step,) = result.reduction_steps
+        assert step.y_power == 2 and step.coefficient == _one(left.field.characteristic)
+        for terms, reference in (
+            (result.raw_product_terms, raw),
+            (step.replacement_terms, modulus - Poly(y**2, y, domain=domain)),
+        ):
+            assert [t.y_power for t in terms] == sorted(
+                m[0] for m in reference.monoms()
+            )
+            for term in terms:
+                assert polynomial((term.coefficient,)) == Poly(
+                    reference.nth(term.y_power), y, domain=domain
+                )
 
     def test_flint_primitive_factorization_reconstructs_the_source(self) -> None:
         from flint import nmod_mpoly_ctx
@@ -474,33 +415,16 @@ class TestBoundariesAndAdversarial:
         )
 
 
-class TestParityAndSerialization:
-    def test_native_matches_catalog_tool(self) -> None:
-        tool = next(tool for tool in TOOLS if tool.operation_id == OPERATION_ID)
-        request = FunctionFieldElementMultiplyRequest(left=GF2_Y, right=GF2_Y)
-        assert (
-            tool.run(request).model_dump()
-            == function_field_element_multiply(request.left, request.right).model_dump()
-        )
-
-    def test_request_round_trip_through_json(self) -> None:
-        request = FunctionFieldElementMultiplyRequest(left=GF2_Y, right=GF2_Y)
-        encoded = request.model_dump_json()
-        assert (
-            FunctionFieldElementMultiplyRequest.model_validate_json(encoded) == request
-        )
-
-    def test_result_round_trip_through_json(self) -> None:
-        result = function_field_element_multiply(GF2_Y, GF2_Y)
-        encoded = result.model_dump_json()
-        parsed = type(result).model_validate_json(encoded)
-        assert parsed.model_dump() == result.model_dump()
-
-    def test_catalog_example_is_executable(self) -> None:
-        tool = next(tool for tool in TOOLS if tool.operation_id == OPERATION_ID)
-        request = tool.request_type.model_validate_json(
-            encode_strict_json(tool.examples[0].input), strict=True
-        )
-        result = tool.run(request)
-        assert result.product.coordinates[0].numerator.coefficients == (0, 1)
-        assert result.product.coordinates[1].numerator.coefficients == (1,)
+def test_catalog_example_matches_native_and_round_trips() -> None:
+    tool = next(tool for tool in TOOLS if tool.operation_id == OPERATION_ID)
+    request = tool.request_type.model_validate_json(
+        encode_strict_json(tool.examples[0].input), strict=True
+    )
+    native = FunctionFieldElementMultiplyRequest(left=GF2_Y, right=GF2_Y)
+    assert request == FunctionFieldElementMultiplyRequest.model_validate_json(
+        native.model_dump_json()
+    )
+    result = tool.run(request)
+    assert result == function_field_element_multiply(native.left, native.right)
+    assert result.product.coordinates == (_x(2), _one(2))
+    assert type(result).model_validate_json(result.model_dump_json()) == result

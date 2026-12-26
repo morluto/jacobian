@@ -7,6 +7,7 @@ from typing import Literal, cast
 
 import pytest
 from pydantic import ValidationError
+from tests.math.topology._link_diagrams import negative_curl, negative_hopf
 
 from jacobian.math.topology.links import (
     LinkCrossing,
@@ -17,51 +18,6 @@ from jacobian.math.topology.links import (
     link_state_circles,
 )
 from jacobian.math.topology.links.extensions_tools import TOOLS
-
-
-def _curl() -> OrientedLinkDiagram:
-    return OrientedLinkDiagram(
-        crossings=(
-            LinkCrossing(
-                crossing_id="curl",
-                half_edges=("h0", "h1", "h2", "h3"),
-                over_pair=(0, 2),
-                under_pair=(1, 3),
-                sign=-1,
-            ),
-        ),
-        arcs=(
-            OrientedDiagramArc(tail="h0", head="h3"),
-            OrientedDiagramArc(tail="h1", head="h2"),
-        ),
-    )
-
-
-def _hopf() -> OrientedLinkDiagram:
-    return OrientedLinkDiagram(
-        crossings=(
-            LinkCrossing(
-                crossing_id="c0",
-                half_edges=("a0", "b0", "a1", "b1"),
-                over_pair=(0, 2),
-                under_pair=(1, 3),
-                sign=-1,
-            ),
-            LinkCrossing(
-                crossing_id="c1",
-                half_edges=("a2", "b2", "a3", "b3"),
-                over_pair=(0, 2),
-                under_pair=(1, 3),
-                sign=-1,
-            ),
-        ),
-        arcs=(
-            OrientedDiagramArc(tail="a1", head="b2"),
-            OrientedDiagramArc(tail="a3", head="b0"),
-            OrientedDiagramArc(tail="b1", head="a2"),
-            OrientedDiagramArc(tail="b3", head="a0"),
-        ),
-    )
 
 
 def _curl_with_odd_over_pair() -> OrientedLinkDiagram:
@@ -120,7 +76,9 @@ def _raw_circle_oracle(
     return tuple(sorted(components, key=lambda row: tuple(sorted(row))))
 
 
-@pytest.mark.parametrize("diagram", (_curl(), _curl_with_odd_over_pair(), _hopf()))
+@pytest.mark.parametrize(
+    "diagram", (negative_curl("curl"), _curl_with_odd_over_pair(), negative_hopf())
+)
 def test_state_circles_match_independent_raw_dart_oracle_and_bracket(
     diagram: OrientedLinkDiagram,
 ) -> None:
@@ -192,12 +150,12 @@ def test_crossing_free_unlink_and_complete_state_shape() -> None:
         == ()
     )
     with pytest.raises(ValidationError) as exc_info:
-        LinkDiagramSmoothingState(diagram=_curl(), choices=())
+        LinkDiagramSmoothingState(diagram=negative_curl("curl"), choices=())
     assert exc_info.value.errors()[0]["type"] == "link_diagram.smoothing_state_axis"
 
 
 def test_state_circles_result_round_trip_and_catalog_publication() -> None:
-    state = LinkDiagramSmoothingState(diagram=_curl(), choices=("B",))
+    state = LinkDiagramSmoothingState(diagram=negative_curl("curl"), choices=("B",))
     result = link_state_circles(state)
     assert type(result).model_validate_json(result.model_dump_json()) == result
     tool = next(

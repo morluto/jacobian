@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from tests.math.topology._link_diagrams import negative_curl, negative_hopf
 
 from jacobian.math.topology.links import (
-    LinkCrossing,
     LinkCrossingProfileResult,
-    OrientedDiagramArc,
     OrientedLinkDiagram,
     link_crossing_profile,
 )
@@ -16,51 +15,6 @@ from jacobian.math.topology.links._extensions_models import BraidLetter, BraidWo
 from jacobian.math.topology.links.extensions import braid_closure
 from jacobian.math.topology.links.extensions_tools import TOOLS
 from jacobian.math.topology.links.operations import link_linking_matrix
-
-
-def _hopf() -> OrientedLinkDiagram:
-    return OrientedLinkDiagram(
-        crossings=(
-            LinkCrossing(
-                crossing_id="c0",
-                half_edges=("a0", "b0", "a1", "b1"),
-                over_pair=(0, 2),
-                under_pair=(1, 3),
-                sign=-1,
-            ),
-            LinkCrossing(
-                crossing_id="c1",
-                half_edges=("a2", "b2", "a3", "b3"),
-                over_pair=(0, 2),
-                under_pair=(1, 3),
-                sign=-1,
-            ),
-        ),
-        arcs=(
-            OrientedDiagramArc(tail="a1", head="b2"),
-            OrientedDiagramArc(tail="a3", head="b0"),
-            OrientedDiagramArc(tail="b1", head="a2"),
-            OrientedDiagramArc(tail="b3", head="a0"),
-        ),
-    )
-
-
-def _curl() -> OrientedLinkDiagram:
-    return OrientedLinkDiagram(
-        crossings=(
-            LinkCrossing(
-                crossing_id="c0",
-                half_edges=("h0", "h1", "h2", "h3"),
-                over_pair=(0, 2),
-                under_pair=(1, 3),
-                sign=-1,
-            ),
-        ),
-        arcs=(
-            OrientedDiagramArc(tail="h0", head="h3"),
-            OrientedDiagramArc(tail="h1", head="h2"),
-        ),
-    )
 
 
 def _component_roles_by_direct_traversal(
@@ -101,7 +55,10 @@ def _component_roles_by_direct_traversal(
 
 
 def test_crossing_profile_matches_independent_component_walk_and_writhe() -> None:
-    for diagram, expected_signs in ((_hopf(), (-1, -1)), (_curl(), (-1,))):
+    for diagram, expected_signs, self_crossing in (
+        (negative_hopf(), (-1, -1), False),
+        (negative_curl(), (-1,), True),
+    ):
         result = link_crossing_profile(diagram)
         oracle = _component_roles_by_direct_traversal(diagram)
         assert tuple(entry.sign for entry in result.crossings) == expected_signs
@@ -114,6 +71,10 @@ def test_crossing_profile_matches_independent_component_walk_and_writhe() -> Non
                 ("UNDER", entry.under_component_id),
             )
         }
+        for entry in result.crossings:
+            assert (
+                entry.over_component_id == entry.under_component_id
+            ) == self_crossing
         role_keys = tuple(oracle)
         assert set(actual) == set(oracle)
         assert all(
@@ -121,15 +82,6 @@ def test_crossing_profile_matches_independent_component_walk_and_writhe() -> Non
             for left in role_keys
             for right in role_keys
         )
-
-
-def test_crossing_profile_distinguishes_hopf_mixed_and_curl_self_crossings() -> None:
-    hopf = link_crossing_profile(_hopf())
-    assert all(
-        entry.over_component_id != entry.under_component_id for entry in hopf.crossings
-    )
-    curl = link_crossing_profile(_curl())
-    assert curl.crossings[0].over_component_id == curl.crossings[0].under_component_id
 
 
 def test_positive_hopf_crossing_signs_match_standard_braid_and_linking_conventions() -> (
@@ -162,7 +114,7 @@ def test_crossing_profile_handles_zero_crossing_unlink_and_serializes() -> None:
 
 
 def test_crossing_profile_result_rejects_wrong_component_pair() -> None:
-    result = link_crossing_profile(_hopf())
+    result = link_crossing_profile(negative_hopf())
     payload = result.model_dump(mode="json")
     payload["crossings"][0]["over_component_id"] = "missing"
     with pytest.raises(ValidationError) as exc_info:
@@ -176,6 +128,6 @@ def test_crossing_profile_is_published_in_native_operation_manifest() -> None:
         for tool in TOOLS
         if tool.operation_id == "link_diagram.crossing_profile.compute"
     )
-    result = tool.run(tool.request_type.model_validate({"diagram": _curl()}))
+    result = tool.run(tool.request_type.model_validate({"diagram": negative_curl()}))
     assert isinstance(result, LinkCrossingProfileResult)
     assert len(result.crossings) == 1

@@ -3,30 +3,41 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).parents[2]
 
 
-def _pull_request_trigger(workflow_path: str) -> str:
-    workflow = (ROOT / workflow_path).read_text(encoding="utf-8")
-    return workflow.split("  pull_request:", 1)[1].split("  merge_group:", 1)[0]
+@pytest.fixture(scope="module")
+def workflow() -> str:
+    return (ROOT / ".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
 
 
-def test_benchmark_labels_replan_without_generic_pr_edit_restarts() -> None:
-    pull_request_trigger = _pull_request_trigger(".github/workflows/benchmarks.yml")
+@pytest.fixture(scope="module")
+def spec(workflow: str) -> dict[str, Any]:
+    # Preserve the "on" key as a string.
+    parsed = yaml.load(workflow, Loader=yaml.BaseLoader)
+    assert isinstance(parsed, dict)
+    return parsed
 
-    assert "edited" not in pull_request_trigger
-    assert "labeled" in pull_request_trigger
-    assert "unlabeled" in pull_request_trigger
+
+def test_benchmark_labels_replan_without_generic_pr_edit_restarts(
+    spec: dict[str, Any],
+) -> None:
+    triggers = spec["on"]
+    assert {"schedule", "workflow_dispatch", "merge_group"} <= triggers.keys()
+    actions = triggers["pull_request"]["types"]
+    assert "edited" not in actions
+    assert {"labeled", "unlabeled"} <= set(actions)
 
 
-def test_benchmark_workflow_has_distinct_pr_merge_and_full_portfolio_tiers() -> None:
-    workflow = (ROOT / ".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
+def test_benchmark_workflow_has_distinct_pr_merge_and_full_portfolio_tiers(
+    workflow: str,
+) -> None:
 
-    assert "schedule:" in workflow
-    assert "workflow_dispatch:" in workflow
     assert "EVENT_NAME: ${{ github.event_name }}" in workflow
     assert '--event "$EVENT_NAME"' in workflow
     assert '--output "$plan_dir/plan.json"' in workflow
@@ -35,25 +46,23 @@ def test_benchmark_workflow_has_distinct_pr_merge_and_full_portfolio_tiers() -> 
     assert "ci:benchmark-full" in workflow
 
 
-def test_oracle_workers_do_not_repeat_benchmark_contract_suite() -> None:
-    workflow = (ROOT / ".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
-    oracle = workflow.split("  oracle:", 1)[1].split("  validation:", 1)[0]
-
-    assert "needs: [plan, static, contracts]" in oracle
-    assert "make harbor-oracle-task" in oracle
-    assert "make harbor-oracle DATASET" not in oracle
-
-
-def test_oracle_artifact_preserves_augmented_task_digest_manifest() -> None:
-    workflow = (ROOT / ".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
-    oracle = workflow.split("  oracle:", 1)[1].split("  validation:", 1)[0]
-
-    assert "jacobian-augmented-task-digests.*.json" in oracle
-    assert ".jacobian-augmented-task-digests.*.json" not in oracle
+def test_oracle_task_and_digest_artifact(spec: dict[str, Any]) -> None:
+    steps = spec["jobs"]["oracle"]["steps"]
+    commands = [step.get("run", "") for step in steps]
+    assert any("make harbor-oracle-task" in run for run in commands)
+    assert all("make harbor-oracle DATASET" not in run for run in commands)
+    paths = [
+        step["with"]["path"]
+        for step in steps
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+    ]
+    assert any("jacobian-augmented-task-digests.*.json" in path for path in paths)
+    assert all(".jacobian-augmented-task-digests.*.json" not in path for path in paths)
 
 
-def test_benchmark_contracts_run_once_for_record_and_digest_evidence() -> None:
-    workflow = (ROOT / ".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
+def test_benchmark_contracts_run_once_for_record_and_digest_evidence(
+    workflow: str,
+) -> None:
 
     assert "run: make harbor-validate" not in workflow
     assert workflow.count("run: make harbor-contracts harbor-adapter-checks") == 1
@@ -69,8 +78,9 @@ def test_benchmark_contracts_run_once_for_record_and_digest_evidence() -> None:
     assert "name: benchmark-plan" in workflow
 
 
-def test_benchmark_stable_gate_validates_provenance_receipts_in_python() -> None:
-    workflow = (ROOT / ".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
+def test_benchmark_stable_gate_validates_provenance_receipts_in_python(
+    workflow: str,
+) -> None:
     validation = workflow.split("  validation:", 1)[1].split("  timings:", 1)[0]
 
     assert "benchmarks.tooling.benchmark_validation" in validation
@@ -83,30 +93,28 @@ def test_benchmark_stable_gate_validates_provenance_receipts_in_python() -> None
     assert "check_lane()" not in validation
 
 
-def test_benchmark_plan_is_shown_as_json_in_the_job_summary() -> None:
-    workflow = (ROOT / ".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
+def test_benchmark_plan_is_shown_as_json_in_the_job_summary(workflow: str) -> None:
 
     assert "echo '```json'" in workflow
     assert 'cat "$plan_dir/plan.json"' in workflow
     assert "Plan receipt:" not in workflow
 
 
-def test_benchmark_job_outputs_are_only_if_projections() -> None:
-    workflow = (ROOT / ".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
-    outputs = workflow.split("    outputs:", 1)[1].split("    steps:", 1)[0]
-
-    assert "run-benchmark-check:" in outputs
-    assert "run-benchmark-record-schema:" in outputs
-    assert "run-benchmark-inventory:" in outputs
-    assert "run-benchmark-host-validation:" in outputs
-    assert "benchmark-host-validation-matrix:" in outputs
-    assert "run-benchmark-oracle:" in outputs
-    assert "benchmark-oracle-matrix:" in outputs
-    assert "benchmark-plan-version:" not in outputs
-    assert "benchmark-planner-digest:" not in outputs
-    assert "benchmark-plan-reasons:" not in outputs
-    assert "run-benchmark-prospective-digest:" not in outputs
-    assert "benchmark-oracle-scope:" not in outputs
+def test_benchmark_job_outputs_are_only_if_projections(
+    workflow: str, spec: dict[str, Any]
+) -> None:
+    names = {
+        "run-benchmark-check",
+        "run-benchmark-record-schema",
+        "run-benchmark-inventory",
+        "run-benchmark-host-validation",
+        "benchmark-host-validation-matrix",
+        "run-benchmark-oracle",
+        "benchmark-oracle-matrix",
+    }
+    assert spec["jobs"]["plan"]["outputs"] == {
+        name: "${{ steps.plan.outputs." + name + " }}" for name in names
+    }
     assert "PROSPECTIVE_DIGEST_FLAG" not in workflow
 
 
@@ -131,11 +139,10 @@ def test_local_oracle_attempts_are_serialized_on_a_shared_docker_host() -> None:
     assert "export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false" in harbor
 
 
-def test_oracle_guard_is_cancellable_without_weakening_required_validation() -> None:
-    workflow = yaml.safe_load(
-        (ROOT / ".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
-    )
-    oracle = workflow["jobs"]["oracle"]
+def test_oracle_guard_is_cancellable_without_weakening_required_validation(
+    spec: dict[str, Any],
+) -> None:
+    oracle = spec["jobs"]["oracle"]
     assert set(oracle["needs"]) == {"plan", "static", "contracts"}
     # Inspect the actual declarative guard, not a local scheduler simulation.
     terms = {
@@ -153,6 +160,6 @@ def test_oracle_guard_is_cancellable_without_weakening_required_validation() -> 
         "needs.contracts.result == 'success'",
         "needs.plan.outputs.run-benchmark-oracle == 'true'",
     }
-    validation = workflow["jobs"]["validation"]
+    validation = spec["jobs"]["validation"]
     assert validation["if"].strip() == "${{ always() }}"
     assert "oracle" in validation["needs"]

@@ -8,6 +8,7 @@ from itertools import combinations
 import pytest
 import sympy
 
+from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.graphs.values import IndexedSimpleUndirectedGraph
 from jacobian.math.matrices.chordal_psd import (
@@ -147,16 +148,13 @@ def test_output_bound() -> None:
         decompose_chordal_psd(matrix, graph)
 
 
-def test_retained_source_counts_toward_output_bits() -> None:
-    n = 1024
-    matrix, graph = _case([[0] * n for _ in range(n)], ())
-    with pytest.raises(OperationDomainValidationError, match="output bit"):
-        decompose_chordal_psd(matrix, graph)
-
-
-def test_serialized_zero_matrix_scaffolding_is_bounded() -> None:
-    n = 875
-    matrix, graph = _case([[0] * n for _ in range(n)], ())
+def test_retained_zero_matrix_counts_toward_output_bits() -> None:
+    # At 813 the cell scaffolding alone fits. Counting the 0/1 entries
+    # pushes the retained source over the limit, even with no PSD terms.
+    n = 813
+    zero = CanonicalRational(num=0, den=1)
+    matrix = RationalMatrix(entries=((zero,) * n,) * n)
+    graph = IndexedSimpleUndirectedGraph(vertex_count=n, edges=())
     with pytest.raises(OperationDomainValidationError, match="output bit"):
         decompose_chordal_psd(matrix, graph)
 

@@ -38,8 +38,8 @@ def test_count_law_matches_independent_bernoulli_trials() -> None:
                 )
 
             result = compute_poisson_binomial(request)
-            distribution = poisson_binomial(request.probabilities)
-            assert distribution == result.count_distribution
+            assert result.probabilities == request.probabilities
+            distribution = result.count_distribution
             assert [
                 (atom.value.as_fraction(), atom.probability.as_fraction())
                 for atom in distribution.atoms
@@ -78,6 +78,7 @@ def test_operation_admission_uses_the_typed_domain_error() -> None:
     with pytest.raises(OperationDomainValidationError) as caught:
         compute_poisson_binomial(request)
 
+    assert caught.value.errors()[0]["type"] == "probability.poisson_binomial.admission"
     assert caught.value.errors()[0]["loc"] == ("probabilities",)
 
 
@@ -87,49 +88,21 @@ def test_native_admission_rejects_result_digit_growth_before_execution() -> None
         poisson_binomial((CanonicalRational(num=1, den=denominator),) * 45)
 
 
-def test_native_result_probabilities_compose_into_request() -> None:
-    result = compute_poisson_binomial(
-        PoissonBinomialRequest(
-            probabilities=(
-                CanonicalRational.from_integer_ratio(1, 2),
-                CanonicalRational.from_integer_ratio(1, 3),
-            )
-        )
-    )
-
-    composed = compute_poisson_binomial(
-        PoissonBinomialRequest(probabilities=result.probabilities)
-    )
-
-    assert composed == result
-
-
-def test_serialized_result_probabilities_compose_into_request() -> None:
-    result = compute_poisson_binomial(
-        PoissonBinomialRequest(
-            probabilities=(CanonicalRational.from_integer_ratio(1, 2),)
-        )
-    )
-    payload = {"probabilities": result.model_dump(mode="json")["probabilities"]}
-
-    request = PoissonBinomialRequest.model_validate_json(json.dumps(payload))
-
-    assert request.probabilities == result.probabilities
-
-
-def test_result_distribution_round_trips_into_finite_raw_moment() -> None:
-    result = compute_poisson_binomial(
-        PoissonBinomialRequest(
-            probabilities=(
-                CanonicalRational.from_integer_ratio(1, 2),
-                CanonicalRational.from_integer_ratio(1, 3),
-            )
-        )
-    )
-    restored = type(result).model_validate_json(result.model_dump_json())
-
+def test_retained_trials_compose_natively_and_after_serialization() -> None:
     from jacobian.math.probability.operations import raw_moment
 
+    trials = (
+        CanonicalRational.from_integer_ratio(1, 2),
+        CanonicalRational.from_integer_ratio(1, 3),
+    )
+    result = compute_poisson_binomial(PoissonBinomialRequest(probabilities=trials))
+    assert poisson_binomial(trials) == result.count_distribution
+    restored = PoissonBinomialResult.model_validate_json(result.model_dump_json())
+    assert restored == result
+    composed = PoissonBinomialRequest(probabilities=result.probabilities)
+    payload = {"probabilities": result.model_dump(mode="json")["probabilities"]}
+    assert PoissonBinomialRequest.model_validate_json(json.dumps(payload)) == composed
+    assert compute_poisson_binomial(composed) == result
     moment = raw_moment(restored.count_distribution.atoms, 1)
     assert moment.moment.as_fraction() == Fraction(5, 6)
 

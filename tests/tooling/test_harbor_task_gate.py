@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 from benchmarks.tooling.harbor_suite import (
     HarborSuiteError,
-    Suite,
-    TaskRef,
     check_selected_tasks,
     get_suite,
     select_task_refs,
 )
+
+from tests.tooling.harbor_suite_support import _make_task_suite
 
 
 def test_selected_task_gate_accepts_multiple_explicit_leaf_tasks() -> None:
@@ -30,56 +30,41 @@ def test_selected_task_gate_accepts_multiple_explicit_leaf_tasks() -> None:
 
 
 @pytest.mark.parametrize(
-    ("dataset", "tasks"),
+    ("dataset", "tasks", "reason"),
     [
-        ("missing-dataset", ("graph-counterexample",)),
-        ("mathematical-benchmarks-v1", ("missing-task",)),
-        ("mathematical-benchmarks-v1", ()),
+        ("missing-dataset", ("graph-counterexample",), "unknown dataset"),
+        ("mathematical-benchmarks-v1", ("missing-task",), "unknown task"),
+        ("mathematical-benchmarks-v1", (), "at least one task"),
+        ("mathematical-benchmarks-v1", ("graph-counterexample",) * 2, "duplicates"),
     ],
 )
-def test_selected_task_gate_rejects_missing_or_empty_selection(
+def test_selected_task_gate_rejects_invalid_selection(
     dataset: str,
     tasks: tuple[str, ...],
+    reason: str,
 ) -> None:
-    with pytest.raises(
-        HarborSuiteError, match=r"unknown dataset|unknown task|at least one task"
-    ):
-        suite = get_suite(dataset)
-        select_task_refs(suite, tasks)
+    with pytest.raises(HarborSuiteError, match=reason):
+        select_task_refs(get_suite(dataset), tasks)
 
 
-def test_selected_task_gate_does_not_fall_back_to_all_tasks(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.usefixtures("synthetic_harbor_root")
+def test_selected_task_gate_validates_only_selected_bundles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    suite = get_suite("mathematical-benchmarks-v1")
-    validated: list[str] = []
+    suite = _make_task_suite(tmp_path, "test-v1-a", "test-v1-b")
+    first, second = suite.tasks
+    (second.path / "tests/verifier_support.py").write_text("def broken(:")
+    (second.path / "README.md").unlink()
 
-    def validate_task_spy(_suite: Suite, path: Path) -> list[str]:
-        validated.append(path.name)
-        return []
-
-    def task_digest_spy(_path: Path) -> str:
+    # Only the digest needs the pinned Harbor runtime.
+    def digest(path: Path) -> str:
+        if path == second.path:
+            raise ValueError("bad task digest")
         return "sha256:" + "0" * 64
 
-    def check_verifier_support_spy(
-        _suite: Suite,
-        refs: tuple[TaskRef, ...] | None = None,
-    ) -> list[str]:
-        validated.extend(ref.path.name for ref in (refs or ()))
-        return []
-
-    monkeypatch.setattr(
-        "benchmarks.tooling.harbor_suite.validate_task",
-        validate_task_spy,
-    )
-    monkeypatch.setattr(
-        "benchmarks.tooling.harbor_suite.task_digest",
-        task_digest_spy,
-    )
-    monkeypatch.setattr(
-        "benchmarks.tooling.harbor_suite.check_verifier_support",
-        check_verifier_support_spy,
-    )
-
-    assert check_selected_tasks(suite, ("graph-counterexample",)) == []
-    assert set(validated) == {"graph-counterexample"}
+    monkeypatch.setattr("benchmarks.tooling.harbor_suite.task_digest", digest)
+    assert check_selected_tasks(suite, (first.path.name,)) == []
+    failures = check_selected_tasks(suite, (second.path.name,))
+    assert any("README.md" in message for message in failures)
+    assert any("does not compile" in message for message in failures)
+    assert any("bad task digest" in message for message in failures)

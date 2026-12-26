@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,8 +11,7 @@ from benchmarks.tooling.errors import HarborSuiteError
 from tools import sync_harbor_verifier_support as checksum_tool
 
 from tests.tooling.harbor_suite_support import (
-    _make_canonical_task,
-    _make_suite_with_task,
+    _make_task_suite,
     patch_harbor_root,
 )
 
@@ -21,11 +19,8 @@ from tests.tooling.harbor_suite_support import (
 @pytest.fixture
 def two_bundles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     root = patch_harbor_root(monkeypatch, tmp_path)
-    suite, first = _make_suite_with_task(tmp_path)
-    second = _make_canonical_task(tmp_path, task_id="test-v1-b")
-    first_ref = suite.tasks[0]
-    second_ref = replace(first_ref, name="jacobian/test-v1-b", path=second)
-    suite = replace(suite, tasks=(first_ref, second_ref))
+    suite = _make_task_suite(tmp_path, "test-v1-a", "test-v1-b")
+    first, second = (ref.path for ref in suite.tasks)
     monkeypatch.setattr(checksum_tool, "ROOT", root)
     monkeypatch.setattr(checksum_tool, "get_suite", lambda _dataset: suite)
     template = tmp_path / "template.py"

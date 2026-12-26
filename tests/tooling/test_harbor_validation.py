@@ -13,6 +13,7 @@ from benchmarks.tooling.harbor_suite import (
 )
 
 from tests.tooling.harbor_suite_support import (
+    _make_canonical_task,
     _make_suite_with_task,
 )
 
@@ -70,15 +71,7 @@ def test_validate_task_topology_reports_workflow_fixture_digest_drift(
     tmp_path: Path,
 ) -> None:
     suite, task = _make_suite_with_task(tmp_path)
-    task_toml = (
-        (task / "task.toml")
-        .read_text()
-        .replace(
-            "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-            "sha256:" + "0" * 64,
-        )
-    )
-    (task / "task.toml").write_text(task_toml)
+    (task / "environment/input.json").write_text('{"changed": true}')
     failures = validate_task_topology(suite, task)
     assert any("fixture_digest" in f for f in failures)
 
@@ -139,7 +132,7 @@ def test_validate_task_topology_uses_git_ignore_status_for_interpreter_caches(
 
 @pytest.mark.usefixtures("synthetic_harbor_root")
 def test_validate_task_visibility_detects_host_path(tmp_path: Path) -> None:
-    _suite, task = _make_suite_with_task(tmp_path)
+    task = _make_canonical_task(tmp_path)
     (task / "instruction.md").write_text("Read /home/user/secret.txt for the answer.")
     failures = validate_task_visibility(task)
     assert any("host path" in f for f in failures)
@@ -147,7 +140,7 @@ def test_validate_task_visibility_detects_host_path(tmp_path: Path) -> None:
 
 @pytest.mark.usefixtures("synthetic_harbor_root")
 def test_validate_task_visibility_detects_secret(tmp_path: Path) -> None:
-    _suite, task = _make_suite_with_task(tmp_path)
+    task = _make_canonical_task(tmp_path)
     (task / "instruction.md").write_text(
         'api_key = "supersecretkey12345"'  # pragma: allowlist secret
     )
@@ -157,7 +150,7 @@ def test_validate_task_visibility_detects_secret(tmp_path: Path) -> None:
 
 @pytest.mark.usefixtures("synthetic_harbor_root")
 def test_validate_task_visibility_rejects_oracle_named_files(tmp_path: Path) -> None:
-    _suite, task = _make_suite_with_task(tmp_path)
+    task = _make_canonical_task(tmp_path)
     (task / "environment" / "expected.json").write_text("{}")
     failures = validate_task_visibility(task)
     assert any("Oracle/verifier" in f for f in failures)
@@ -165,10 +158,5 @@ def test_validate_task_visibility_rejects_oracle_named_files(tmp_path: Path) -> 
 
 @pytest.mark.usefixtures("synthetic_harbor_root")
 def test_validate_task_visibility_clean_for_normal_task(tmp_path: Path) -> None:
-    _suite, task = _make_suite_with_task(tmp_path)
+    task = _make_canonical_task(tmp_path)
     assert validate_task_visibility(task) == []
-
-
-# ---------------------------------------------------------------------------
-# Verifier support
-# ---------------------------------------------------------------------------

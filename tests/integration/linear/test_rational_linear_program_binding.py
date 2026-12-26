@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 from fractions import Fraction
 
@@ -22,14 +21,7 @@ def q(numerator: int, denominator: int = 1) -> CanonicalRational:
     return CanonicalRational.from_integer_ratio(numerator, denominator)
 
 
-pytestmark = pytest.mark.requires_backend("sympy")
-
-
-def _canonical(
-    numerator: int,
-    denominator: int = 1,
-) -> CanonicalRational:
-    return CanonicalRational.model_validate(q(numerator, denominator))
+pytestmark = pytest.mark.requires_backend("ppl")
 
 
 # minimize y subject to x+y=3 and x=1; the unique optimum is (1,2) with
@@ -56,7 +48,13 @@ UNBOUNDED_PROGRAM: dict[str, object] = {
 
 def _solve(program: dict[str, object]) -> RationalLinearProgramResult:
     request = RationalLinearProgramRequest.model_validate({"program": program})
-    return linear_program(request.program)
+    result = linear_program(request.program)
+    assert result.program == request.program
+    dumped = result.model_dump(mode="json")
+    restored = RationalLinearProgramResult.model_validate_json(json.dumps(dumped))
+    assert restored == result
+    assert dumped["program"] == request.program.model_dump(mode="json")
+    return result
 
 
 def _fractions(
@@ -71,11 +69,9 @@ def _dot(left: list[Fraction], right: list[Fraction]) -> Fraction:
 
 
 def test_optimal_outcome_retains_source_and_replays_strong_duality() -> None:
-    request = RationalLinearProgramRequest.model_validate({"program": BOUND_PROGRAM})
-    result = linear_program(request.program)
+    result = _solve(BOUND_PROGRAM)
 
     assert result.status == "OPTIMAL"
-    assert result.program == request.program
     x = _fractions(result.primal_candidate)
     y = _fractions(result.dual_candidate)
     c = [Fraction(0), Fraction(1)]
@@ -88,6 +84,7 @@ def test_optimal_outcome_retains_source_and_replays_strong_duality() -> None:
         for column, cj in zip(zip(*rows, strict=True), c, strict=True)
     )
     assert _dot(c, x) == _dot(b, y) == Fraction(2)
+    assert result.primal_objective == result.dual_objective == q(2)
     assert _fractions(result.primal_residuals) == [Fraction(0), Fraction(0)]
     assert _fractions(result.dual_slacks) == [Fraction(0), Fraction(0)]
 
@@ -97,6 +94,10 @@ def test_infeasible_outcome_carries_a_replayable_farkas_candidate() -> None:
 
     assert result.status == "INFEASIBLE"
     assert result.primal_candidate is None
+    assert (
+        RationalLinearProgramResult.model_validate_json(result.model_dump_json())
+        == result
+    )
     witness = _fractions(result.farkas_candidate)
     rows = [[Fraction(1), Fraction(1)], [Fraction(1), Fraction(0)]]
     b = [Fraction(1), Fraction(2)]
@@ -157,28 +158,24 @@ def test_admitted_edge_programs_stay_exact_and_bound_to_source(
     program: dict[str, object],
     objective: Fraction,
 ) -> None:
-    request = RationalLinearProgramRequest.model_validate({"program": program})
-    result = linear_program(request.program)
-
+    result = _solve(program)
     assert result.status == "OPTIMAL"
-    assert result.program == request.program
     candidate = _fractions(result.primal_candidate)
     rows = [
-        [value.as_fraction() for value in row] for row in request.program.coefficients
+        [value.as_fraction() for value in row] for row in result.program.coefficients
     ]
-    rhs = [value.as_fraction() for value in request.program.rhs]
-    coefficients = [value.as_fraction() for value in request.program.objective]
+    rhs = [value.as_fraction() for value in result.program.rhs]
+    coefficients = [value.as_fraction() for value in result.program.objective]
     assert all(value >= 0 for value in candidate)
     assert [_dot(row, candidate) for row in rows] == rhs
     assert _dot(coefficients, candidate) == objective
     assert result.primal_objective is not None
     assert result.primal_objective.as_fraction() == objective
+    assert result.dual_objective == result.primal_objective
 
 
 def test_empty_row_program_is_the_admitted_unconstrained_orthant() -> None:
-    zero_row = copy.deepcopy(BOUND_PROGRAM)
-    zero_row["coefficients"] = []
-    zero_row["rhs"] = []
+    zero_row = {**BOUND_PROGRAM, "coefficients": [], "rhs": []}
     program = StandardFormRationalLinearProgram.model_validate(zero_row)
 
     assert program.coefficients == ()
@@ -190,12 +187,12 @@ def test_fully_authored_optimal_payload_requires_structural_shape() -> None:
     forged = RationalLinearProgramResult(
         status="OPTIMAL",
         program=program,
-        primal_candidate=(_canonical(999), _canonical(0)),
-        primal_objective=_canonical(-123),
-        primal_residuals=(_canonical(77), _canonical(77)),
-        dual_candidate=(_canonical(456), _canonical(456)),
-        dual_objective=_canonical(-123),
-        dual_slacks=(_canonical(-88), _canonical(88)),
+        primal_candidate=(q(999), q(0)),
+        primal_objective=q(-123),
+        primal_residuals=(q(77), q(77)),
+        dual_candidate=(q(456), q(456)),
+        dual_objective=q(-123),
+        dual_slacks=(q(-88), q(88)),
     )
     assert forged.status == "OPTIMAL"
     with linear_validation_error():
@@ -212,9 +209,9 @@ def test_feasible_point_without_dual_remains_only_primal_feasible() -> None:
     feasible = RationalLinearProgramResult(
         status="PRIMAL_FEASIBLE",
         program=program,
-        primal_candidate=(_canonical(1), _canonical(2)),
-        primal_objective=_canonical(2),
-        primal_residuals=(_canonical(0), _canonical(0)),
+        primal_candidate=(q(1), q(2)),
+        primal_objective=q(2),
+        primal_residuals=(q(0), q(0)),
     )
     assert feasible.status == "PRIMAL_FEASIBLE"
     assert feasible.dual_candidate is None
@@ -232,25 +229,7 @@ def test_feasible_point_without_dual_remains_only_primal_feasible() -> None:
         )
 
 
-def test_valid_farkas_certificate_round_trips_through_serialization() -> None:
-    result = _solve(INFEASIBLE_PROGRAM)
-
-    restored = RationalLinearProgramResult.model_validate_json(result.model_dump_json())
-    assert restored == result
-    assert restored.program.variables == ("x", "y")
-
-
 def test_unbounded_outcome_requires_a_certificate() -> None:
     program = StandardFormRationalLinearProgram.model_validate(BOUND_PROGRAM)
     with linear_validation_error():
         RationalLinearProgramResult(status="UNBOUNDED", program=program)
-
-
-def test_serialization_round_trip_preserves_binding_and_replay() -> None:
-    for solve_program in (BOUND_PROGRAM, INFEASIBLE_PROGRAM, UNBOUNDED_PROGRAM):
-        result = _solve(solve_program)
-        dumped = result.model_dump(mode="json")
-        restored = RationalLinearProgramResult.model_validate_json(json.dumps(dumped))
-
-        assert restored == result
-        assert restored.program.model_dump(mode="json") == dumped["program"]

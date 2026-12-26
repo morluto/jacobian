@@ -6,7 +6,6 @@ import json
 import sys
 from copy import deepcopy
 from fractions import Fraction
-from math import prod
 
 import pytest
 from pydantic import ValidationError
@@ -72,8 +71,8 @@ def test_source_backed_tangent_collision_numerics_reconstruct_exactly() -> None:
         ((1, 2), (0, 2), (0, 1)),
     )
 
-    result = _compute(payload)
-    native = result
+    native = _compute(payload)
+    assert native.source.model_dump(mode="json") == payload
 
     assert native.valid is True
     assert native.failed_event_indices == ()
@@ -84,71 +83,33 @@ def test_source_backed_tangent_collision_numerics_reconstruct_exactly() -> None:
         assert row.slack.as_fraction() == Fraction(1, 64)
         assert row.inequality_holds is True
 
-    # Independent Fraction replay of the defining relation from retained source.
-    source = native.source
-    for row in native.inequalities:
-        expected_product = prod(
-            (
-                1 - source.witness_parameters[index].as_fraction()
-                for index in source.neighborhoods[row.event_index]
-            ),
-            start=Fraction(1),
-        )
-        expected_rhs = (
-            source.witness_parameters[row.event_index].as_fraction() * expected_product
-        )
-        assert row.neighborhood_product.as_fraction() == expected_product
-        assert row.right_hand_side.as_fraction() == expected_rhs
-        assert row.slack.as_fraction() == (
-            expected_rhs
-            - source.probability_upper_bounds[row.event_index].as_fraction()
-        )
 
-
-def test_empty_family_and_isolated_equality_are_exact() -> None:
+def test_empty_family() -> None:
     empty = _compute(_payload((), (), (), ()))
     assert empty.valid is True
     assert empty.inequalities == ()
     assert empty.failed_event_indices == ()
     assert empty.witness_product.as_fraction() == 1
 
-    isolated = _compute(
-        _payload(
-            ("A",),
-            (Fraction(1, 3),),
-            (Fraction(1, 3),),
-            ((),),
-        )
-    )
-    assert isolated.valid is True
-    assert isolated.inequalities[0].neighborhood_product.as_fraction() == 1
-    assert isolated.inequalities[0].right_hand_side.as_fraction() == Fraction(1, 3)
-    assert isolated.inequalities[0].slack.as_fraction() == 0
 
-
-def test_one_unit_rational_mutation_makes_the_boundary_fail() -> None:
-    equal = _compute(
-        _payload(
-            ("A",),
-            (Fraction(3, 8),),
-            (Fraction(3, 8),),
-            ((),),
-        )
-    )
-    failed = _compute(
-        _payload(
-            ("A",),
-            (Fraction(4, 8),),
-            (Fraction(3, 8),),
-            ((),),
-        )
-    )
-
-    assert equal.valid is True
-    assert equal.inequalities[0].slack.as_fraction() == 0
-    assert failed.valid is False
-    assert failed.failed_event_indices == (0,)
-    assert failed.inequalities[0].slack.as_fraction() == Fraction(-1, 8)
+@pytest.mark.parametrize(
+    ("witness", "excess"),
+    [
+        (Fraction(1, 3), Fraction()),
+        (Fraction(3, 8), Fraction()),
+        (Fraction(3, 8), Fraction(1, 8)),
+        (Fraction(), Fraction()),
+        (Fraction(), Fraction(1, 10)),
+    ],
+)
+def test_isolated_equality_and_excess(witness: Fraction, excess: Fraction) -> None:
+    result = _compute(_payload(("A",), (witness + excess,), (witness,), ((),)))
+    (row,) = result.inequalities
+    assert row.neighborhood_product.as_fraction() == 1
+    assert row.right_hand_side.as_fraction() == witness
+    assert row.slack.as_fraction() == -excess
+    assert result.valid == row.inequality_holds == (excess == 0)
+    assert result.failed_event_indices == ((0,) if excess else ())
 
 
 def test_directed_neighborhood_reversal_changes_the_decision() -> None:
@@ -174,19 +135,22 @@ def test_directed_neighborhood_reversal_changes_the_decision() -> None:
     assert reversed_relation.failed_event_indices == (1,)
 
 
-def test_listed_self_neighbor_is_included_once() -> None:
+def test_multiple_failures_keep_their_order_and_distinct_slacks() -> None:
     result = _compute(
         _payload(
-            ("A",),
-            (Fraction(1, 4),),
-            (Fraction(1, 2),),
-            ((0,),),
+            ("A", "B", "C"),
+            (Fraction(1, 2), Fraction(1, 4), Fraction(1)),
+            (Fraction(1, 2), Fraction(1, 4), Fraction(1, 3)),
+            ((1,), (), (0, 1)),
         )
     )
-
-    assert result.valid is True
-    assert result.inequalities[0].neighborhood_product.as_fraction() == Fraction(1, 2)
-    assert result.inequalities[0].right_hand_side.as_fraction() == Fraction(1, 4)
+    assert not result.valid
+    assert result.failed_event_indices == (0, 2)
+    assert [r.slack.as_fraction() for r in result.inequalities] == [
+        Fraction(-1, 8),
+        Fraction(),
+        Fraction(-7, 8),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -229,16 +193,6 @@ def test_probability_and_witness_domains_are_admitted_before_multiplication(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         _compute(_payload(("A",), (probability,), (witness,), ((),)))
-
-
-def test_zero_witness_has_the_exact_expected_boundary_behavior() -> None:
-    valid = _compute(_payload(("A",), (Fraction(),), (Fraction(),), ((),)))
-    invalid = _compute(_payload(("A",), (Fraction(1, 10),), (Fraction(),), ((),)))
-
-    assert valid.valid is True
-    assert valid.inequalities[0].right_hand_side.as_fraction() == 0
-    assert invalid.valid is False
-    assert invalid.inequalities[0].slack.as_fraction() == Fraction(-1, 10)
 
 
 def test_axis_aligned_fields_and_labels_are_canonical() -> None:
@@ -320,6 +274,8 @@ def test_native_function_returns_the_source_bound_canonical_value() -> None:
     result = check_asymmetric_local_lemma_witness(source)
 
     assert result.source is source
+    assert result.inequalities[0].neighborhood_product.as_fraction() == Fraction(1, 2)
+    assert result.inequalities[0].right_hand_side.as_fraction() == Fraction(1, 4)
     assert result.valid is True
     assert result.inequalities[0].slack.as_fraction() == 0
 
@@ -349,7 +305,10 @@ def test_raw_input_rational_digit_bound_precedes_canonical_integer_parsing() -> 
         ):
             payload = _payload(("A",), (Fraction(),), (Fraction(),), ((),))
             payload["probability_upper_bounds"] = [{"num": oversized, "den": "1"}]
-            with pytest.raises(ValidationError):
+            with pytest.raises(
+                ValidationError,
+                match=f"{MAX_LOCAL_LEMMA_INPUT_RATIONAL_DIGITS}-digit bound",
+            ):
                 AsymmetricLocalLemmaWitness.model_validate_json(json.dumps(payload))
     finally:
         sys.set_int_max_str_digits(previous_limit)
@@ -364,7 +323,9 @@ def test_raw_result_digit_bound_precedes_source_replay() -> None:
         "den": "1",
     }
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(
+        ValidationError, match=f"{MAX_LOCAL_LEMMA_RESULT_RATIONAL_DIGITS}-digit bound"
+    ):
         AsymmetricLocalLemmaWitnessCheckResult.model_validate_json(
             json.dumps(serialized)
         )
@@ -377,7 +338,7 @@ def test_event_count_is_rejected_in_raw_preflight() -> None:
         "witness_parameters": [],
         "neighborhoods": [],
     }
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="event_labels exceeds"):
         _compute(payload)
 
 
@@ -391,36 +352,43 @@ def test_incidence_count_is_rejected_in_raw_preflight() -> None:
         (Fraction(),) * MAX_LOCAL_LEMMA_EVENTS,
         (full_neighborhood,) * full_rows + ((),) * (MAX_LOCAL_LEMMA_EVENTS - full_rows),
     )
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="neighborhoods exceed the"):
         _compute(payload)
 
 
-def test_preflight_rejects_one_overgrown_exact_result_component() -> None:
-    event_count = 130
-    denominator = 10**255
-    payload = _payload(
-        tuple(f"E{index}" for index in range(event_count)),
-        (Fraction(),) * event_count,
-        (Fraction(1, denominator),) * event_count,
-        (tuple(range(1, event_count)),) + ((),) * (event_count - 1),
+@pytest.mark.parametrize(
+    ("count", "width", "reason"),
+    [
+        (130, 129, "event 0 can exceed"),
+        (130, 0, "all-event witness product"),
+        (200, 8, "inequality rows"),
+        (120, 12, "inequality rows"),
+    ],
+)
+def test_structural_replay_precedes_result_budget(
+    count: int, width: int, reason: str
+) -> None:
+    # The 120-event ledger exceeds the aggregate bound even though its
+    # all-event product fits. At 130 events the product alone can overflow.
+    neighborhoods = (
+        (tuple(range(1, count)),) + ((),) * (count - 1)
+        if width == count - 1
+        else (tuple(range(width)),) * count
     )
-
-    with pytest.raises(OperationResourceAdmissionError):
-        _compute(payload)
-
-
-def test_preflight_rejects_overgrown_complete_result_ledger() -> None:
-    event_count = 200
-    denominator = 10**255
     payload = _payload(
-        tuple(f"E{index}" for index in range(event_count)),
-        (Fraction(),) * event_count,
-        (Fraction(1, denominator),) * event_count,
-        (tuple(range(8)),) * event_count,
+        tuple(f"E{i}" for i in range(count)),
+        (Fraction(),) * count,
+        (Fraction(1, 10**255),) * count,
+        neighborhoods,
     )
-
-    with pytest.raises(OperationResourceAdmissionError):
-        _compute(payload)
+    source = AsymmetricLocalLemmaWitness.model_validate_json(json.dumps(payload))
+    assert (
+        AsymmetricLocalLemmaWitness.model_validate_json(source.model_dump_json())
+        == source
+    )
+    with pytest.raises(OperationResourceAdmissionError, match=reason) as exc:
+        check_asymmetric_local_lemma_witness(source)
+    assert exc.value.errors()[0]["type"] == "probability.local_lemma_result_bound"
 
 
 def test_operation_declares_the_exact_public_contract() -> None:
@@ -477,23 +445,3 @@ def test_source_and_result_parsing_do_not_replay_local_lemma_computation(
         ASYMMETRIC_LOCAL_LEMMA_OPERATION.result_type
         is AsymmetricLocalLemmaWitnessCheckResult
     )
-
-
-def test_unadmitted_witness_can_be_structurally_parsed_without_expansion() -> None:
-    count = 130
-    source = AsymmetricLocalLemmaWitness.model_validate_json(
-        json.dumps(
-            _payload(
-                tuple(f"E{i}" for i in range(count)),
-                (Fraction(),) * count,
-                (Fraction(1, 10**255),) * count,
-                (tuple(range(1, count)),) + ((),) * (count - 1),
-            )
-        )
-    )
-    assert (
-        AsymmetricLocalLemmaWitness.model_validate_json(source.model_dump_json())
-        == source
-    )
-    with pytest.raises(OperationResourceAdmissionError):
-        check_asymmetric_local_lemma_witness(source)

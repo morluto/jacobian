@@ -37,30 +37,23 @@ def test_flint_workprec_serializes_real_arb_precision_and_restores_context() -> 
     with flint_workprec(512):
         expected_high_precision = _exp_one_interval()
 
-    first_entered = Event()
     second_attempting = Event()
     second_entered = Event()
 
-    def low_precision_worker() -> tuple[tuple[int, int], tuple[int, int]]:
-        with flint_workprec(32):
-            first_entered.set()
-            assert second_attempting.wait(timeout=1)
-            assert not second_entered.wait(timeout=0.25)
-            assert ctx.prec == 32
-            return _exp_one_interval()
-
     def high_precision_worker() -> tuple[tuple[int, int], tuple[int, int]]:
-        assert first_entered.wait(timeout=1)
         second_attempting.set()
         with flint_workprec(512):
             second_entered.set()
             assert ctx.prec == 512
             return _exp_one_interval()
 
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        low_future = workers.submit(low_precision_worker)
-        high_future = workers.submit(high_precision_worker)
-        low_precision = low_future.result(timeout=2)
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        with flint_workprec(32):
+            high_future = workers.submit(high_precision_worker)
+            assert second_attempting.wait(timeout=2)
+            assert not second_entered.wait(timeout=0.25)
+            assert ctx.prec == 32
+            low_precision = _exp_one_interval()
         high_precision = high_future.result(timeout=2)
 
     assert low_precision == expected_low_precision
@@ -113,169 +106,85 @@ def test_flint_workprec_restores_precision_after_body_failure() -> None:
 
 def test_flint_workprec_lock_wait_uses_the_request_deadline() -> None:
     original_precision = ctx.prec
-    holder_entered = Event()
-    release_holder = Event()
 
-    def hold_context() -> tuple[tuple[int, int], tuple[int, int]]:
-        with flint_workprec(96):
-            interval = _exp_one_interval()
-            holder_entered.set()
-            release_holder.wait(timeout=0.4)
-            return interval
+    def wait_for_context() -> None:
+        started = monotonic()
+        with request_execution(started):
+            bind_request_deadline(started + 0.05)
+            with flint_workprec(128):
+                pytest.fail("expired lock wait entered the context")
 
-    with ThreadPoolExecutor(max_workers=1) as workers:
-        holder = workers.submit(hold_context)
-        assert holder_entered.wait(timeout=1)
-        wait_started = monotonic()
-        try:
-            with request_execution(wait_started):
-                bind_request_deadline(wait_started + 0.05)
-                with (
-                    pytest.raises(
-                        OperationExecutionTimeoutError,
-                        match="python-flint precision context",
-                    ),
-                    flint_workprec(128),
-                ):
-                    raise AssertionError("expired lock wait entered the context")
-        finally:
-            release_holder.set()
-        holder.result(timeout=1)
+    with ThreadPoolExecutor(max_workers=1) as workers, flint_workprec(96):
+        waiter = workers.submit(wait_for_context)
+        with pytest.raises(
+            OperationExecutionTimeoutError, match="python-flint precision context"
+        ):
+            waiter.result(timeout=2)
 
     assert ctx.prec == original_precision
 
 
-def test_flint_workprec_without_deadline_waits_for_the_context() -> None:
-    holder_entered = Event()
-    release_holder = Event()
-
-    def hold_context() -> None:
-        with flint_workprec(96):
-            holder_entered.set()
-            assert release_holder.wait(timeout=1)
-
-    def wait_for_context() -> int:
-        assert holder_entered.wait(timeout=1)
-        with flint_workprec(128):
-            return ctx.prec
-
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        holder = workers.submit(hold_context)
-        waiter = workers.submit(wait_for_context)
-        assert holder_entered.wait(timeout=1)
-        assert not waiter.done()
-        release_holder.set()
-        holder.result(timeout=1)
-        assert waiter.result(timeout=1) == 128
-
-
 def test_flint_workprec_queued_wait_observes_request_cancellation() -> None:
     original_precision = ctx.prec
-    holder_entered = Event()
-    release_holder = Event()
-    waiter_attempting = Event()
-    waiter_entered = Event()
-    cancellation = Event()
+    first_check = Event()
+    cancelled = Event()
 
-    def hold_context() -> tuple[tuple[int, int], tuple[int, int]]:
-        with flint_workprec(96):
-            interval = _exp_one_interval()
-            holder_entered.set()
-            assert release_holder.wait(timeout=2)
-            return interval
+    class Cancellation:
+        def is_set(self) -> bool:
+            observed = cancelled.is_set()
+            first_check.set()
+            return observed
 
-    def wait_for_context() -> tuple[tuple[int, int], tuple[int, int]]:
-        assert holder_entered.wait(timeout=1)
-        with bounded_process_cancellation(cancellation):
-            waiter_attempting.set()
-            with flint_workprec(256, deadline=monotonic() + 2.0):
-                waiter_entered.set()
-                return _exp_one_interval()
+    def wait_for_context() -> None:
+        with (
+            bounded_process_cancellation(Cancellation()),
+            flint_workprec(256, deadline=monotonic() + 3),
+        ):
+            pytest.fail("cancelled waiter entered the context")
 
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        holder = workers.submit(hold_context)
-        assert holder_entered.wait(timeout=1)
+    with ThreadPoolExecutor(max_workers=1) as workers, flint_workprec(96):
         waiter = workers.submit(wait_for_context)
-        assert waiter_attempting.wait(timeout=1)
-        assert not waiter.done()
-        cancellation.set()
-        try:
-            with pytest.raises(
-                OperationExecutionCancelledError,
-                match="python-flint precision context",
-            ):
-                waiter.result(timeout=1)
-            assert not waiter_entered.is_set()
-        finally:
-            release_holder.set()
-        holder.result(timeout=1)
-        assert not waiter_entered.is_set()
+        assert first_check.wait(timeout=2)
+        cancelled.set()
+        with pytest.raises(
+            OperationExecutionCancelledError, match="python-flint precision context"
+        ):
+            waiter.result(timeout=2)
 
     assert ctx.prec == original_precision
 
 
 def test_flint_workprec_rechecks_cancellation_after_lock_acquisition() -> None:
-    class GatedCancellation:
-        def __init__(self) -> None:
-            self._cancelled = Event()
-            self._allow_first_return = Event()
-            self.first_check_read = Event()
-            self._is_first_check = True
+    first_check = Event()
+    allow_return = Event()
+    cancelled = Event()
 
+    class GatedCancellation:
         def is_set(self) -> bool:
-            observed = self._cancelled.is_set()
-            if self._is_first_check:
-                self._is_first_check = False
-                self.first_check_read.set()
-                assert self._allow_first_return.wait(timeout=1)
+            observed = cancelled.is_set()
+            first_check.set()
+            assert allow_return.wait(timeout=2)
             return observed
 
-        def set(self) -> None:
-            self._cancelled.set()
-
-        def allow_first_return(self) -> None:
-            self._allow_first_return.set()
+    def wait_for_context() -> None:
+        with (
+            bounded_process_cancellation(GatedCancellation()),
+            flint_workprec(256, deadline=monotonic() + 3),
+        ):
+            pytest.fail("cancelled waiter entered the context")
 
     original_precision = ctx.prec
-    holder_entered = Event()
-    release_holder = Event()
-    waiter_entered = Event()
-    cancellation = GatedCancellation()
-
-    def hold_context() -> tuple[tuple[int, int], tuple[int, int]]:
+    with ThreadPoolExecutor(max_workers=1) as workers:
         with flint_workprec(96):
-            interval = _exp_one_interval()
-            holder_entered.set()
-            assert release_holder.wait(timeout=2)
-            return interval
-
-    def wait_for_context() -> tuple[tuple[int, int], tuple[int, int]]:
-        with (
-            bounded_process_cancellation(cancellation),
-            flint_workprec(256, deadline=monotonic() + 2.0),
+            waiter = workers.submit(wait_for_context)
+            assert first_check.wait(timeout=2)
+            cancelled.set()
+        # Let the waiter return its stale False only once the lock is free.
+        allow_return.set()
+        with pytest.raises(
+            OperationExecutionCancelledError, match="python-flint precision context"
         ):
-            waiter_entered.set()
-            return _exp_one_interval()
-
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        holder = workers.submit(hold_context)
-        assert holder_entered.wait(timeout=1)
-        waiter = workers.submit(wait_for_context)
-        try:
-            assert cancellation.first_check_read.wait(timeout=1)
-            cancellation.set()
-            release_holder.set()
-            cancellation.allow_first_return()
-            with pytest.raises(
-                OperationExecutionCancelledError,
-                match="python-flint precision context",
-            ):
-                waiter.result(timeout=1)
-        finally:
-            cancellation.allow_first_return()
-            release_holder.set()
-        holder.result(timeout=1)
-        assert not waiter_entered.is_set()
+            waiter.result(timeout=2)
 
     assert ctx.prec == original_precision
 

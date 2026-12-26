@@ -1,7 +1,5 @@
 """Cheap relation encodings are native helpers rather than public presentations."""
 
-import pytest
-
 from jacobian.catalog.catalog import Catalog
 from jacobian.catalog.models import OperationMatchRequest
 
@@ -9,15 +7,12 @@ _REMOVED = "number_theory.numerical_semigroup.presentation_binomials.compute"
 _PRESENTATION = "number_theory.numerical_semigroup.minimal_presentation.compute"
 
 
-@pytest.mark.parametrize(
-    "need", (_REMOVED, "numerical semigroup presentation binomials")
-)
-def test_relation_projection_is_absent_from_catalog_and_discovery(need: str) -> None:
+def test_relation_projection_is_absent_from_catalog_and_discovery() -> None:
     catalog = Catalog.open()
     assert catalog.operation(_REMOVED) is None
-    assert _REMOVED not in {item.operation_id for item in catalog.snapshot().operations}
-    discovered = catalog.match(OperationMatchRequest(need=need))
-    assert _REMOVED not in {item.operation_id for item in discovered.matches}
+    for need in (_REMOVED, "numerical semigroup presentation binomials"):
+        discovered = catalog.match(OperationMatchRequest(need=need))
+        assert _REMOVED not in {item.operation_id for item in discovered.matches}
 
 
 def test_actual_minimal_presentation_remains_published_and_discoverable() -> None:

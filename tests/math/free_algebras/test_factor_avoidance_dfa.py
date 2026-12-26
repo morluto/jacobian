@@ -2,9 +2,15 @@
 
 from itertools import product
 from random import Random
+from threading import Event
 
 import pytest
 
+from jacobian._execution import (
+    OperationExecutionCancelledError,
+    request_cancellation,
+    request_checkpoint,
+)
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.free_algebras import operations
 from jacobian.math.free_algebras._models import FreeAlgebraFactorAvoidanceRequest
@@ -13,32 +19,30 @@ from jacobian.math.logic.languages.regular.operations import dfa_run
 from jacobian.math.logic.languages.regular.values import DFA
 
 
-def _request(
-    alphabet: list[str], patterns: list[list[str]]
-) -> FreeAlgebraFactorAvoidanceRequest:
-    return FreeAlgebraFactorAvoidanceRequest(
-        alphabet=tuple(alphabet),
-        forbidden_factors=tuple(tuple(word) for word in patterns),
-    )
-
-
-def test_factor_avoidance_dfa_matches_direct_factor_search_and_round_trips() -> None:
-    result = factor_avoidance_dfa(("x", "y"), (("x", "y"), ("y", "x", "y")))
-    restored = DFA.model_validate(result.model_dump())
-    assert restored.alphabet is not None
-    assert restored.alphabet.symbols == ("x", "y")
-    forbidden = (("x", "y"), ("y", "x", "y"))
-
-    for length in range(7):
-        for word in product(range(2), repeat=length):
-            named = tuple(restored.alphabet.symbols[symbol] for symbol in word)
+def _check_language(
+    dfa: DFA,
+    alphabet: tuple[str, ...],
+    forbidden: tuple[tuple[str, ...], ...],
+    max_length: int,
+) -> None:
+    assert dfa.alphabet is not None
+    assert dfa.alphabet.symbols == alphabet
+    for length in range(max_length + 1):
+        for word in product(range(len(alphabet)), repeat=length):
+            named = tuple(alphabet[i] for i in word)
             expected = not any(
                 named[start : start + len(pattern)] == pattern
                 for pattern in forbidden
                 for start in range(len(named) - len(pattern) + 1)
             )
-            accepted, _ = dfa_run(restored, word)
-            assert accepted is expected
+            assert dfa_run(dfa, word)[0] is expected, (forbidden, word)
+
+
+def test_factor_avoidance_dfa_matches_direct_factor_search_and_round_trips() -> None:
+    alphabet = ("y", "x")
+    forbidden = (("x", "y"), ("y", "x", "y"))
+    result = factor_avoidance_dfa(alphabet, forbidden)
+    _check_language(DFA.model_validate(result.model_dump()), alphabet, forbidden, 6)
 
 
 def test_empty_family_and_empty_pattern_have_exact_monoid_edges() -> None:
@@ -48,63 +52,53 @@ def test_empty_family_and_empty_pattern_have_exact_monoid_edges() -> None:
     assert dfa_run(full, ())[0]
 
     empty = factor_avoidance_dfa(("x",), ((),))
-    assert empty.alphabet is not None
-    assert empty.alphabet.symbols == ("x",)
     assert empty.state_count == 1
     assert empty.accepting_states == ()
-    assert not dfa_run(empty, ())[0]
-    assert not dfa_run(empty, (0,))[0]
+    _check_language(empty, ("x",), ((),), 1)
 
 
 def test_patterns_containing_another_forbidden_factor_are_removed() -> None:
     result = factor_avoidance_dfa(("x", "y"), (("x", "y", "x"), ("y",), ("y",)))
     assert result == factor_avoidance_dfa(("x", "y"), (("y",),))
-    for length in range(5):
-        for word in product(range(2), repeat=length):
-            accepted, _ = dfa_run(result, word)
-            assert accepted is (1 not in word)
+    _check_language(result, ("x", "y"), (("y",),), 4)
 
 
 def test_multiple_pattern_families_match_independent_membership_oracle() -> None:
     rng = Random(1889)
-    candidates = [
-        word for length in range(1, 4) for word in product(("a", "b"), repeat=length)
-    ]
+    alphabet = ("a", "b")
+    candidates = [w for n in range(1, 4) for w in product(alphabet, repeat=n)]
     for _ in range(50):
-        supplied = [list(word) for word in candidates if rng.randrange(4) == 0]
-        result = factor_avoidance_dfa(("a", "b"), tuple(tuple(w) for w in supplied))
-        assert result.alphabet is not None
-        patterns = tuple(tuple(word) for word in supplied)
-        for length in range(6):
-            for word in product(range(2), repeat=length):
-                named = tuple(result.alphabet.symbols[symbol] for symbol in word)
-                expected = not any(
-                    named[start : start + len(pattern)] == pattern
-                    for pattern in patterns
-                    for start in range(len(named) - len(pattern) + 1)
-                )
-                assert dfa_run(result, word)[0] is expected
+        patterns = tuple(word for word in candidates if rng.randrange(4) == 0)
+        _check_language(factor_avoidance_dfa(alphabet, patterns), alphabet, patterns, 5)
 
 
-def test_factor_avoidance_checks_cancellation_during_normalization_and_transitions(
+@pytest.mark.parametrize("phase", ["normalization", "transition construction"])
+def test_factor_avoidance_propagates_cancellation(
     monkeypatch: pytest.MonkeyPatch,
+    phase: str,
 ) -> None:
-    observed: list[str] = []
+    cancel = Event()
 
     def checkpoint(stage: str) -> None:
-        observed.append(stage)
+        if phase in stage:
+            cancel.set()
+        request_checkpoint(stage)
 
     monkeypatch.setattr(operations, "request_checkpoint", checkpoint)
-    factor_avoidance_dfa(("x",), tuple(("x",) * i for i in range(1, 21)))
-    assert "during factor-avoidance normalization" in observed
-    assert "during factor-avoidance transition construction" in observed
+    with (
+        request_cancellation(cancel),
+        pytest.raises(OperationExecutionCancelledError, match=phase),
+    ):
+        factor_avoidance_dfa(("x",), tuple(("x",) * i for i in range(1, 21)))
 
 
 def test_factor_family_rejects_dfa_larger_than_shared_carrier() -> None:
     accepted = factor_avoidance_dfa(("x",), (("x",) * 63,))
     assert accepted.state_count == 64
 
-    request = _request(["x"], [["x"] * 64])
+    request = FreeAlgebraFactorAvoidanceRequest(
+        alphabet=("x",), forbidden_factors=(("x",) * 64,)
+    )
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         factor_avoidance_dfa(request.alphabet, request.forbidden_factors)
     assert (
@@ -114,8 +108,8 @@ def test_factor_family_rejects_dfa_larger_than_shared_carrier() -> None:
 
 
 def test_prefix_state_preflight_accounts_for_shared_pattern_prefixes() -> None:
-    alphabet = [f"g{index:02}" for index in range(26)]
+    alphabet = tuple(f"g{index:02}" for index in range(26))
     shared_prefix = alphabet[:3]
-    patterns = [[*shared_prefix, letter] for letter in alphabet]
-    result = factor_avoidance_dfa(tuple(alphabet), tuple(tuple(w) for w in patterns))
+    patterns = tuple((*shared_prefix, letter) for letter in alphabet)
+    result = factor_avoidance_dfa(alphabet, patterns)
     assert result.state_count == 5

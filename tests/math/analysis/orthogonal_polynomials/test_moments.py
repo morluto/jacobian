@@ -88,9 +88,8 @@ class TestHankel:
         assert result.order == 0
         assert result.matrix.row_count == 1
         assert result.matrix.column_count == 1
-        assert int(result.matrix.entries[0][0].num) == 2
-        assert int(result.matrix.entries[0][0].den) == 1
-        assert int(result.determinant.num) == 2
+        assert result.matrix.entries == ((CanonicalRational(num=2, den=1),),)
+        assert result.determinant.as_fraction() == 2
         assert result.rank == 1
         assert result.row_axis == (0,)
         assert result.column_axis == (0,)
@@ -104,9 +103,7 @@ class TestHankel:
         )
         assert result.order == 2
         assert result.rank == 3
-        # det should be positive (positive definite)
-        assert int(result.determinant.num) * int(result.determinant.den) > 0
-        assert int(result.determinant.den) > 0
+        assert result.determinant.as_fraction() == Fraction(32, 135)
 
     def test_insufficient_moments(self) -> None:
         request = HankelRequest(prefix=_prefix(_moments_uniform(3)), order=2)
@@ -161,6 +158,9 @@ class TestShiftedHankel:
             ShiftedHankelRequest(prefix=_prefix(_moments_uniform(6)), order=2)
         )
         assert result.order == 2
+        moments = _moments_uniform(6)
+        assert result.matrix.entries == tuple(moments[i : i + 3] for i in (1, 2, 3))
+        assert result.rank == 2 and result.determinant.as_fraction() == 0
 
     def test_rank_deficient_invariants_at_maximum_shifted_order(self) -> None:
         moments = tuple(CanonicalRational(num=1, den=1) for _ in range(129))
@@ -208,7 +208,7 @@ def test_hankel_claim_round_trips_and_forgery_is_verified_by_source() -> None:
     assert restored == result
     assert verify_hankel_matrix(restored)
 
-    payload = json.loads(result.model_dump_json())
+    payload = result.model_dump(mode="json")
     payload["matrix"]["entries"][0][0] = {"num": "9", "den": "1"}
     forged = type(result).model_validate_json(json.dumps(payload), strict=True)
     assert forged.matrix.entries[0][0].as_fraction() == 9
@@ -250,27 +250,12 @@ class TestOrthogonalPolynomials:
         assert result.is_quasi_definite
         assert result.is_positive_definite
 
-        # p_0 = 1
-        p0 = result.polynomials[0]
-        assert len(p0.coefficients) == 1
-        assert int(p0.coefficients[0].num) == 1
-
-        # p_1 = x (alpha_0 = 0 for symmetric measure)
-        p1 = result.polynomials[1]
-        assert int(p1.coefficients[0].num) == 0  # constant term is 0
-        assert int(p1.coefficients[1].num) == 1  # leading coefficient is 1 (monic)
-
-        # p_2 = x^2 - 1/3
-        p2 = result.polynomials[2]
-        assert int(p2.coefficients[2].num) == 1  # monic
-        assert int(p2.coefficients[0].num) == -1  # constant term -1/3
-        assert int(p2.coefficients[0].den) == 3
-
-        # Norms: h_0=2, h_1=2/3, h_2=8/45
-        assert int(result.polynomials[0].squared_norm.num) == 2
-        assert int(result.polynomials[0].squared_norm.den) == 1
-        assert int(result.polynomials[1].squared_norm.num) == 2
-        assert int(result.polynomials[1].squared_norm.den) == 3
+        assert result.polynomials == (
+            _term(0, (1,), 2),
+            _term(1, (0, 1), Fraction(2, 3)),
+            _term(2, (Fraction(-1, 3), 0, 1), Fraction(8, 45)),
+            _term(3, (0, Fraction(-3, 5), 0, 1), Fraction(8, 175)),
+        )
 
     def test_insufficient_moments(self) -> None:
         request = OrthogonalPolynomialRequest(
@@ -515,159 +500,76 @@ class TestJacobiMatrix:
         assert verify_jacobi_matrix(result)
 
 
+def _quadrature_request(
+    moments: tuple[int, ...], order: int = 2
+) -> GaussianQuadratureRequest:
+    prefix = _prefix(tuple(CanonicalRational(num=v, den=1) for v in moments))
+    return GaussianQuadratureRequest(prefix=prefix, order=order)
+
+
 class TestGaussianQuadrature:
-    def _moments_rational_nodes(self) -> tuple[CanonicalRational, ...]:
-        """Measure with weight 7 at +-1 and 5 at +-2: mu_(2j) = 14 + 10*4^j,
-        odd moments 0. mu_2/mu_0 = 54/24 = 9/4, so p_2 = x^2 - 9/4 with
-        rational nodes +-3/2."""
-        values = (24, 0, 54, 0, 174)
-        return tuple(CanonicalRational(num=int(v), den=1) for v in values)
-
-    def test_exact_rule_for_rational_nodes(self) -> None:
-        result = compute_gaussian_quadrature(
-            GaussianQuadratureRequest(
-                prefix=_prefix(self._moments_rational_nodes()), order=2
-            )
-        )
-        assert result.order == 2
-        assert len(result.nodes) == 2
-        nodes = {(int(n.node.num), int(n.node.den)) for n in result.nodes}
-        assert nodes == {(-3, 2), (3, 2)}
-        for node in result.nodes:
-            assert (int(node.weight.num), int(node.weight.den)) == (12, 1)
-        assert result.exactness_degree == 3
-
-    def test_requires_two_n_moments(self) -> None:
-        """Construction consumes moments through mu_(2n-1) exactly: 2n
-        moments suffice for an exact order-n rule and 2n-1 do not."""
-        request = GaussianQuadratureRequest(
-            prefix=_prefix(self._moments_rational_nodes()[:3]), order=2
-        )
-        with pytest.raises(ValueError):
-            compute_gaussian_quadrature(request)
-        request = GaussianQuadratureRequest(
-            prefix=_prefix(self._moments_rational_nodes()[:4]), order=2
-        )
+    @pytest.mark.parametrize(
+        ("moments", "expected"),
+        [
+            ((24, 0, 54, 0), {Fraction(-3, 2): 12, Fraction(3, 2): 12}),
+            ((24, 0, 54, 0, 174), {Fraction(-3, 2): 12, Fraction(3, 2): 12}),
+            pytest.param(
+                (24, 0, 54, 0, 10**2000),
+                {Fraction(-3, 2): 12, Fraction(3, 2): 12},
+                id="unconsumed-height",
+            ),
+            ((2, 0, 2, 0, 2), {Fraction(-1): 1, Fraction(1): 1}),
+            ((5, 4, 14, 22), {Fraction(-1): 2, Fraction(2): 3}),
+            ((1, 2), {Fraction(2): 1}),
+        ],
+    )
+    def test_exact_rule_retains_prefix(
+        self, moments: tuple[int, ...], expected: dict[Fraction, int]
+    ) -> None:
+        request = _quadrature_request(moments, len(expected))
         result = compute_gaussian_quadrature(request)
-        assert {n.node.as_fraction() for n in result.nodes} == {
-            Fraction(-3, 2),
-            Fraction(3, 2),
-        }
-        assert result.exactness_degree == 3
-
-    def test_unconsumed_moment_height_does_not_gate_quadrature(self) -> None:
-        moments = (
-            CanonicalRational(num=24, den=1),
-            CanonicalRational(num=0, den=1),
-            CanonicalRational(num=54, den=1),
-            CanonicalRational(num=0, den=1),
-            CanonicalRational(num=10**2000, den=1),
-        )
-
-        result = compute_gaussian_quadrature(
-            GaussianQuadratureRequest(prefix=_prefix(moments), order=2)
-        )
-
-        assert {node.node.as_fraction() for node in result.nodes} == {
-            Fraction(-3, 2),
-            Fraction(3, 2),
-        }
-        assert {node.weight.as_fraction() for node in result.nodes} == {Fraction(12)}
-
-    def test_order_one_prefix_needs_only_two_moments(self) -> None:
-        """An order-1 prefix (mu_0, mu_1) = (1, 2) determines the exact
-        rule with node 2, weight 1, and exactness through degree 1; the
-        unused mu_2 must not be required."""
-        result = compute_gaussian_quadrature(
-            GaussianQuadratureRequest(
-                prefix=_prefix(
-                    (
-                        CanonicalRational(num=1, den=1),
-                        CanonicalRational(num=2, den=1),
-                    )
-                ),
-                order=1,
-            )
-        )
-        assert result.order == 1
-        assert len(result.nodes) == 1
-        assert (int(result.nodes[0].node.num), int(result.nodes[0].node.den)) == (2, 1)
-        assert (int(result.nodes[0].weight.num), int(result.nodes[0].weight.den)) == (
-            1,
-            1,
-        )
-        assert result.exactness_degree == 1
+        assert result.prefix == request.prefix
+        assert result.order == len(result.nodes) == len(expected)
+        assert result.exactness_degree == 2 * len(expected) - 1
+        assert {
+            n.node.as_fraction(): n.weight.as_fraction() for n in result.nodes
+        } == expected
         assert (
             GaussianQuadratureRule.model_validate_json(result.model_dump_json())
             == result
         )
 
+    def test_requires_two_n_moments(self) -> None:
+        with pytest.raises(ValueError, match="need at least 4 moments"):
+            compute_gaussian_quadrature(_quadrature_request((24, 0, 54)))
+
     def test_algebraic_nodes_rejected_at_admission(self) -> None:
         """Uniform [0,1] moments give p_2 = x^2 - x + 1/6 with irrational
         roots; the canonical rational node contract cannot carry them, so
         admission rejects instead of crashing on .p/.q access."""
-        uniform = tuple(CanonicalRational(num=1, den=k + 1) for k in range(5))
+        uniform = _moments_unit_interval(5)
         request = GaussianQuadratureRequest(prefix=_prefix(uniform), order=2)
         with pytest.raises(ValueError):
             compute_gaussian_quadrature(request)
 
 
-class TestQuadratureSourceBinding:
-    def _prefix(self) -> MomentFunctionalPrefix:
-        moments = tuple(CanonicalRational(num=v, den=1) for v in (24, 0, 54, 0, 174))
-        return MomentFunctionalPrefix(moments=moments, variable="x")
+def test_quadrature_source_binding() -> None:
+    rule = compute_gaussian_quadrature(_quadrature_request((24, 0, 54, 0, 174)))
+    payload = rule.model_dump()
+    for change, message in (
+        ({"variable": "y"}, "variable must match"),
+        ({"nodes": rule.nodes[:1]}, "exactly 2 nodes"),
+        ({"exactness_degree": 999}, "exactness degree"),
+    ):
+        with pytest.raises(ValidationError, match=message):
+            GaussianQuadratureRule.model_validate({**payload, **change})
 
-    def test_rule_retains_prefix_and_replays(self) -> None:
-        result = compute_gaussian_quadrature(
-            GaussianQuadratureRequest(prefix=self._prefix(), order=2)
-        )
-        assert result.prefix == self._prefix()
-        revalidated = GaussianQuadratureRule.model_validate_json(
-            result.model_dump_json()
-        )
-        assert revalidated.exactness_degree == 3
-
-        payload = result.model_dump()
-        payload["exactness_degree"] = 999
-        with pytest.raises(ValidationError):
-            GaussianQuadratureRule.model_validate(payload)
-
-    def test_node_count_matches_order(self) -> None:
-        one_node = QuadratureNode.model_validate_json(
-            json.dumps(
-                {"node": {"num": "0", "den": "1"}, "weight": {"num": "1", "den": "1"}}
-            )
-        )
-        with pytest.raises(ValueError):
-            GaussianQuadratureRule(
-                order=2,
-                nodes=(one_node,),
-                variable="x",
-                exactness_degree=3,
-                prefix=self._prefix(),
-            )
-
-    def test_insufficient_source_prefix_rejected(self) -> None:
-        """A serialized order-1 rule retaining only mu_0 could never be
-        produced by the request boundary, which requires moments through
-        mu_(2n-1); the replay must reject it instead of silently reading
-        missing moments as zero."""
-        minimal = MomentFunctionalPrefix(
-            moments=(CanonicalRational(num=1, den=1),), variable="x"
-        )
-        with pytest.raises(ValidationError):
-            GaussianQuadratureRule(
-                order=1,
-                nodes=(
-                    QuadratureNode(
-                        node=CanonicalRational(num=0, den=1),
-                        weight=CanonicalRational(num=1, den=1),
-                    ),
-                ),
-                variable="x",
-                exactness_degree=1,
-                prefix=minimal,
-            )
+    single = compute_gaussian_quadrature(_quadrature_request((1, 2), 1)).model_dump(
+        mode="json"
+    )
+    single["prefix"]["moments"].pop()
+    with pytest.raises(ValidationError, match="at least 2 source moments"):
+        GaussianQuadratureRule.model_validate_json(json.dumps(single))
 
 
 class TestJacobiCrossField:
@@ -684,7 +586,7 @@ class TestJacobiCrossField:
         assert restored == result
         assert verify_jacobi_matrix(restored)
 
-        payload = json.loads(result.model_dump_json())
+        payload = result.model_dump(mode="json")
         payload["matrix"]["entries"][0][2] = {"num": "7", "den": "5"}
         forged = type(result).model_validate_json(json.dumps(payload), strict=True)
         assert not verify_jacobi_matrix(forged)
@@ -714,28 +616,6 @@ class TestJacobiCrossField:
                 )
             }
         )
-        assert not verify_jacobi_matrix(forged)
-
-    def test_off_band_entry_rejected(self) -> None:
-        """A nonzero entry outside the tridiagonal band cannot revalidate
-        as a Jacobi matrix, even with every diagonal and off-diagonal
-        entry consistent."""
-        from jacobian.math.analysis.orthogonal_polynomials.values import JacobiMatrix
-
-        family = compute_orthogonal_polynomials(
-            OrthogonalPolynomialRequest(
-                prefix=_prefix(_moments_uniform(7)), max_degree=3
-            )
-        )
-        result = compute_jacobi_matrix(JacobiMatrixRequest(family=family))
-        rows = [list(row) for row in result.matrix.entries]
-        assert len(rows) == 3
-        rows[0][2] = CanonicalRational(num=7, den=5)
-        payload = json.loads(result.model_dump_json())
-        payload["matrix"]["entries"] = [
-            [{"num": str(c.num), "den": str(c.den)} for c in row] for row in rows
-        ]
-        forged = JacobiMatrix.model_validate_json(json.dumps(payload), strict=True)
         assert not verify_jacobi_matrix(forged)
 
     def test_jacobi_verifier_rechecks_norm_ratios_and_nested_invariants(self) -> None:
@@ -1012,29 +892,6 @@ class TestFamilyDefinitenessFlags:
         )
 
 
-class TestQuadratureVariableBinding:
-    def test_variable_must_match_prefix(self) -> None:
-        prefix = _prefix(_moments_uniform(3))
-        rule_payload = None
-        try:
-            GaussianQuadratureRule(
-                order=1,
-                nodes=(
-                    QuadratureNode(
-                        node=CanonicalRational(num=0, den=1),
-                        weight=CanonicalRational(num=2, den=1),
-                    ),
-                ),
-                variable="y",
-                exactness_degree=1,
-                prefix=prefix,
-            )
-            raise AssertionError("mismatched variable accepted")
-        except ValidationError as error:
-            rule_payload = str(error)
-        assert "prefix" in rule_payload
-
-
 class TestDerivedAlphaHeightAdmission:
     def test_nonrepresentable_derived_alpha_rejected_at_admission(self) -> None:
         """Two canonical coefficients can differ by a non-canonical rational;
@@ -1073,33 +930,6 @@ class TestDerivedAlphaHeightAdmission:
             error_code(exc_info.value)
             == "moments_orthogonal.jacobi_matrix.recurrence_height"
         )
-
-
-class TestFiniteSupportQuadratureAdmission:
-    def test_finite_support_rule_admitted(self) -> None:
-        """A measure supported on exactly n points has a vanishing terminal
-        norm h_n; Gaussian construction divides only through p_{n-1}, so the
-        exact rule on the retained prefix must stay admitted."""
-        moments = tuple(CanonicalRational(num=v, den=1) for v in (2, 0, 2, 0, 2))
-        request = GaussianQuadratureRequest(prefix=_prefix(moments), order=2)
-        result = compute_gaussian_quadrature(request)
-        nodes = {(int(n.node.num), int(n.node.den)) for n in result.nodes}
-        assert nodes == {(-1, 1), (1, 1)}
-        for node in result.nodes:
-            assert (int(node.weight.num), int(node.weight.den)) == (1, 1)
-        assert result.exactness_degree == 3
-
-    def test_result_round_trips_through_model_validate(self) -> None:
-        """The deserialized finite-support rule replays against its prefix
-        without requiring a quasi-definite terminal norm."""
-        moments = tuple(CanonicalRational(num=v, den=1) for v in (2, 0, 2, 0, 2))
-        result = compute_gaussian_quadrature(
-            GaussianQuadratureRequest(prefix=_prefix(moments), order=2)
-        )
-        revalidated = GaussianQuadratureRule.model_validate_json(
-            result.model_dump_json()
-        )
-        assert revalidated == result
 
 
 class TestDerivedQuadratureHeightAdmission:

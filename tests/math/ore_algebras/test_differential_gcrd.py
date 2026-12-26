@@ -59,22 +59,18 @@ def _operator(coefficients: Mapping[int, Fraction | int]) -> DifferentialOreOper
     )
 
 
-def _coefficients(operator: DifferentialOreOperator) -> dict[int, Fraction]:
-    result: dict[int, Fraction] = {}
+def _linear(operator: DifferentialOreOperator) -> tuple[Fraction, Fraction]:
+    assert operator.variable == "x" and operator.order <= 1
+    coefficients = [Fraction(0), Fraction(0)]
     for term in operator.terms:
-        result[term.order] = term.coefficient.numerator.terms[
-            0
-        ].coefficient.as_fraction()
-    return result
+        (scalar,) = term.coefficient.numerator.terms
+        assert scalar.exponents == (0,)
+        assert term.coefficient.denominator == _UNIT
+        coefficients[term.order] = scalar.coefficient.as_fraction()
+    return coefficients[0], coefficients[1]
 
 
-def _add(
-    left: DifferentialOreOperator, right: DifferentialOreOperator
-) -> DifferentialOreOperator:
-    coefficients = _coefficients(left)
-    for order, value in _coefficients(right).items():
-        coefficients[order] = coefficients.get(order, Fraction(0)) + value
-    return _operator(coefficients)
+_UNIT = _constant(1).denominator
 
 
 def _check_relations(result: DifferentialOperatorGCRDResult) -> None:
@@ -86,13 +82,34 @@ def _check_relations(result: DifferentialOperatorGCRDResult) -> None:
         differential_operator_multiply(result.right_cofactor, result.divisor).product
         == result.right
     )
-    left_bezout = differential_operator_multiply(
-        result.bezout_left, result.left
-    ).product
-    right_bezout = differential_operator_multiply(
-        result.bezout_right, result.right
-    ).product
-    assert _add(left_bezout, right_bezout) == result.divisor
+    a, b = _linear(
+        differential_operator_multiply(result.bezout_left, result.left).product
+    )
+    c, d = _linear(
+        differential_operator_multiply(result.bezout_right, result.right).product
+    )
+    assert (a + c, b + d) == _linear(result.divisor)
+
+
+def _check_constant_identities(result: DifferentialOperatorGCRDResult) -> None:
+    operators = (
+        result.left,
+        result.right,
+        result.divisor,
+        result.left_cofactor,
+        result.right_cofactor,
+        result.bezout_left,
+        result.bezout_right,
+    )
+    coefficients = tuple(map(_linear, operators))
+    if result.divisor.terms:
+        assert coefficients[2][result.divisor.order] == 1
+    # Constant coefficients commute with D. Three evaluations determine
+    # each product exactly since its degree in D is at most two.
+    for d in (-1, 0, 1):
+        left, right, gcd, a, b, u, v = (c + m * d for c, m in coefficients)
+        assert a * gcd == left and b * gcd == right
+        assert u * left + v * right == gcd
 
 
 def test_coprime_first_order_operators_have_exact_bezout_identity() -> None:
@@ -117,25 +134,8 @@ def test_shared_first_order_right_divisor_is_monic_and_maximal() -> None:
     _check_relations(result)
 
 
-def test_order_zero_and_degenerate_inputs_have_field_unit_semantics() -> None:
-    cases = (
-        (_operator({}), _operator({})),
-        (_operator({}), _operator({1: 2, 0: 4})),
-        (_operator({1: 2, 0: 4}), _operator({})),
-        (_operator({0: 3}), _operator({0: -5})),
-        (_operator({0: 3}), _operator({1: 2, 0: 4})),
-    )
-    for left, right in cases:
-        result = differential_operator_gcrd(left, right)
-        _check_relations(result)
-        if left.terms == right.terms == ():
-            assert result.divisor.terms == ()
-        else:
-            assert result.divisor == _operator({0: 1}) or result.divisor.order == 1
-
-
 def test_small_rational_constant_family_replays_exact_gcd_and_bezout() -> None:
-    operators = [_operator({})]
+    operators = [_operator({}), _operator({1: 1})]
     scalars = (Fraction(-2), Fraction(-1, 2), Fraction(1), Fraction(3, 2))
     operators.extend(_operator({0: scalar}) for scalar in scalars)
     operators.extend(
@@ -147,11 +147,10 @@ def test_small_rational_constant_family_replays_exact_gcd_and_bezout() -> None:
 
     for left, right in product(operators, repeat=2):
         result = differential_operator_gcrd(left, right)
-        _check_relations(result)
-        if left.order == right.order == 1:
-            a, b = _coefficients(left)[1], _coefficients(left)[0]
-            c, d = _coefficients(right)[1], _coefficients(right)[0]
-            assert result.divisor.order == (1 if b * c == a * d else 0)
+        assert (result.left, result.right) == (left, right)
+        _check_constant_identities(result)
+        if left in operators[:2] and right in operators[:2]:
+            _check_relations(result)
 
 
 def test_nonconstant_or_higher_order_inputs_are_outside_the_slice() -> None:

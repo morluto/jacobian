@@ -95,35 +95,21 @@ def _monic(order: int, degree: int = 0) -> DifferentialOreOperator:
 # --- left division admits forced reductions before the input ceilings -------
 
 
-def test_left_forced_identity_beyond_the_order_ceiling() -> None:
-    """A = B = D^5 reduces immediately to Q=1, R=0."""
-    dividend = _monic(5)
-    result = differential_operator_left_divide_monic(dividend, dividend)
-    assert result.quotient.order == 0
-    assert result.remainder.order == -1
-
-
-def test_left_forced_zero_quotient_beyond_the_order_ceiling() -> None:
-    """A = 1 with B = D^5 cancels nothing, so Q=0 and R=1."""
-    result = differential_operator_left_divide_monic(_monic(0), _monic(5))
-    assert result.quotient.order == -1
-    assert result.remainder.order == 0
-
-
-def test_left_forced_identity_beyond_the_degree_ceiling() -> None:
-    """A = B = D + x^3 exceeds the degree-2 ceiling but cancels exactly."""
-    dividend = _operator([(0, 3, 1), (1, 0, 1)])
-    result = differential_operator_left_divide_monic(dividend, dividend)
-    assert result.quotient.order == 0
-    assert result.remainder.order == -1
-
-
-def test_left_forced_zero_quotient_beyond_the_degree_ceiling() -> None:
-    result = differential_operator_left_divide_monic(
-        _operator([(0, 3, 1)]), _operator([(0, 3, 1), (1, 0, 1)])
-    )
-    assert result.quotient.order == -1
-    assert result.remainder.order == 0
+@pytest.mark.parametrize(
+    ("divisor", "smaller"),
+    [
+        (_monic(5), _monic(0)),
+        (_operator([(0, 3, 1), (1, 0, 1)]), _monic(0, 3)),
+    ],
+    ids=["order", "degree"],
+)
+def test_left_forced_results_beyond_the_ceilings(
+    divisor: DifferentialOreOperator, smaller: DifferentialOreOperator
+) -> None:
+    identity = differential_operator_left_divide_monic(divisor, divisor)
+    assert (identity.quotient, identity.remainder) == (_monic(0), _operator([]))
+    unchanged = differential_operator_left_divide_monic(smaller, divisor)
+    assert (unchanged.quotient, unchanged.remainder) == (_operator([]), smaller)
 
 
 # Negative control: a genuine reduction beyond the ceilings is still refused,
@@ -242,29 +228,8 @@ def test_entry_point_validates_and_admits_once(
 
 def test_single_admission_still_rejects_a_forged_operator() -> None:
     """Structural canonicalization is retained by the cheaper entry point."""
-    forged = DifferentialOreOperator.model_construct(
-        variable="x",
-        terms=(
-            DifferentialOreTerm.model_construct(
-                order=0,
-                coefficient=RationalFunction.model_construct(
-                    variables=("x",),
-                    numerator=SparseRationalPolynomial.model_construct(
-                        terms=(
-                            RationalPolynomialTerm.model_construct(
-                                exponents=(0,), coefficient=_one()
-                            ),
-                        )
-                    ),
-                    denominator=_unit_denominator(),
-                ),
-            ),
-            DifferentialOreTerm.model_construct(
-                order=0,
-                coefficient=_rf([(0, 1)]),
-            ),
-        ),
-    )
+    term = _monic(0).terms[0]
+    forged = DifferentialOreOperator.model_construct(variable="x", terms=(term, term))
     # Duplicate differential orders are not canonical, so one admission is
     # enough to refuse the value.
     with pytest.raises(OperationDomainValidationError):
@@ -278,19 +243,29 @@ def test_right_forced_identity_beyond_the_shift_coefficient_cap() -> None:
     """A = B = D + x^65 has the forced result Q=1, R=0."""
     dividend = _operator([(0, 65, 1), (1, 0, 1)])
     result = differential_operator_right_divide_monic(dividend, dividend)
-    assert result.quotient.order == 0
-    assert result.remainder.order == -1
+    assert (result.quotient, result.remainder) == (_monic(0), _operator([]))
 
 
-# Negative control: a general right division beyond the shared shift budget
-# still respects this operation's own output envelope.
 def test_right_general_division_still_enforces_its_envelope() -> None:
-    with pytest.raises(
-        (OperationDomainValidationError, OperationResourceAdmissionError)
-    ):
+    with pytest.raises(OperationResourceAdmissionError) as error:
+        differential_operator_right_divide_monic(
+            _monic(2), _operator([(0, 65, 1), (1, 0, 1)])
+        )
+    assert (
+        error.value.errors()[0]["type"]
+        == "ore_algebra.differential_right_division_bound"
+    )
+
+
+def test_right_general_division_requires_monic_divisor() -> None:
+    with pytest.raises(OperationDomainValidationError) as error:
         differential_operator_right_divide_monic(
             _operator([(0, 0, 1), (2, 0, 1)]), _operator([(1, 0, 2)])
         )
+    assert (
+        error.value.errors()[0]["type"]
+        == "ore_algebra.differential_right_division_monic"
+    )
 
 
 def test_right_non_polynomial_coefficient_is_still_refused() -> None:
@@ -340,10 +315,8 @@ def test_order_sixteen_recurrence_with_one_wide_forcing_is_admitted() -> None:
     }
     initial = {"values": [{"num": 0, "den": 1}] * 15 + [{"num": 10**110, "den": 1}]}
     result = polynomial_recurrence_to_ogf_equation(recurrence, initial)
-    forcing = result.forcing.numerator.terms
-    assert len(forcing) == 1
-    numerator = abs(forcing[0].coefficient.num)
-    assert numerator.bit_length() <= 400
+    # q_16(15 - 16) = 1, giving exactly a_15 x^15.
+    assert result.forcing == _rf([(15, 10**110)])
 
 
 # Negative control: a forcing beyond the exact rational carrier is still
@@ -361,10 +334,8 @@ def test_forcing_beyond_the_coefficient_carrier_is_still_refused() -> None:
     )
 
 
-def test_ogf_known_answer_still_matches_sympy() -> None:
-    """The Fibonacci OGF equation is unchanged by the bound repair."""
-    import sympy as sp
-
+def test_fibonacci_ogf_equation() -> None:
+    """(1 - x - x²) F(x) = 1 for initial values 1, 1."""
     result = polynomial_recurrence_to_ogf_equation(
         {
             "variable": "n",
@@ -376,22 +347,10 @@ def test_ogf_known_answer_still_matches_sympy() -> None:
         },
         {"values": [{"num": 1, "den": 1}, {"num": 1, "den": 1}]},
     )
-    x = sp.Symbol("x")
-
-    def as_sympy(coefficient: object) -> sp.Expr:
-        terms = coefficient.numerator.terms  # type: ignore[attr-defined]
-        return sum(
-            sp.Rational(
-                term.coefficient.as_fraction().numerator,
-                term.coefficient.as_fraction().denominator,
-            )
-            * x ** term.exponents[0]
-            for term in terms
-        )
-
-    left = sum(
-        as_sympy(operator_term.coefficient)
-        * sp.diff(1 / (1 - x - x**2), x, operator_term.order)
-        for operator_term in result.differential_operator.terms
+    assert result.differential_operator == DifferentialOreOperator(
+        variable="x",
+        terms=(
+            DifferentialOreTerm(order=0, coefficient=_rf([(0, 1), (1, -1), (2, -1)])),
+        ),
     )
-    assert sp.cancel(left - as_sympy(result.forcing)) == 0
+    assert result.forcing == _rf([(0, 1)])

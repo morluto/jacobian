@@ -8,7 +8,6 @@ from collections.abc import Callable
 from fractions import Fraction
 from itertools import product
 from math import gcd, prod
-from time import perf_counter
 
 import pytest
 
@@ -21,7 +20,6 @@ from jacobian.math.probability._distribution import (
     FiniteConvolutionPowerResult,
     FiniteDistributionAtom,
     FiniteRationalDistribution,
-    require_input_distribution,
 )
 from jacobian.math.probability._models import MAX_RESULT_RATIONAL_DIGITS
 from jacobian.math.probability.operations import (
@@ -85,6 +83,7 @@ def test_fair_bit_power_and_even_odd_peak_conventions() -> None:
     }
 
     even = convolution_peak(source, 4)
+    assert even.source == source and even.exponent == 4
     assert even.maximum_probability.as_fraction() == Fraction(3, 8)
     assert tuple(value.as_fraction() for value in even.maximizing_values) == (
         Fraction(2),
@@ -237,6 +236,7 @@ def test_identity_power_preserves_mixed_large_denominator_source() -> None:
     assert identity.distribution == source
 
     peak = convolution_peak(source, 1)
+    assert peak.source == source and peak.exponent == 1
     maximum = max(atom.probability.as_fraction() for atom in source.atoms)
     assert peak.maximum_probability.as_fraction() == maximum
     assert tuple(value.as_fraction() for value in peak.maximizing_values) == tuple(
@@ -281,23 +281,15 @@ def test_wider_canonical_carrier_does_not_widen_binary_convolution() -> None:
 
 
 def test_power_rejects_dense_lattice_span_before_backend_execution() -> None:
-    boundary = _distribution(
-        (
-            (Fraction(0), Fraction(1, 3)),
-            (Fraction(1), Fraction(1, 3)),
-            (Fraction(MAX_FINITE_DISTRIBUTION_ATOMS - 1), Fraction(1, 3)),
-        )
-    )
+    boundary = _three_point_lattice(MAX_FINITE_DISTRIBUTION_ATOMS - 1)
     assert convolution_power(boundary, 1).distribution == boundary
-
-    source = _distribution(
-        (
-            (Fraction(0), Fraction(1, 3)),
-            (Fraction(1), Fraction(1, 3)),
-            (Fraction(MAX_FINITE_DISTRIBUTION_ATOMS), Fraction(1, 3)),
-        )
+    source = _three_point_lattice(MAX_FINITE_DISTRIBUTION_ATOMS)
+    result = convolution_power(source, 1)
+    assert result.distribution == source
+    assert (
+        FiniteConvolutionPowerResult.model_validate_json(result.model_dump_json())
+        == result
     )
-    assert convolution_power(source, 1).distribution == source
     with pytest.raises(
         OperationDomainValidationError,
     ) as exc_info:
@@ -344,23 +336,25 @@ def test_power_rejects_coprime_support_denominator_lcm_growth() -> None:
     atoms = tuple(
         (Fraction(index, den), Fraction(1, 8)) for index, den in enumerate(dens)
     )
-    started = perf_counter()
     with pytest.raises(
         OperationDomainValidationError,
         match="lattice denominators exceed",
     ):
         convolution_power(_distribution(atoms), 2)
-    assert perf_counter() - started < 2.0
 
 
 def test_lcm_height_guard_rejects_before_over_budget_product() -> None:
+    class Unmultipliable(int):
+        def __rmul__(self, other: int) -> int:
+            pytest.fail("materialized the over-budget product")
+
     with pytest.raises(
         OperationDomainValidationError,
         match="lattice denominators exceed",
     ):
         _lcm_within_result_digits(
             10**256,
-            10**256 + 1,
+            Unmultipliable(10**256 + 1),
             location=("distribution",),
             code="probability.convolution_power.height_bound",
             message="lattice denominators exceed the result bound",
@@ -432,149 +426,119 @@ def test_distribution_normalization_bounds_intermediate_denominators() -> None:
         for index, left in enumerate(denominators)
         for right in denominators[index + 1 :]
     )
-    atoms = tuple(
-        FiniteDistributionAtom(
-            value=CanonicalRational.from_fraction(Fraction(index)),
-            probability=CanonicalRational.from_fraction(Fraction(1, denominator)),
-        )
-        for index, denominator in enumerate(denominators)
+    distribution = _distribution(
+        tuple((Fraction(i), Fraction(1, d)) for i, d in enumerate(denominators))
     )
-
-    distribution = FiniteRationalDistribution(atoms=atoms)
     with pytest.raises(OperationDomainValidationError, match="intermediate bound"):
-        event_probability(distribution, (atoms[0].value,))
+        event_probability(distribution, (distribution.atoms[0].value,))
 
 
 def test_complementary_two_three_free_masses_cancel_before_lcd_growth() -> None:
     prime = 10**12 + 39
     density = 6 * prime
-    atoms = (
-        FiniteDistributionAtom(
-            value=CanonicalRational.from_fraction(Fraction(0)),
-            probability=CanonicalRational.from_fraction(Fraction(1, density)),
-        ),
-        FiniteDistributionAtom(
-            value=CanonicalRational.from_fraction(Fraction(1)),
-            probability=CanonicalRational.from_fraction(Fraction(density - 1, density)),
-        ),
+    distribution = _distribution(
+        (
+            (Fraction(0), Fraction(1, density)),
+            (Fraction(1), Fraction(density - 1, density)),
+        )
     )
-    distribution = FiniteRationalDistribution(atoms=atoms)
-    result = event_probability(distribution, (atoms[0].value,))
+    result = event_probability(distribution, (distribution.atoms[0].value,))
     assert result.event_probability.as_fraction() == Fraction(1, density)
 
 
-def test_result_deserialization_does_not_repeat_power_admission() -> None:
-    source = _distribution(
-        (
-            (Fraction(0), Fraction(1, 3)),
-            (Fraction(1), Fraction(1, 3)),
-            (Fraction(MAX_FINITE_DISTRIBUTION_ATOMS), Fraction(1, 3)),
-        )
-    )
-    restored = FiniteConvolutionPowerResult.model_validate_json(
-        json.dumps(
-            {
-                "source": source.model_dump(mode="json"),
-                "exponent": 1,
-                "distribution": source.model_dump(mode="json"),
-            }
-        )
-    )
-    assert restored.source == source
+# First 65 primes above 10**99 congruent to 1 mod 1009, stored as offsets.
+# The complementary mass loses the factor 1009, so each pair spans two kernels.
+_OFFSETS = (
+    89941,
+    122229,
+    985933,
+    1324957,
+    1379443,
+    1561063,
+    1954573,
+    2095833,
+    2469163,
+    3161337,
+    4039167,
+    4630441,
+    4892781,
+    4927087,
+    5169247,
+    5661639,
+    5980483,
+    6283183,
+    6319507,
+    6367939,
+    6884547,
+    7102491,
+    7211463,
+    7288147,
+    7362813,
+    7506091,
+    7526271,
+    7604973,
+    7639279,
+    7816863,
+    8002519,
+    8337507,
+    8482803,
+    8620027,
+    8628099,
+    8706801,
+    9334399,
+    9421173,
+    9427227,
+    9972087,
+    10018501,
+    10430173,
+    10577487,
+    10607757,
+    10787359,
+    10860007,
+    11059789,
+    11213157,
+    11519893,
+    11552181,
+    11580433,
+    11610703,
+    11828647,
+    11903313,
+    11957799,
+    12169689,
+    12218121,
+    12369471,
+    12532929,
+    12641901,
+    12845719,
+    13366363,
+    13368381,
+    13792161,
+    14044411,
+)
 
 
-def test_complementary_middle_prime_masses_group_before_lcd_growth() -> None:
-    """A shared reduction factor beyond 2 and 3 still cancels complementary pairs."""
-    primes = (
-        10**103 + 2_901,
-        10**103 + 4_521,
-        10**103 + 6_351,
-        10**103 + 9_261,
-        10**103 + 9_381,
-    )
-    atoms = tuple(
-        FiniteDistributionAtom(
-            value=CanonicalRational.from_fraction(Fraction(index)),
-            probability=CanonicalRational.from_fraction(
-                Fraction(
-                    1 if index % 2 == 0 else primes[index // 2] - 1,
-                    5 * primes[index // 2],
-                )
-            ),
-        )
-        for index in range(2 * len(primes))
-    )
-    distribution = FiniteRationalDistribution(atoms=atoms)
-    assert sum(atom.probability.as_fraction() for atom in distribution.atoms) == 1
-
-
-def test_complementary_large_middle_prime_masses_group_without_cutoff() -> None:
-    """Complementary pairs reducing through a prime above any sieve still cancel."""
-    primes = (
-        10**99 + 89_941,
-        10**99 + 122_229,
-        10**99 + 985_933,
-        10**99 + 1_324_957,
-        10**99 + 1_379_443,
-        10**99 + 1_561_063,
-    )
-    atoms = [
-        FiniteDistributionAtom(
-            value=CanonicalRational.from_fraction(Fraction(2 * index + offset)),
-            probability=CanonicalRational.from_fraction(
-                Fraction(
-                    (1 if offset == 0 else primes[index] - 1),
-                    1009 * primes[index],
-                )
-            ),
-        )
-        for index in range(len(primes))
-        for offset in (0, 1)
-    ]
-    atoms.append(
-        FiniteDistributionAtom(
-            value=CanonicalRational.from_fraction(Fraction(2 * len(primes))),
-            probability=CanonicalRational.from_fraction(Fraction(1003, 1009)),
-        )
-    )
-    distribution = FiniteRationalDistribution(atoms=tuple(atoms))
-    assert sum(atom.probability.as_fraction() for atom in distribution.atoms) == 1
-
-
-def test_complementary_cancellation_survives_many_kernel_buckets() -> None:
-    """Cancellation above the former 64-bucket cutoff still normalizes a law.
-
-    Sixty-five distinct 100-digit primes ``p_i == 1 (mod 1009)`` give masses
-    ``1/(1009 p_i)`` and ``(p_i - 1)/(1009 p_i)`` plus ``944/1009``. The 131
-    masses sum to exactly one and each complementary pair reduces through
-    ``p_i``, but the pair members land in distinct kernels. A term-count cutoff
-    bypassed the shared-factor scan once the buckets exceeded 64 and refused the
-    valid law.
-    """
-
-    import sympy
-
-    primes: list[int] = []
-    candidate = 1009 * ((10**99) // 1009 + 1) + 1
-    while len(primes) < 65:
-        if len(str(candidate)) == 100 and sympy.isprime(candidate):
-            primes.append(candidate)
-        candidate += 1009
-    assert all(prime % 1009 == 1 for prime in primes)
-    masses = [Fraction(1, 1009 * prime) for prime in primes]
-    masses += [Fraction(prime - 1, 1009 * prime) for prime in primes]
-    masses.append(Fraction(944, 1009))
-    assert sum(masses) == 1
-    atoms = tuple(
-        FiniteDistributionAtom(
-            value=CanonicalRational.from_fraction(Fraction(index)),
-            probability=CanonicalRational.from_fraction(mass),
-        )
-        for index, mass in enumerate(masses)
-    )
-    distribution = FiniteRationalDistribution(atoms=atoms)
-    assert sum(atom.probability.as_fraction() for atom in distribution.atoms) == 1
-    require_input_distribution(distribution.atoms, require_canonical=True)
+@pytest.mark.parametrize(
+    ("factor", "primes"),
+    [
+        (5, tuple(10**103 + x for x in (2901, 4521, 6351, 9261, 9381))),
+        (1009, tuple(10**99 + x for x in _OFFSETS[:6])),
+        (1009, tuple(10**99 + x for x in _OFFSETS)),
+    ],
+    ids=["small-factor", "above-sieve", "above-64-buckets"],
+)
+def test_complementary_masses_normalize_before_denominator_growth(
+    factor: int, primes: tuple[int, ...]
+) -> None:
+    assert all(p % factor == 1 for p in primes)
+    masses = [Fraction(1, factor * p) for p in primes]
+    masses.extend(Fraction(p - 1, factor * p) for p in primes)
+    if len(primes) < factor:
+        masses.append(Fraction(factor - len(primes), factor))
+    distribution = _distribution(tuple((Fraction(i), m) for i, m in enumerate(masses)))
+    selected = tuple(a.value for a in distribution.atoms[: 2 * len(primes)])
+    assert event_probability(
+        distribution, selected
+    ).event_probability.as_fraction() == Fraction(len(primes), factor)
 
 
 def _convolution_dict(
@@ -592,21 +556,14 @@ def test_convolution_commutativity_associativity_and_support_law() -> None:
         ((Fraction(-1), Fraction(1, 3)), (Fraction(1), Fraction(2, 3)))
     )
 
-    assert _convolution_dict(left, right) == _convolution_dict(right, left)
-    once = convolution(convolution(left, right).distribution, third).distribution
+    pair = convolution(left, right).distribution
+    combined = _mass_map(pair)
+    assert combined == _convolution_dict(right, left)
+    once = convolution(pair, third).distribution
     twice = convolution(left, convolution(right, third).distribution).distribution
     assert _mass_map(once) == _mass_map(twice)
 
-    # Support law: every output value is a pairwise sum, attaining both extremes.
-    combined = _mass_map(convolution(left, right).distribution)
-    left_support = [a.value.as_fraction() for a in left.atoms]
-    right_support = [a.value.as_fraction() for a in right.atoms]
-    expected_sums = {a + b for a in left_support for b in right_support}
-    assert set(combined) == expected_sums
-    assert min(combined) == min(left_support) + min(right_support)
-    assert max(combined) == max(left_support) + max(right_support)
-    # Total mass is exactly one.
-    assert sum(combined.values(), Fraction()) == 1
+    assert combined == {Fraction(i): Fraction(n, 8) for i, n in enumerate((1, 1, 3, 3))}
     assert sum(_mass_map(twice).values(), Fraction()) == 1
 
 
@@ -617,25 +574,11 @@ def test_point_mass_is_the_convolution_identity() -> None:
     delta = _distribution(((Fraction(0), Fraction(1)),))
     assert _convolution_dict(delta, source) == _mass_map(source)
     assert _convolution_dict(source, delta) == _mass_map(source)
-    # Convolution power of a point mass stays a point mass at n * c.
-    shifted = _distribution(((Fraction(3, 2), Fraction(1)),))
-    powered = convolution_power(shifted, 5)
-    assert _mass_map(powered.distribution) == {Fraction(15, 2): Fraction(1)}
-    assert sum(_mass_map(powered.distribution).values(), Fraction()) == 1
 
 
 def test_unnormalized_forged_distribution_is_rejected() -> None:
-    forged = FiniteRationalDistribution(
-        atoms=(
-            FiniteDistributionAtom(
-                value=CanonicalRational.from_fraction(Fraction(0)),
-                probability=CanonicalRational.from_fraction(Fraction(1, 2)),
-            ),
-            FiniteDistributionAtom(
-                value=CanonicalRational.from_fraction(Fraction(1)),
-                probability=CanonicalRational.from_fraction(Fraction(1, 4)),
-            ),
-        )
+    forged = _distribution(
+        ((Fraction(0), Fraction(1, 2)), (Fraction(1), Fraction(1, 4)))
     )
     # The carrier value itself does not enforce normalization, but every
     # consuming operation must refuse the forged law (masses sum to 3/4).

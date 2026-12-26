@@ -64,9 +64,8 @@ def test_every_rational_argument_normalizes_at_dispatch(
         )
         assert decoded.model_dump(mode="json") == actual
         request = parse_operation_input(declaration.request_type, payload)
-        assert request.model_dump(mode="json") == parse_operation_input(
-            declaration.request_type, canonical_payload
-        ).model_dump(mode="json")
+        # A sign error in the decoder can affect both invocations equally.
+        assert request.model_dump(mode="json") == canonical_payload
         # Replacing an authored retained source/result ratio by an unreduced one
         # must still fail the *result* codec, even when the request accepts it.
         tampered = copy.deepcopy(actual)
@@ -127,10 +126,10 @@ def test_raw_component_bound_precedes_reduction(
 @pytest.mark.parametrize(
     "case",
     [
-        RATIONAL_REQUEST_CASES[0],
-        RATIONAL_REQUEST_CASES[9],
-        RATIONAL_REQUEST_CASES[13],
-        RATIONAL_REQUEST_CASES[-1],
+        RationalRequestCase("matrix.determinant.compute", "matrix"),
+        RationalRequestCase("matrix.rank.compute", "matrix", sparse=True),
+        RationalRequestCase("matrix.rational_linear_system.solve", "rhs"),
+        RationalRequestCase("linear.rational_inconsistency.compute", "rhs"),
     ],
 )
 def test_request_does_not_relax_component_grammar(
@@ -206,12 +205,8 @@ def test_solve_rhs_preflight_keeps_32_before_reduction() -> None:
 
 @pytest.mark.parametrize(
     "case",
-    [
-        RATIONAL_REQUEST_CASES[9],
-        RATIONAL_REQUEST_CASES[11],
-        RATIONAL_REQUEST_CASES[15],
-        RATIONAL_REQUEST_CASES[17],
-    ],
+    [case for case in RATIONAL_REQUEST_CASES if case.sparse],
+    ids=lambda case: case.name,
 )
 @pytest.mark.parametrize(
     "mutation",
@@ -249,10 +244,10 @@ def test_sparse_normalization_preserves_coordinate_and_domain_contract(
         invoke_operation(case.operation_id, payload, Catalog.open())
 
 
-def test_sparse_axis_and_stored_count_preflight_remain_bounded() -> None:
-    matrix: dict[str, Any] = {
+def _full_sparse_matrix(rows: int) -> dict[str, Any]:
+    return {
         "domain": "QQ",
-        "row_count": 8192,
+        "row_count": rows,
         "column_count": 8192,
         "entries": [
             {"row": row, "column": column, "value": ratio("2", "4")}
@@ -260,6 +255,10 @@ def test_sparse_axis_and_stored_count_preflight_remain_bounded() -> None:
             for column in range(8192)
         ],
     }
+
+
+def test_sparse_axis_and_stored_count_preflight_remain_bounded() -> None:
+    matrix = _full_sparse_matrix(8192)
     request = parse_operation_input(MatrixRankRequest, {"matrix": matrix})
     assert len(request.matrix.entries) == 32768
     matrix["entries"].append({"row": 4, "column": 0, "value": ratio("1", "0")})
@@ -310,7 +309,9 @@ def test_real_product_output_feeds_requests_without_translation() -> None:
     assert result["solution"] == [ratio("1", "1")]
     retained = invoke_operation(
         "linear.rational_solution.compute",
-        RATIONAL_REQUEST_CASES[15].payload(ratio("2", "4")),
+        RationalRequestCase(
+            "linear.rational_solution.compute", "coefficients", sparse=True
+        ).payload(ratio("2", "4")),
         catalog,
     ).output["system"]
     assert (
@@ -334,12 +335,7 @@ def test_empty_sparse_and_dense_axes_survive_normalization() -> None:
             rows,
             columns,
         )
-        empty_sparse = {
-            "domain": "QQ",
-            "row_count": rows,
-            "column_count": columns,
-            "entries": [],
-        }
+        empty_sparse = dict(matrix, entries=[])
         assert (
             invoke_operation(
                 "matrix.rank.compute", {"matrix": empty_sparse}, Catalog.open()
@@ -382,23 +378,9 @@ def test_rational_linear_raw_container_limits_precede_normalization(
     else:
         system["variables"] = [f"x_{index}" for index in range(8192)]
         system["rhs"] = [ratio("2", "4")] * 4
-        system["coefficients"] = {
-            "row_count": 4,
-            "column_count": 8192,
-            "entries": [
-                {"row": row, "column": column, "value": ratio("2", "4")}
-                for row in range(4)
-                for column in range(8192)
-            ],
-        }
-        assert (
-            len(
-                parse_operation_input(
-                    operation.request_type, payload
-                ).system.coefficients.entries
-            )
-            == 32768
-        )
+        system["coefficients"] = _full_sparse_matrix(4)
+        request = parse_operation_input(operation.request_type, payload)
+        assert len(request.system.coefficients.entries) == 32768
         system["coefficients"]["entries"].append(
             {"row": 0, "column": 0, "value": ratio("1", "0")}
         )

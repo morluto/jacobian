@@ -62,21 +62,18 @@ def test_all_positions_normalize_without_changing_semantics(
     assert operation is not None
     parsed = parse_operation_input(operation.request_type, payload)
     matrix = parsed.matrix
-    assert type(matrix) is (
-        PartialSymmetricRationalMatrix
-        if "completion" in case.operation
-        else RationalMatrix
-    )
     if "completion" in case.operation:
-        assert isinstance(matrix, PartialSymmetricRationalMatrix)
+        assert type(matrix) is PartialSymmetricRationalMatrix
         assert type(matrix.specified_entries[0]) is SparseRationalMatrixEntry
         scalar = matrix.specified_entries[0].value
     else:
-        assert isinstance(matrix, RationalMatrix)
+        assert type(matrix) is RationalMatrix
         scalar = matrix.entries[0][0]
     assert type(scalar) is CanonicalRational
     if "collatz" in case.operation:
         assert all(type(v) is CanonicalRational for v in parsed.vector)
+    operand = parsed.vector[0] if case.position == "vector" else scalar
+    assert operand.as_fraction() == value
     assert (
         operation.result_type.model_validate_json(
             json.dumps(output), strict=True
@@ -270,11 +267,7 @@ def test_inertia_embedded_arm_remains_canonical_and_selects_the_embedding() -> N
 
 @pytest.mark.parametrize(
     "case",
-    [
-        ANALYSIS_RATIONAL_CASES[0],
-        ANALYSIS_RATIONAL_CASES[3],
-        ANALYSIS_RATIONAL_CASES[4],
-    ],
+    [case for case in ANALYSIS_RATIONAL_CASES if "collatz" not in case.operation],
 )
 def test_empty_axes_remain_canonical(case: AnalysisRationalCase) -> None:
     payload: dict[str, Any]

@@ -145,41 +145,6 @@ def _run_factor_avoidance(
     return factor_avoidance_dfa(request.alphabet, request.forbidden_factors)
 
 
-_EXAMPLE_ALPHABET = ["x", "y"]
-
-# (y + x)(x - y) = yx - yy + xx - xy, with xy and yx distinct.
-_EXAMPLE_LEFT = {
-    "alphabet": _EXAMPLE_ALPHABET,
-    "terms": [
-        {"coefficient": {"num": "1", "den": "1"}, "word": ["y"]},
-        {"coefficient": {"num": "1", "den": "1"}, "word": ["x"]},
-    ],
-}
-_EXAMPLE_RIGHT = {
-    "alphabet": _EXAMPLE_ALPHABET,
-    "terms": [
-        {"coefficient": {"num": "-1", "den": "1"}, "word": ["y"]},
-        {"coefficient": {"num": "1", "den": "1"}, "word": ["x"]},
-    ],
-}
-_ADD_EXAMPLE = {
-    "left": {
-        "alphabet": _EXAMPLE_ALPHABET,
-        "terms": [
-            {"coefficient": {"num": "1", "den": "1"}, "word": ["y"]},
-            {"coefficient": {"num": "2", "den": "1"}, "word": ["x"]},
-        ],
-    },
-    "right": {
-        "alphabet": _EXAMPLE_ALPHABET,
-        "terms": [
-            {"coefficient": {"num": "3", "den": "2"}, "word": ["x", "y"]},
-            {"coefficient": {"num": "-2", "den": "1"}, "word": ["x"]},
-        ],
-    },
-}
-
-
 def _run_left_prefix(
     request: FreeAlgebraIdealPrefixRequest,
 ) -> FreeAlgebraIdealPrefixResult:

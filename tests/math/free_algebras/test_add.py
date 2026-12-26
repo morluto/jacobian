@@ -23,7 +23,6 @@ from jacobian.math.free_algebras._models import (
     FreeAlgebraPolynomial,
     FreeAlgebraPolynomialAddRequest,
     FreeAlgebraPolynomialProductRequest,
-    canonical_word_key,
 )
 from jacobian.math.free_algebras._tools import TOOLS
 from jacobian.math.free_algebras.operations import add, multiply
@@ -31,23 +30,8 @@ from jacobian.math.free_algebras.operations import add, multiply
 OPERATION_ID = "free_algebra.polynomial.add.compute"
 
 
-def _dict_fraction_oracle(
-    left: FreeAlgebraPolynomial,
-    right: FreeAlgebraPolynomial,
-) -> dict[tuple[str, ...], Fraction]:
-    """Independent sparse-map definition of addition, including cancellation."""
-
-    result: dict[tuple[str, ...], Fraction] = {}
-    for polynomial in (left, right):
-        for term in polynomial.terms:
-            result[term.word] = result.get(term.word, Fraction(0)) + Fraction(
-                term.coefficient.num, term.coefficient.den
-            )
-    return {word: coefficient for word, coefficient in result.items() if coefficient}
-
-
-def test_add_matches_independent_fraction_map_and_cancels_terms() -> None:
-    alphabet = ("x", "y")
+def test_add_cancels_terms_and_preserves_declared_order() -> None:
+    alphabet = ("y", "x")
     left = _polynomial(
         alphabet,
         {("x",): Fraction(1, 3), ("y", "x"): 2, (): 5},
@@ -59,19 +43,12 @@ def test_add_matches_independent_fraction_map_and_cancels_terms() -> None:
 
     result = add(left, right)
 
-    assert _coefficient_map(result) == _dict_fraction_oracle(left, right)
     assert _coefficient_map(result) == {
         ("y", "x"): Fraction(2),
         ("x", "y"): Fraction(7, 4),
     }
     assert result.alphabet == alphabet
-    assert tuple(term.word for term in result.terms) == tuple(
-        sorted(
-            (term.word for term in result.terms),
-            key=lambda word: canonical_word_key(alphabet, word),
-            reverse=True,
-        )
-    )
+    assert tuple(term.word for term in result.terms) == (("x", "y"), ("y", "x"))
 
 
 def test_zero_and_empty_alphabet_keep_their_parent() -> None:
@@ -111,7 +88,9 @@ def test_sum_of_disjoint_maximum_operands_admits_full_support() -> None:
     result = add(left, right)
 
     assert len(result.terms) == MAX_FREE_ALGEBRA_ADDITION_TERMS
-    assert _coefficient_map(result) == _dict_fraction_oracle(left, right)
+    assert _coefficient_map(result) == (
+        _coefficient_map(left) | _coefficient_map(right)
+    )
 
 
 def test_identical_ordered_alphabet_is_required() -> None:

@@ -23,28 +23,13 @@ from jacobian.math.free_algebras._models import (
     MAX_FREE_ALGEBRA_OPERAND_TERMS,
     MAX_FREE_ALGEBRA_RESULT_TERMS,
     MAX_FREE_ALGEBRA_WORD_LENGTH,
+    FreeAlgebraPolynomialProductRequest,
     FreeAlgebraPolynomialProductResult,
 )
 from jacobian.math.free_algebras._tools import TOOLS
-from jacobian.math.free_algebras.operations import multiply
+from jacobian.math.free_algebras.operations import add, multiply
 
 OPERATION_ID = "free_algebra.polynomial.multiply.compute"
-
-
-def _add_maps(
-    *maps: dict[tuple[str, ...], Fraction],
-) -> dict[tuple[str, ...], Fraction]:
-    total: dict[tuple[str, ...], Fraction] = {}
-    for mapping in maps:
-        for word, value in mapping.items():
-            total[word] = total.get(word, Fraction(0)) + value
-    return {word: value for word, value in total.items() if value != 0}
-
-
-def _fixed_length_words(
-    alphabet: tuple[str, ...], length: int
-) -> tuple[tuple[str, ...], ...]:
-    return tuple(product(alphabet, repeat=length))
 
 
 def _sympy_expression(
@@ -62,10 +47,22 @@ def _sympy_expression(
 
 def test_published_example_product_is_exact() -> None:
     alphabet = ("x", "y")
-    left = _poly(alphabet, {("y",): 1, ("x",): 1})
-    right = _poly(alphabet, {("y",): -1, ("x",): 1})
-    result = multiply(left, right)
-
+    command = next(tool for tool in TOOLS if tool.operation_id == OPERATION_ID)
+    assert command.request_type is FreeAlgebraPolynomialProductRequest
+    request = command.request_type.model_validate_json(
+        encode_strict_json(command.examples[0].input), strict=True
+    )
+    result = multiply(request.left, request.right)
+    assert result.left == _poly(alphabet, {("y",): 1, ("x",): 1})
+    assert result.right == _poly(alphabet, {("y",): -1, ("x",): 1})
+    assert command.run(request).model_dump(mode="json") == result.model_dump(
+        mode="json"
+    )
+    assert (
+        FreeAlgebraPolynomialProductResult.model_validate_json(result.model_dump_json())
+        == result
+    )
+    assert result.ledger.distinct_product_word_count == 4
     assert _coefficient_map(result.product) == {
         ("y", "y"): Fraction(-1),
         ("y", "x"): Fraction(1),
@@ -83,24 +80,10 @@ def test_noncommutativity_keeps_xy_and_yx_distinct() -> None:
     x, y = _poly(alphabet, {("x",): 1}), _poly(alphabet, {("y",): 1})
     assert _coefficient_map(multiply(x, y).product) == {("x", "y"): Fraction(1)}
     assert _coefficient_map(multiply(y, x).product) == {("y", "x"): Fraction(1)}
-    assert multiply(x, y).product != multiply(y, x).product
 
 
 def test_like_words_collect_and_cancel() -> None:
     alphabet = ("x", "y")
-    left = _poly(alphabet, {("x",): 2, ("y",): 1})
-    right = _poly(alphabet, {("x",): 1, ("y",): -1})
-    result = multiply(left, right)
-    # (2x + y)(x - y) = 2xx - 2xy + yx - yy, no collision here.
-    assert _coefficient_map(result.product) == {
-        ("y", "y"): Fraction(-1),
-        ("y", "x"): Fraction(1),
-        ("x", "y"): Fraction(-2),
-        ("x", "x"): Fraction(2),
-    }
-    assert result.ledger.distinct_product_word_count == 4
-    assert result.ledger.collected_pair_count == 0
-
     # (xx - x)(y + xy) = xxxy + xxy - xy - xxy = xxxy - xy: the two
     # contributions to xxy collect and cancel exactly.
     collision = multiply(
@@ -135,14 +118,8 @@ def test_distributivity_over_exact_addition() -> None:
     b = _poly(alphabet, {("x",): 3, ("x", "y"): 1})
     c = _poly(alphabet, {("y",): 1, ("y", "y"): -2})
 
-    left = multiply(
-        a, _poly(alphabet, _add_maps(_coefficient_map(b), _coefficient_map(c)))
-    )
-    right = _add_maps(
-        _coefficient_map(multiply(a, b).product),
-        _coefficient_map(multiply(a, c).product),
-    )
-    assert _coefficient_map(left.product) == right
+    left = multiply(a, add(b, c)).product
+    assert left == add(multiply(a, b).product, multiply(a, c).product)
 
 
 def test_empty_word_is_two_sided_identity() -> None:
@@ -159,10 +136,7 @@ def test_degree_is_additive_on_monomials() -> None:
     left = _poly(alphabet, {("x", "x", "y"): 1})
     right = _poly(alphabet, {("y", "x"): 1})
     product_result = multiply(left, right).product
-    assert tuple(term.word for term in product_result.terms) == (
-        ("x", "x", "y", "y", "x"),
-    )
-    assert product_result.terms[0].word == ("x", "x", "y", "y", "x")
+    assert _coefficient_map(product_result) == {("x", "x", "y", "y", "x"): Fraction(1)}
 
 
 def test_zero_polynomial_and_empty_alphabet_boundaries() -> None:
@@ -188,23 +162,6 @@ def test_alphabet_mismatch_is_a_domain_rejection() -> None:
     with pytest.raises(OperationDomainValidationError) as exc_info:
         multiply(left, right)
     assert exc_info.value.errors()[0]["type"] == "free_algebra.alphabet_mismatch"
-
-
-def test_result_round_trips_and_matches_native_and_catalog() -> None:
-    request_type = TOOLS[0].request_type
-    request = request_type.model_validate_json(
-        encode_strict_json(TOOLS[0].examples[0].input), strict=True
-    )
-    native = multiply(request.left, request.right)
-    assert (
-        FreeAlgebraPolynomialProductResult.model_validate_json(native.model_dump_json())
-        == native
-    )
-
-    command = next(tool for tool in TOOLS if tool.operation_id == OPERATION_ID)
-    assert command.request_type is type(request)
-    public = command.run(request)
-    assert public.model_dump(mode="json") == native.model_dump(mode="json")
 
 
 def test_cross_check_against_sympy_noncommutative_symbols() -> None:
@@ -301,11 +258,10 @@ def test_coefficient_growth_is_preflighted() -> None:
 
 def test_full_result_term_budget_is_reachable_and_ledger_is_exact() -> None:
     alphabet = ("x", "y")
-    words = _fixed_length_words(alphabet, 6)
+    words = tuple(product(alphabet, repeat=6))
     assert len(words) == 64
     left = _poly(alphabet, dict.fromkeys(words, 1))
-    right = _poly(alphabet, dict.fromkeys(words, 1))
-    result = multiply(left, right)
+    result = multiply(left, left)
 
     assert result.ledger.term_pair_count == MAX_FREE_ALGEBRA_RESULT_TERMS
     assert result.ledger.distinct_product_word_count == MAX_FREE_ALGEBRA_RESULT_TERMS

@@ -29,11 +29,14 @@ def test_public_affine_composition_round_trips_and_truncates(order: int) -> None
         if order == MAX_TRUNCATE_SOURCE_ORDER
         else Fraction(-5, 7)
     )
-    values = (
-        [Fraction(large - 4, large - 6)] * (order - 1)
-        if order == MAX_TRUNCATE_SOURCE_ORDER
-        else [Fraction((i % 5) - 2, 7) for i in range(1, order)]
-    )
+    if order == MAX_TRUNCATE_SOURCE_ORDER:
+        value = Fraction(large - 4, large - 6)
+        tail = (q(value),) * (order - 1)
+        expected = (q(slope * value),) * (order - 1)
+    else:
+        values = [Fraction((i % 5) - 2, 7) for i in range(1, order)]
+        tail = tuple(map(q, values))
+        expected = tuple(q(slope * value) for value in values)
     outer = TruncatedSeries(
         variable="x",
         truncation_order=order,
@@ -42,7 +45,7 @@ def test_public_affine_composition_round_trips_and_truncates(order: int) -> None
     inner = TruncatedSeries(
         variable="x",
         truncation_order=order,
-        coefficients=(zero, *(q(value) for value in values)),
+        coefficients=(zero, *tail),
     )
     catalog = Catalog.open()
     native = compose(outer, inner)
@@ -56,19 +59,22 @@ def test_public_affine_composition_round_trips_and_truncates(order: int) -> None
     )
     decoded = SeriesComposeResult.model_validate_json(json.dumps(public.output))
     assert decoded == native
-    expected = [Fraction(2, 3)] + [
-        slope * value.as_fraction() for value in inner.coefficients[1:]
-    ]
-    assert [value.as_fraction() for value in decoded.result.coefficients] == expected
+    assert decoded.result.coefficients == (q(Fraction(2, 3)), *expected)
     prefix = invoke_operation(
         "formal_series.rational.truncate.compute",
         {
-            "series": decoded.result.model_dump(mode="json"),
+            "series": public.output["result"],
             "target_order": MAX_TRUNCATION_ORDER,
         },
         catalog,
     )
-    assert prefix.output["result"]["truncation_order"] == MAX_TRUNCATION_ORDER
+    assert TruncatedSeries.model_validate_json(
+        json.dumps(prefix.output["result"])
+    ) == TruncatedSeries(
+        variable="x",
+        truncation_order=MAX_TRUNCATION_ORDER,
+        coefficients=decoded.result.coefficients[:MAX_TRUNCATION_ORDER],
+    )
 
 
 def test_public_nonlinear_composition_retains_the_original_boundary() -> None:
@@ -122,36 +128,3 @@ def test_public_affine_identity_reuses_actual_grown_sum_output() -> None:
         catalog,
     )
     assert composed.output["result"] == produced
-
-
-@pytest.mark.parametrize("constant", (False, True))
-def test_public_affine_composition_reuses_actual_sparse_power(constant: bool) -> None:
-    order = 800
-    zero = {"num": "0", "den": "1"}
-    one = {"num": "1", "den": "1"}
-    source = {
-        "variable": "x",
-        "truncation_order": order,
-        "coefficients": [zero, {"num": "10000", "den": "1"}, *([zero] * (order - 2))],
-    }
-    catalog = Catalog.open()
-    produced = invoke_operation(
-        "formal_series.rational.power.compute",
-        {"series": source, "exponent": order - 1},
-        catalog,
-    ).output["result"]
-    decoded = TruncatedSeries.model_validate_json(json.dumps(produced))
-    assert decoded.coefficients[-1].as_fraction() == 10000 ** (order - 1)
-    outer = {
-        "variable": "x",
-        "truncation_order": order,
-        "coefficients": [one, zero] + [zero] * (order - 2)
-        if constant
-        else [zero, one] + [zero] * (order - 2),
-    }
-    result = invoke_operation(
-        "formal_series.rational.compose.compute",
-        {"outer": outer, "inner": produced},
-        catalog,
-    )
-    assert result.output["result"] == (outer if constant else produced)

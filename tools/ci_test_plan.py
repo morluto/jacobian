@@ -375,12 +375,17 @@ def _pull_request_plan(
         run_singular = run_singular or decision.run_singular
         run_qepcad = run_qepcad or decision.run_qepcad
         run_wheel = run_wheel or decision.run_wheel
-        if decision.full_math_reason:
-            full_math_reason = decision.full_math_reason
-            break
+        # A full math run still needs the other paths' boundary lanes.
+        full_math_reason = full_math_reason or decision.full_math_reason
 
     if full_math_reason is None:
         math_tests = set(_minimal_test_roots(math_tests))
+        for selector in sorted(math_tests):
+            if not (repository / selector).exists():
+                full_math_reason = (
+                    f"mathematical test selector no longer exists: {selector}"
+                )
+                break
 
     if full_math_reason:
         reasons.append(full_math_reason)

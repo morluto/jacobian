@@ -2,41 +2,24 @@
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
-from types import ModuleType
-from typing import TYPE_CHECKING
 
 import pytest
-
-if TYPE_CHECKING:
-    from tools.ci_test_plan import TestPlan
-
+from tools import ci_test_plan
 
 ROOT = Path(__file__).parents[2]
 
 
-def _load() -> ModuleType:
-    path = ROOT / "tools" / "ci_test_plan.py"
-    spec = importlib.util.spec_from_file_location("ci_test_plan", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def _plan(paths: list[str], *, event: str = "pull_request") -> TestPlan:
-    planner = _load()
-    plan: TestPlan = planner.build_plan(
+def _plan(
+    paths: list[str], *, event: str = "pull_request", repository: Path = ROOT
+) -> ci_test_plan.TestPlan:
+    return ci_test_plan.build_plan(
         event=event,
         base_revision="a" * 40,
         head_revision="b" * 40,
         changed_paths=paths,
-        repository=ROOT,
+        repository=repository,
     )
-    return plan
 
 
 @pytest.mark.parametrize(
@@ -186,17 +169,10 @@ def test_other_math_owners_do_not_inherit_linear_integration_evidence(
 
 
 def test_all_math_package_initializers_select_native_namespace_checks() -> None:
-    planner = _load()
     namespace_test = Path("tests/math/public_api/test_namespace.py")
     for initializer in (ROOT / "src/jacobian/math").rglob("__init__.py"):
         path = initializer.relative_to(ROOT).as_posix()
-        plan = planner.build_plan(
-            event="pull_request",
-            base_revision="a" * 40,
-            head_revision="b" * 40,
-            changed_paths=[path],
-            repository=ROOT,
-        )
+        plan = _plan([path])
         assert plan.run_math and (
             not plan.math_tests
             or any(namespace_test.is_relative_to(test) for test in plan.math_tests)
@@ -233,6 +209,19 @@ def test_math_test_change_runs_only_the_changed_test() -> None:
     assert plan.run_catalog is False
 
 
+@pytest.mark.parametrize(
+    "path", ["tests/math/test_removed.py", "tests/math/_shared.py"]
+)
+def test_full_math_keeps_later_boundary_evidence(path: str, tmp_path: Path) -> None:
+    plan = _plan([path, "tests/mcp/test_delivery.py"], repository=tmp_path)
+
+    assert plan.run_math and not plan.math_tests
+    assert [(s.group, s.splits) for s in plan.math_shards] == [
+        (i, 4) for i in range(1, 5)
+    ]
+    assert plan.boundary_lanes == ("mcp",)
+
+
 def test_shared_runtime_path_falls_back_to_full_math_and_public_contracts() -> None:
     plan = _plan(["src/jacobian/canonical.py"])
 
@@ -250,14 +239,7 @@ def test_shared_runtime_path_falls_back_to_full_math_and_public_contracts() -> N
 
 
 def test_unknown_math_owner_falls_back_to_full_math(tmp_path: Path) -> None:
-    planner = _load()
-    plan = planner.build_plan(
-        event="pull_request",
-        base_revision="a" * 40,
-        head_revision="b" * 40,
-        changed_paths=["src/jacobian/math/future_owner/_models.py"],
-        repository=tmp_path,
-    )
+    plan = _plan(["src/jacobian/math/future_owner/_models.py"], repository=tmp_path)
 
     assert plan.run_math is True
     assert plan.math_tests == ()
@@ -412,16 +394,9 @@ def test_schedule_and_manual_runs_include_scale_evidence(event: str) -> None:
 
 
 def test_rejects_non_normalized_paths() -> None:
-    planner = _load()
 
     with pytest.raises(ValueError, match="normalized and repository-relative"):
-        planner.build_plan(
-            event="pull_request",
-            base_revision="a" * 40,
-            head_revision="b" * 40,
-            changed_paths=["../tests/math/test_anything.py"],
-            repository=ROOT,
-        )
+        _plan(["../tests/math/test_anything.py"])
 
 
 @pytest.mark.parametrize(

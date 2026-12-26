@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import json
-import tarfile
 import zipfile
-from io import BytesIO
 from pathlib import Path
 from typing import Any, cast
 
 from benchmarks.tooling.providers.gudhi import run_spike
 from tests.process.providers._spike_support import (
+    _archive,
     _canonical,
     _request,
     _result,
@@ -32,7 +31,7 @@ def _run(inputs: _WheelInputs, outcome: ToolCommandResult) -> dict[str, Any]:
     expected = _request(
         inputs["python_executable"],
         (
-            str(inputs["adapter_source"].resolve()),
+            str(PROJECT_ROOT / "benchmarks/tooling/providers/gudhi.py"),
             "--worker",
             "--pin",
             str(inputs["pin_path"].resolve()),
@@ -70,80 +69,37 @@ def _provider_output(
 def _fixture(tmp_path: Path) -> _WheelInputs:
     tmp_path.mkdir(parents=True, exist_ok=True)
     python = tmp_path / "gudhi-python"
-    adapter = tmp_path / "gudhi-spike.py"
     python.touch()
-    adapter.write_text("# fixture\n", encoding="utf-8")
 
     source = tmp_path / "gudhi-3.13.0-source.tar.gz"
-    source_payloads = {
-        (
-            "gudhi-devel-tags-gudhi-release-3.13.0/src/Simplex_tree/"
-            "include/gudhi/Simplex_tree.h"
-        ): b"/* released under MIT */\n",
-        (
-            "gudhi-devel-tags-gudhi-release-3.13.0/src/Persistent_cohomology/"
-            "include/gudhi/Persistent_cohomology.h"
-        ): b"/* released under MIT */\n",
-    }
-    with tarfile.open(source, mode="w:gz") as archive:
-        for name, payload in source_payloads.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(payload)
-            info.mtime = 0
-            archive.addfile(info, BytesIO(payload))
+    pin = _base_pin()
+    headers = {}
+    for role, module in (
+        ("simplex_tree", "Simplex_tree"),
+        ("persistent_cohomology", "Persistent_cohomology"),
+    ):
+        payload = f"/* {module} released under MIT */\n".encode("ascii")
+        name = f"gudhi-devel-tags-gudhi-release-3.13.0/src/{module}/include/gudhi/{module}.h"
+        headers[name] = payload
+        pin["source"]["module_licenses"][role]["header_sha256"] = _sha256(payload)
+    _archive(source, headers)
 
     license_payload = b"MIT License\nfixture\n"
     metadata = b"Name: gudhi\nVersion: 3.13.0\nRequires-Python: >=3.10\n"
-    wheel = tmp_path / _base_pin()["wheel"]["filename"]
+    wheel = tmp_path / pin["wheel"]["filename"]
     with zipfile.ZipFile(wheel, mode="w") as archive:
-        archive.writestr(_base_pin()["wheel"]["license_member"], license_payload)
-        archive.writestr(_base_pin()["wheel"]["metadata_member"], metadata)
+        archive.writestr(pin["wheel"]["license_member"], license_payload)
+        archive.writestr(pin["wheel"]["metadata_member"], metadata)
 
-    pin = {
-        **_base_pin(),
-        "adapter_source_sha256": _sha256(adapter.read_bytes()),
-        "source": {
-            **_base_pin()["source"],
-            "archive_sha256": _sha256(source.read_bytes()),
-            "module_licenses": {
-                "simplex_tree": {
-                    "header_sha256": _sha256(
-                        source_payloads[
-                            (
-                                "gudhi-devel-tags-gudhi-release-3.13.0/"
-                                "src/Simplex_tree/include/gudhi/Simplex_tree.h"
-                            )
-                        ]
-                    ),
-                    "license_id": "MIT",
-                },
-                "persistent_cohomology": {
-                    "header_sha256": _sha256(
-                        source_payloads[
-                            (
-                                "gudhi-devel-tags-gudhi-release-3.13.0/"
-                                "src/Persistent_cohomology/include/gudhi/"
-                                "Persistent_cohomology.h"
-                            )
-                        ]
-                    ),
-                    "license_id": "MIT",
-                },
-            },
-        },
-        "wheel": {
-            **_base_pin()["wheel"],
-            "sha256": _sha256(wheel.read_bytes()),
-            "license_sha256": _sha256(license_payload),
-        },
-    }
+    pin["source"]["archive_sha256"] = _sha256(source.read_bytes())
+    pin["wheel"]["sha256"] = _sha256(wheel.read_bytes())
+    pin["wheel"]["license_sha256"] = _sha256(license_payload)
     pin_path = tmp_path / "pin.json"
     pin_path.write_text(json.dumps(pin), encoding="utf-8")
     return _WheelInputs(
         python_executable=python,
         wheel=wheel,
         source_archive=source,
-        adapter_source=adapter,
         pin_path=pin_path,
     )
 

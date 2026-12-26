@@ -1,15 +1,13 @@
 from __future__ import annotations
 
 import json
-import tarfile
-from io import BytesIO
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from benchmarks.tooling.providers.cddlib import _expected_mathematical, run_spike
 from tests.process.providers._spike_support import (
+    _archive,
     _canonical,
-    _ExpectedRunner,
     _request,
     _result,
     _run_expected,
@@ -26,29 +24,29 @@ def _base_pin() -> dict[str, Any]:
     return cast(dict[str, Any], json.loads(path.read_text(encoding="utf-8")))
 
 
-def RUN_SPIKE(**kwargs: Any) -> dict[str, Any]:  # noqa: N802
-    runner = kwargs.get("runner")
-    if not isinstance(runner, _ExpectedRunner):
-        return run_spike(cwd=PROJECT_ROOT, **kwargs)
-    python = Path(kwargs["python_executable"])
-    adapter = Path(
-        kwargs.get(
-            "adapter_source", PROJECT_ROOT / "benchmarks/tooling/providers/cddlib.py"
-        )
-    )
-    pin = Path(kwargs["pin_path"])
-    timeout = float(kwargs.get("timeout_seconds", 10))
+class _Inputs(TypedDict):
+    python_executable: Path
+    cddlib_source_archive: Path
+    pycddlib_source_archive: Path
+    pin_path: Path
+
+
+def _run(inputs: _Inputs, outcome: ToolCommandResult) -> dict[str, Any]:
+    runner = _runner([outcome])
+    adapter = PROJECT_ROOT / "benchmarks/tooling/providers/cddlib.py"
     expected = _request(
-        python,
-        (str(adapter.resolve()), "--worker", "--pin", str(pin.resolve())),
+        inputs["python_executable"],
+        (str(adapter), "--worker", "--pin", str(inputs["pin_path"].resolve())),
         environment={"LANG": "C", "LC_ALL": "C", "TZ": "UTC", "PYTHONPATH": "/opt"},
         cwd=PROJECT_ROOT,
-        timeout_seconds=timeout,
+        timeout_seconds=10,
         stdout_limit_bytes=128 * 1024,
         stderr_limit_bytes=16 * 1024,
     )
     return _run_expected(
-        lambda: run_spike(cwd=PROJECT_ROOT, **kwargs), runner, (expected,)
+        lambda: run_spike(cwd=PROJECT_ROOT, runner=runner, **inputs),
+        runner,
+        (expected,),
     )
 
 
@@ -71,84 +69,33 @@ def _provider_output(
     return _canonical(payload)
 
 
-def _archive(path: Path, members: dict[str, bytes]) -> None:
-    with tarfile.open(path, mode="w:gz") as archive:
-        for name, payload in members.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(payload)
-            info.mtime = 0
-            archive.addfile(info, BytesIO(payload))
-
-
-def _fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path, Path]:
-    tmp_path.mkdir(parents=True, exist_ok=True)
+def _fixture(tmp_path: Path) -> _Inputs:
     python = tmp_path / "pycddlib-python"
-    adapter = tmp_path / "cddlib-spike.py"
     python.touch()
-    adapter.write_text("# fixture\n", encoding="utf-8")
-
-    cdd_members = {
-        name: "\n".join(expected["required_ascii_markers"]).encode("ascii")
-        for name, expected in _base_pin()["sources"]["cddlib"][
-            "identity_members"
-        ].items()
-    }
-    pycdd_members = {
-        name: "\n".join(expected["required_ascii_markers"]).encode("ascii")
-        for name, expected in _base_pin()["sources"]["pycddlib"][
-            "identity_members"
-        ].items()
-    }
+    pin = _base_pin()
     cdd_source = tmp_path / "cddlib-0.94n.tar.gz"
     pycdd_source = tmp_path / "pycddlib-3.0.2.tar.gz"
-    _archive(cdd_source, cdd_members)
-    _archive(pycdd_source, pycdd_members)
-
-    pin = {
-        **_base_pin(),
-        "adapter_source_sha256": _sha256(adapter.read_bytes()),
-        "sources": {
-            "cddlib": {
-                **_base_pin()["sources"]["cddlib"],
-                "archive_sha256": _sha256(cdd_source.read_bytes()),
-                "identity_members": {
-                    name: {
-                        **_base_pin()["sources"]["cddlib"]["identity_members"][name],
-                        "sha256": _sha256(payload),
-                    }
-                    for name, payload in cdd_members.items()
-                },
-            },
-            "pycddlib": {
-                **_base_pin()["sources"]["pycddlib"],
-                "archive_sha256": _sha256(pycdd_source.read_bytes()),
-                "identity_members": {
-                    name: {
-                        **_base_pin()["sources"]["pycddlib"]["identity_members"][name],
-                        "sha256": _sha256(payload),
-                    }
-                    for name, payload in pycdd_members.items()
-                },
-            },
-        },
-    }
+    for name, path in (("cddlib", cdd_source), ("pycddlib", pycdd_source)):
+        source = pin["sources"][name]
+        members = {}
+        for member, identity in source["identity_members"].items():
+            payload = "\n".join(identity["required_ascii_markers"]).encode("ascii")
+            members[member] = payload
+            identity["sha256"] = _sha256(payload)
+        _archive(path, members)
+        source["archive_sha256"] = _sha256(path.read_bytes())
     pin_path = tmp_path / "pin.json"
     pin_path.write_text(json.dumps(pin), encoding="utf-8")
-    return python, cdd_source, pycdd_source, adapter, pin_path
-
-
-def test_exact_hv_spike_keeps_production_deferred(tmp_path: Path) -> None:
-    python, cdd_source, pycdd_source, adapter, pin = _fixture(tmp_path)
-
-    report = RUN_SPIKE(
+    return _Inputs(
         python_executable=python,
         cddlib_source_archive=cdd_source,
         pycddlib_source_archive=pycdd_source,
-        runner=_runner([_result(stdout=_provider_output())]),
-        pin_path=pin,
-        adapter_source=adapter,
+        pin_path=pin_path,
     )
 
+
+def test_exact_hv_spike_keeps_production_deferred(tmp_path: Path) -> None:
+    report = _run(_fixture(tmp_path), _result(stdout=_provider_output()))
     assert report["status"] == "COMPLETED"
     assert report["conclusion"] == "SPIKE_PASSED_PRODUCTION_DEFERRED"
     assert report["provider"]["distribution_decision"] == (
@@ -165,7 +112,9 @@ def test_exact_hv_spike_keeps_production_deferred(tmp_path: Path) -> None:
 
 
 def test_absent_provider_is_an_explicit_non_conclusion(tmp_path: Path) -> None:
-    report = RUN_SPIKE(
+    report = run_spike(
+        cwd=PROJECT_ROOT,
+        runner=_runner([]),
         python_executable=tmp_path / "absent-python",
         cddlib_source_archive=tmp_path / "absent-cddlib.tar.gz",
         pycddlib_source_archive=tmp_path / "absent-pycddlib.tar.gz",
@@ -186,52 +135,22 @@ def test_absent_provider_is_an_explicit_non_conclusion(tmp_path: Path) -> None:
 
 
 def test_source_mismatch_fails_before_execution(tmp_path: Path) -> None:
-    python, cdd_source, pycdd_source, adapter, pin = _fixture(tmp_path)
-    cdd_source.write_bytes(b"wrong source")
-    calls = 0
-
-    def runner(*_args: object, **_kwargs: object) -> ToolCommandResult:
-        nonlocal calls
-        calls += 1
-        return _result(stdout=_provider_output())
-
-    report = RUN_SPIKE(
-        python_executable=python,
-        cddlib_source_archive=cdd_source,
-        pycddlib_source_archive=pycdd_source,
-        runner=runner,
-        pin_path=pin,
-        adapter_source=adapter,
-    )
-
+    inputs = _fixture(tmp_path)
+    inputs["cddlib_source_archive"].write_bytes(b"wrong source")
+    report = run_spike(cwd=PROJECT_ROOT, runner=_runner([]), **inputs)
     assert report["status"] == "REJECTED"
     assert report["diagnostic"]["code"] == "SOURCE_VERSION_MISMATCH"
-    assert calls == 0
 
 
 def test_protocol_runtime_and_malformed_output_fail_closed(tmp_path: Path) -> None:
-    python, cdd_source, pycdd_source, adapter, pin = _fixture(tmp_path)
-    common = {
-        "python_executable": python,
-        "cddlib_source_archive": cdd_source,
-        "pycddlib_source_archive": pycdd_source,
-        "pin_path": pin,
-        "adapter_source": adapter,
-    }
-
-    malformed = RUN_SPIKE(runner=_runner([_result(stdout=b"not-json")]), **common)
+    inputs = _fixture(tmp_path)
+    malformed = _run(inputs, _result(stdout=b"not-json"))
     wrong_version = {
         **_expected_mathematical(_base_pin()),
         "versions": {"cddlib": "0.94n", "pycddlib": "9.9.9"},
     }
-    version = RUN_SPIKE(
-        runner=_runner([_result(stdout=_provider_output(wrong_version))]), **common
-    )
-    runtime = RUN_SPIKE(
-        runner=_runner([_result(stdout=_provider_output(python_version="3.11.99"))]),
-        **common,
-    )
-
+    version = _run(inputs, _result(stdout=_provider_output(wrong_version)))
+    runtime = _run(inputs, _result(stdout=_provider_output(python_version="3.11.99")))
     assert malformed["status"] == "ERROR"
     assert malformed["diagnostic"]["code"] == "PROVIDER_OUTPUT_MALFORMED"
     assert version["status"] == "REJECTED"
@@ -241,20 +160,9 @@ def test_protocol_runtime_and_malformed_output_fail_closed(tmp_path: Path) -> No
 
 
 def test_timeout_and_crash_are_distinct_non_conclusions(tmp_path: Path) -> None:
-    python, cdd_source, pycdd_source, adapter, pin = _fixture(tmp_path)
-    common = {
-        "python_executable": python,
-        "cddlib_source_archive": cdd_source,
-        "pycddlib_source_archive": pycdd_source,
-        "pin_path": pin,
-        "adapter_source": adapter,
-    }
-
-    timeout = RUN_SPIKE(
-        runner=_runner([_result(returncode=None, timed_out=True)]), **common
-    )
-    crash = RUN_SPIKE(runner=_runner([_result(returncode=7)]), **common)
-
+    inputs = _fixture(tmp_path)
+    timeout = _run(inputs, _result(returncode=None, timed_out=True))
+    crash = _run(inputs, _result(returncode=7))
     assert timeout["status"] == "TIMEOUT"
     assert timeout["diagnostic"]["code"] == "PROVIDER_TIMEOUT"
     assert crash["status"] == "ERROR"
@@ -264,7 +172,8 @@ def test_timeout_and_crash_are_distinct_non_conclusions(tmp_path: Path) -> None:
 def test_independent_replay_rejects_self_consistent_unsound_output(
     tmp_path: Path,
 ) -> None:
-    python, cdd_source, pycdd_source, adapter, pin_path = _fixture(tmp_path)
+    inputs = _fixture(tmp_path)
+    pin_path = inputs["pin_path"]
     pin = json.loads(pin_path.read_text(encoding="utf-8"))
     pin["reproduction"]["cases"][0]["expected_output"] = {
         "representation": "V",
@@ -277,39 +186,25 @@ def test_independent_replay_rejects_self_consistent_unsound_output(
     )
     pin_path.write_text(json.dumps(pin), encoding="utf-8")
 
-    report = RUN_SPIKE(
-        python_executable=python,
-        cddlib_source_archive=cdd_source,
-        pycddlib_source_archive=pycdd_source,
-        runner=_runner([_result(stdout=_provider_output(forged))]),
-        pin_path=pin_path,
-        adapter_source=adapter,
-    )
-
+    report = _run(inputs, _result(stdout=_provider_output(forged)))
     assert report["status"] == "REJECTED"
     assert report["diagnostic"]["code"] == "INDEPENDENT_REPLAY_MISMATCH"
 
 
 def test_incomplete_pin_is_a_typed_non_conclusion(tmp_path: Path) -> None:
-    python, cdd_source, pycdd_source, adapter, pin_path = _fixture(tmp_path)
+    inputs = _fixture(tmp_path)
+    pin_path = inputs["pin_path"]
     pin = json.loads(pin_path.read_text(encoding="utf-8"))
     del pin["sources"]["cddlib"]["identity_members"]
     pin_path.write_text(json.dumps(pin), encoding="utf-8")
 
-    report = RUN_SPIKE(
-        python_executable=python,
-        cddlib_source_archive=cdd_source,
-        pycddlib_source_archive=pycdd_source,
-        adapter_source=adapter,
-        pin_path=pin_path,
-    )
-
+    report = run_spike(cwd=PROJECT_ROOT, runner=_runner([]), **inputs)
     assert report["status"] == "ERROR"
     assert report["diagnostic"]["code"] == "INVALID_SPIKE_PIN"
 
 
 def test_worker_import_failure_preserves_unavailable_status(tmp_path: Path) -> None:
-    python, cdd_source, pycdd_source, adapter, pin_path = _fixture(tmp_path)
+    inputs = _fixture(tmp_path)
     worker_error = _canonical(
         {
             "status": "UNAVAILABLE",
@@ -318,41 +213,23 @@ def test_worker_import_failure_preserves_unavailable_status(tmp_path: Path) -> N
         }
     )
 
-    report = RUN_SPIKE(
-        python_executable=python,
-        cddlib_source_archive=cdd_source,
-        pycddlib_source_archive=pycdd_source,
-        adapter_source=adapter,
-        pin_path=pin_path,
-        runner=_runner(
-            [
-                _result(
-                    stderr=b"JACOBIAN_SPIKE_ERROR " + worker_error,
-                    returncode=64,
-                )
-            ]
-        ),
+    report = _run(
+        inputs, _result(stderr=b"JACOBIAN_SPIKE_ERROR " + worker_error, returncode=64)
     )
-
     assert report["status"] == "UNAVAILABLE"
     assert report["diagnostic"]["code"] == "PROVIDER_IMPORT_ERROR"
     assert report["operation_ids_registered"] == []
 
 
 def test_malformed_archives_do_not_escape_as_exceptions(tmp_path: Path) -> None:
-    python, cdd_source, pycdd_source, adapter, pin_path = _fixture(tmp_path)
+    inputs = _fixture(tmp_path)
+    pin_path = inputs["pin_path"]
     pin = json.loads(pin_path.read_text(encoding="utf-8"))
+    pycdd_source = inputs["pycddlib_source_archive"]
     pycdd_source.write_bytes(b"not-a-tar")
     pin["sources"]["pycddlib"]["archive_sha256"] = _sha256(pycdd_source.read_bytes())
     pin_path.write_text(json.dumps(pin), encoding="utf-8")
 
-    report = RUN_SPIKE(
-        python_executable=python,
-        cddlib_source_archive=cdd_source,
-        pycddlib_source_archive=pycdd_source,
-        pin_path=pin_path,
-        adapter_source=adapter,
-    )
-
+    report = run_spike(cwd=PROJECT_ROOT, runner=_runner([]), **inputs)
     assert report["status"] == "REJECTED"
     assert report["diagnostic"]["code"] == "SOURCE_ARCHIVE_MALFORMED"

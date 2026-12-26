@@ -117,24 +117,9 @@ require("node:fs").writeFileSync(
       );
       await chmod(fakeUvx, 0o755);
 
-      const result = spawnSync(
-        process.execPath,
-        [
-          join(npmRoot, "bin", "jacobian.cjs"),
-          "mcp",
-          "--managed-by-setup",
-          "--state-dir",
-          join(base, "state"),
-        ],
-        {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            JACOBIAN_UV_BIN: fakeUvx,
-            JACOBIAN_CARRIER_LOG: log,
-          },
-        },
-      );
+      const env = { ...process.env, JACOBIAN_UV_BIN: fakeUvx, JACOBIAN_CARRIER_LOG: log };
+      delete env.JACOBIAN_PACKAGE;
+      const result = runCarrier(["mcp", "--managed-by-setup", "--state-dir", join(base, "state")], env);
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(JSON.parse(await readFile(log, "utf8")), [
         "--python",
@@ -152,21 +137,13 @@ require("node:fs").writeFileSync(
 );
 
 test("jacobian --version prints the carrier package version", () => {
-  const result = spawnSync(
-    process.execPath,
-    [join(npmRoot, "bin", "jacobian.cjs"), "--version"],
-    { encoding: "utf8" },
-  );
+  const result = runCarrier(["--version"]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), `jacobian ${packageMetadata.version}`);
 });
 
 test("jacobian with no command prints help to stderr and exits zero", () => {
-  const result = spawnSync(
-    process.execPath,
-    [join(npmRoot, "bin", "jacobian.cjs")],
-    { encoding: "utf8" },
-  );
+  const result = runCarrier([]);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /jacobian mcp \[args\.\.\.\]/);
   assert.match(result.stderr, /uvx --python 3\.12 --from jacobian==<version> jacobian-mcp/);
@@ -186,14 +163,10 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, "forwarded");
     );
     await chmod(fakeUvx, 0o755);
 
-    const result = spawnSync(
-      process.execPath,
-      [join(npmRoot, "bin", "jacobian.cjs"), "run", "matrix.determinant.compute"],
-      {
-        encoding: "utf8",
-        env: { ...process.env, JACOBIAN_UV_BIN: fakeUvx },
-      },
-    );
+    const result = runCarrier(["run", "matrix.determinant.compute"], {
+      ...process.env,
+      JACOBIAN_UV_BIN: fakeUvx,
+    });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /Unknown command: run/);
     assert.match(result.stderr, /jacobian mcp \[args\.\.\.\]/);
@@ -1097,18 +1070,13 @@ test("package metadata carries setup dependencies and packs the setup adapter", 
     assert.equal(metadata.length, 1);
     const tarball = join(base, metadata[0].filename);
 
-    const list = spawnSync("npm", ["pack", "--dry-run", "--json"], {
-      cwd: npmRoot,
-      encoding: "utf8",
-    });
-    assert.equal(list.status, 0, list.stderr);
-    const entries = JSON.parse(list.stdout)[0].files.map((file) => file.path);
+    assert.ok((await stat(tarball)).size > 0);
+    const entries = metadata[0].files.map((file) => file.path);
     assert.ok(entries.includes("bin/jacobian.cjs"));
     assert.ok(entries.includes("lib/setup.cjs"));
     assert.ok(entries.includes("skill/jacobian-math/SKILL.md"));
     assert.ok(entries.includes("README.md"));
     assert.ok(!entries.some((path) => path.startsWith("install.sh")));
-    assert.ok(tarball.length > 0);
   } finally {
     await rm(base, { recursive: true, force: true });
   }

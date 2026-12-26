@@ -1,7 +1,6 @@
 """Bounded additive algebra for polynomial-coefficient shift operators."""
 
 from fractions import Fraction
-from typing import NoReturn
 
 import pytest
 from tests.error_assertions import error_code
@@ -65,14 +64,6 @@ def _op(terms: tuple[tuple[int, RationalFunction], ...]) -> ShiftOreOperator:
     )
 
 
-def _coefficient(operator: ShiftOreOperator, exponent: int) -> dict[int, Fraction]:
-    term = next(term for term in operator.terms if term.exponent == exponent)
-    return {
-        item.exponents[0]: item.coefficient.as_fraction()
-        for item in term.coefficient.numerator.terms
-    }
-
-
 def _direct_sequence_action(
     operator: ShiftOreOperator, values: tuple[int, ...], n: int
 ) -> Fraction:
@@ -96,13 +87,8 @@ def test_addition_sums_same_exponents_and_removes_zero_coefficients() -> None:
 
     result = shift_operator_add(left, right)
 
-    assert [
-        (term.exponent, _coefficient(result.sum, term.exponent))
-        for term in result.sum.terms
-    ] == [
-        (1, {0: Fraction(3)}),
-        (2, {0: Fraction(1)}),
-    ]
+    assert (result.left, result.right) == (left, right)
+    assert result.sum == _op(((1, _rf(((3, 0),))), (2, _rf(((1, 0),)))))
 
 
 def test_addition_matches_independent_sequence_action_oracle() -> None:
@@ -124,6 +110,7 @@ def test_scalar_left_multiplication_is_exact_over_rational_constants() -> None:
 
     result = shift_operator_scalar_left_multiply(scalar, source)
 
+    assert (result.scalar, result.operator) == (scalar, source)
     assert result.product.terms[0].coefficient.numerator.terms[
         0
     ].coefficient.as_fraction() == Fraction(-5, 21)
@@ -137,18 +124,16 @@ def test_scalar_left_multiplication_is_exact_over_rational_constants() -> None:
 def test_ore_commutation_relation_composes_with_addition() -> None:
     shift = _op(((1, _rf(((1, 0),))),))
     coordinate = _op(((0, _rf(((1, 1),))),))
-    one_shift = shift
     n_times_shift = _op(((1, _rf(((1, 1),))),))
 
     left_product = shift_operator_multiply(shift, coordinate).product
-    right_sum = shift_operator_add(n_times_shift, one_shift).sum
+    right_sum = shift_operator_add(n_times_shift, shift).sum
 
     assert left_product == right_sum
     values = (3, 4, -1, 6, 2)
     for index in range(len(values) - 1):
         expected = (index + 1) * values[index + 1]
         assert _direct_sequence_action(left_product, values, index) == expected
-        assert _direct_sequence_action(right_sum, values, index) == expected
 
 
 def test_rational_function_operator_coefficients_are_outside_addition_subring() -> None:
@@ -197,11 +182,9 @@ def test_normalization_returns_exact_source_scale_and_primitive_operator() -> No
 
     result = shift_operator_normalize_polynomial_coefficients(source)
 
-    assert result.scale.variables == ("n",)
-    assert result.scale.denominator.terms[0].coefficient.as_fraction() == 1
-    assert result.scale.numerator.terms[0].coefficient.as_fraction() == Fraction(2, 3)
-    assert _coefficient(result.normalized, 0) == {0: Fraction(2)}
-    assert _coefficient(result.normalized, 1) == {1: Fraction(1)}
+    assert result.operator == source
+    assert result.scale == _rf(((Fraction(2, 3), 0),))
+    assert result.normalized == _op(((0, _rf(((2, 0),))), (1, _rf(((1, 1),)))))
     rebuilt = shift_operator_scalar_left_multiply(result.scale, result.normalized)
     assert rebuilt.product == source
 
@@ -210,17 +193,14 @@ def test_normalization_sign_makes_leading_operator_coefficient_positive() -> Non
     source = _op(
         (
             (0, _rf(((Fraction(-3, 2), 0),))),
-            (1, _rf(((Fraction(-1, 2), 1),))),
+            (1, _rf(((Fraction(-1, 2), 1), (1, 0)))),
         )
     )
 
     result = shift_operator_normalize_polynomial_coefficients(source)
 
-    assert result.scale.variables == ("n",)
-    assert result.scale.denominator.terms[0].coefficient.as_fraction() == 1
-    assert result.scale.numerator.terms[0].coefficient.as_fraction() == Fraction(-1, 2)
-    assert _coefficient(result.normalized, 0) == {0: Fraction(3)}
-    assert _coefficient(result.normalized, 1) == {1: Fraction(1)}
+    assert result.scale == _rf(((Fraction(-1, 2), 0),))
+    assert result.normalized == _op(((0, _rf(((3, 0),))), (1, _rf(((1, 1), (-2, 0))))))
 
 
 def test_normalization_admits_large_shared_content_after_exact_division() -> None:
@@ -237,11 +217,16 @@ def test_normalization_admits_large_shared_content_after_exact_division() -> Non
 
     result = shift_operator_normalize_polynomial_coefficients(source)
 
-    assert _coefficient(result.normalized, 0) == {
-        0: Fraction(first_denominator * second_denominator)
-    }
-    assert _coefficient(result.normalized, 1) == {0: Fraction(second_denominator)}
-    assert _coefficient(result.normalized, 2) == {0: Fraction(first_denominator)}
+    product = first_denominator * second_denominator
+    assert result.operator == source
+    assert result.scale == _rf(((Fraction(content, product), 0),))
+    assert result.normalized == _op(
+        (
+            (0, _rf(((product, 0),))),
+            (1, _rf(((second_denominator, 0),))),
+            (2, _rf(((first_denominator, 0),))),
+        )
+    )
 
 
 def test_zero_operator_normalizes_to_itself_with_unit_scale() -> None:
@@ -250,9 +235,7 @@ def test_zero_operator_normalizes_to_itself_with_unit_scale() -> None:
     result = shift_operator_normalize_polynomial_coefficients(source)
 
     assert result.normalized == source
-    assert result.scale.variables == ("n",)
-    assert result.scale.denominator.terms[0].coefficient.as_fraction() == 1
-    assert result.scale.numerator.terms[0].coefficient.as_fraction() == 1
+    assert result.scale == _rf(((1, 0),))
 
 
 def test_normalization_lcm_growth_is_rejected_within_fixed_intermediate_cap() -> None:
@@ -274,17 +257,20 @@ def test_normalization_lcm_growth_is_rejected_within_fixed_intermediate_cap() ->
 def test_addition_digit_admission_rejects_before_rational_sum(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from jacobian.math.ore_algebras import operations
 
     large_a = Fraction(10**64 - 3, 10**64 - 1)
     large_b = Fraction(10**64 - 5, 10**64 - 7)
     left = _op(((0, _rf(((large_a, 0),))),))
     right = _op(((0, _rf(((large_b, 0),))),))
 
-    def fail(*args: object, **kwargs: object) -> NoReturn:
-        raise AssertionError("rational addition must follow result-height admission")
+    add = Fraction.__add__
 
-    monkeypatch.setattr(operations, "_poly_add", fail)
+    def guarded(a: Fraction, b: Fraction) -> Fraction:
+        if (a, b) in ((large_a, large_b), (large_b, large_a)):
+            pytest.fail("over-budget coefficients reached rational addition")
+        return add(a, b)
+
+    monkeypatch.setattr(Fraction, "__add__", guarded)
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         shift_operator_add(left, right)
     assert (

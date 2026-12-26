@@ -60,97 +60,6 @@ def _operator(
     )
 
 
-def _poly_eval(terms: tuple[tuple[int, Fraction], ...], at: Fraction) -> Fraction:
-    return sum(
-        (coefficient * at**exponent for exponent, coefficient in terms), Fraction(0)
-    )
-
-
-def _rf_eval(value: RationalFunction, at: Fraction) -> Fraction:
-    numerator = tuple(
-        (term.exponents[0], term.coefficient.as_fraction())
-        for term in value.numerator.terms
-    )
-    denominator = tuple(
-        (term.exponents[0], term.coefficient.as_fraction())
-        for term in value.denominator.terms
-    )
-    return _poly_eval(numerator, at) / _poly_eval(denominator, at)
-
-
-def _poly_derivative(
-    terms: tuple[tuple[int, Fraction], ...],
-) -> tuple[tuple[int, Fraction], ...]:
-    return tuple(
-        (exponent - 1, coefficient * exponent)
-        for exponent, coefficient in terms
-        if exponent
-    )
-
-
-def _poly_mul(
-    left: tuple[tuple[int, Fraction], ...],
-    right: tuple[tuple[int, Fraction], ...],
-) -> tuple[tuple[int, Fraction], ...]:
-    result: dict[int, Fraction] = {}
-    for left_exp, left_value in left:
-        for right_exp, right_value in right:
-            exponent = left_exp + right_exp
-            result[exponent] = (
-                result.get(exponent, Fraction(0)) + left_value * right_value
-            )
-    return tuple((exponent, value) for exponent, value in result.items() if value)
-
-
-def _poly_sub(
-    left: tuple[tuple[int, Fraction], ...],
-    right: tuple[tuple[int, Fraction], ...],
-) -> tuple[tuple[int, Fraction], ...]:
-    result = dict(left)
-    for exponent, value in right:
-        result[exponent] = result.get(exponent, Fraction(0)) - value
-    return tuple((exponent, value) for exponent, value in result.items() if value)
-
-
-def _direct_operator_action_at(
-    operator: DifferentialOreOperator, function: RationalFunction, at: Fraction
-) -> Fraction:
-    numerator = tuple(
-        (term.exponents[0], term.coefficient.as_fraction())
-        for term in function.numerator.terms
-    )
-    denominator = tuple(
-        (term.exponents[0], term.coefficient.as_fraction())
-        for term in function.denominator.terms
-    )
-    derivative_numerator = numerator
-    derivative_denominator = denominator
-    total = Fraction(0)
-    for derivative_order in range(
-        max((term.order for term in operator.terms), default=-1) + 1
-    ):
-        if derivative_order:
-            current_numerator = derivative_numerator
-            current_denominator = derivative_denominator
-            derivative_numerator, derivative_denominator = (
-                _poly_sub(
-                    _poly_mul(_poly_derivative(current_numerator), current_denominator),
-                    _poly_mul(current_numerator, _poly_derivative(current_denominator)),
-                ),
-                _poly_mul(current_denominator, current_denominator),
-            )
-        term = next(
-            (term for term in operator.terms if term.order == derivative_order), None
-        )
-        if term is not None:
-            coefficient_value = _rf_eval(term.coefficient, at)
-            derivative_value = _poly_eval(derivative_numerator, at) / _poly_eval(
-                derivative_denominator, at
-            )
-            total += coefficient_value * derivative_value
-    return total
-
-
 def test_differential_sum_matches_independent_action_and_serializes() -> None:
     left = _operator(((0, _rf(((1, 0),), ((1, 1), (1, 0)))), (1, _rf(((1, 1),)))))
     right = _operator(((0, _rf(((1, 0),), ((1, 2), (1, 0)))), (2, _rf(((2, 0),)))))
@@ -158,15 +67,20 @@ def test_differential_sum_matches_independent_action_and_serializes() -> None:
 
     result = differential_operator_add(left, right)
 
-    assert [term.order for term in result.sum.terms] == [0, 1, 2]
+    assert (result.left, result.right) == (left, right)
+    combined = _rf(((1, 2), (1, 1), (2, 0)), ((1, 3), (1, 2), (1, 1), (1, 0)))
+    assert result.sum == _operator(
+        ((0, combined), (1, _rf(((1, 1),))), (2, _rf(((2, 0),))))
+    )
     restored = type(result).model_validate_json(result.model_dump_json())
     assert restored == result
-    for at in (Fraction(1), Fraction(2), Fraction(3)):
-        expected = _direct_operator_action_at(
-            left, function, at
-        ) + _direct_operator_action_at(right, function, at)
-        applied = differential_operator_apply(result.sum, function).result
-        assert _rf_eval(applied, at) == expected
+    # For f = 1/u, u = x²+1, f' = -2x/u² and f'' = (6x²-2)/u³.
+    # The action is f/(x+1) + f² + x f' + 2 f''.
+    applied = differential_operator_apply(restored.sum, function)
+    assert applied.result == _rf(
+        ((-2, 5), (-1, 4), (11, 3), (13, 2), (-3, 1), (-2, 0)),
+        ((1, 7), (1, 6), (3, 5), (3, 4), (3, 3), (3, 2), (1, 1), (1, 0)),
+    )
 
 
 def test_differential_sum_cancels_equal_orders_and_keeps_canonical_zero() -> None:
@@ -176,7 +90,7 @@ def test_differential_sum_cancels_equal_orders_and_keeps_canonical_zero() -> Non
 
     result = differential_operator_add(left, right).sum
 
-    assert [term.order for term in result.terms] == [1, 2]
+    assert result == _operator(((1, _rf(((1, 0),))), (2, _rf(((3, 0),)))))
     zero = differential_operator_add(_operator(()), _operator(())).sum
     assert zero.terms == ()
 
@@ -189,7 +103,9 @@ def test_differential_addition_accepts_degree_128_output_boundary() -> None:
         _operator(((0, left_coefficient),)), _operator(((0, right_coefficient),))
     ).sum
 
-    assert result.terms[0].coefficient.denominator.terms[0].exponents == (128,)
+    assert result == _operator(
+        ((0, _rf(((2, 64), (3, 0)), ((1, 128), (3, 64), (2, 0)))),)
+    )
 
 
 def test_differential_addition_rejects_digit_growth_before_expansion() -> None:
@@ -197,8 +113,11 @@ def test_differential_addition_rejects_digit_growth_before_expansion() -> None:
     first = _rf(((Fraction(numerator, 10**64 - 2), 0),))
     second = _rf(((Fraction(numerator, 10**64 - 3), 0),))
 
-    with pytest.raises(OperationResourceAdmissionError):
+    with pytest.raises(OperationResourceAdmissionError) as exc:
         differential_operator_add(_operator(((0, first),)), _operator(((0, second),)))
+    assert (
+        exc.value.errors()[0]["type"] == "ore_algebra.differential_addition_coefficient"
+    )
 
 
 def test_differential_addition_has_typed_request_and_catalog_example() -> None:
@@ -214,4 +133,4 @@ def test_differential_addition_has_typed_request_and_catalog_example() -> None:
 
     result = operation.run(request)
 
-    assert [term.order for term in result.sum.terms] == [0, 1]
+    assert result.sum == _operator(((0, _rf(((1, 1),))), (1, _rf(((1, 0),)))))

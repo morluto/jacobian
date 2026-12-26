@@ -3,23 +3,16 @@
 from __future__ import annotations
 
 import json
-from fractions import Fraction
 
 from jacobian._exact import CanonicalRational
-from jacobian.catalog.builtins import BUILTIN_TOOLS
 from jacobian.catalog.catalog import Catalog
 from jacobian.dispatch import invoke_operation
 from jacobian.math.topology._models import canonical_complex
 from jacobian.math.topology.cellular_sheaves import (
-    SheafField,
     SheafMorphismResult,
-    SheafStalk,
-    from_cover_maps,
     morphism,
 )
-from jacobian.math.topology.cellular_sheaves._models import (
-    CoverRestrictionMatrix,
-)
+from jacobian.math.topology.cellular_sheaves.constants import constant_sheaf
 from jacobian.math.topology.cellular_sheaves.extensions import (
     SheafCochainMapRequest,
     SheafMorphismComposeRequest,
@@ -28,86 +21,52 @@ from jacobian.math.topology.cellular_sheaves.extensions import (
 )
 
 
-def _q(value: str | int) -> CanonicalRational:
-    return CanonicalRational.from_fraction(Fraction(value))
+def _q(value: int) -> CanonicalRational:
+    return CanonicalRational(num=value, den=1)
 
 
-def _triangle_sheaf(
-    edge_scalar: CanonicalRational | None = None,
-    rank: int = 1,
-    all_cover_scalar: bool = False,
-):
-    if edge_scalar is None:
-        edge_scalar = _q(1)
-    complex_ = canonical_complex(("a", "b", "c"), (("a", "b", "c"),))
-    faces = tuple(face for group in complex_.faces_by_dimension for face in group.faces)
-    covers = tuple(
-        (face, coface)
-        for coface in faces
-        for face in faces
-        if len(coface) == len(face) + 1 and set(face) < set(coface)
+def _check_dispatch(
+    operation_id: str,
+    request: SheafMorphismComposeRequest | SheafCochainMapRequest,
+    expected: object,
+) -> None:
+    catalog = Catalog.open()
+    tool = catalog.operation(operation_id)
+    assert tool is not None
+    dispatched = invoke_operation(
+        operation_id, request.model_dump(mode="json"), catalog
     )
-    result = from_cover_maps(
-        complex_,
-        SheafField.RATIONAL,
-        None,
-        tuple(
-            SheafStalk(simplex=face, basis=tuple(f"x{index}" for index in range(rank)))
-            for face in faces
-        ),
-        tuple(
-            CoverRestrictionMatrix(
-                source=face,
-                target=coface,
-                entries=(
-                    tuple(
-                        edge_scalar if all_cover_scalar or len(coface) == 2 else _q("1")
-                        for _ in range(rank)
-                    ),
-                )
-                * rank,
-            )
-            for face, coface in covers
-        ),
+    assert (
+        tool.result_type.model_validate_json(json.dumps(dispatched.output)) == expected
     )
-    assert result.sheaf is not None
-    return result.sheaf
 
 
 def test_serialized_morphisms_compose_pointwise_and_remain_source_bound() -> None:
-    f, g, h = _triangle_sheaf(), _triangle_sheaf(), _triangle_sheaf()
-    axis = f.canonical_face_order
-    first = morphism(f, g, tuple((face, ((_q("2"),),)) for face in axis))
-    second = morphism(g, h, tuple((face, ((_q("3"),),)) for face in axis))
+    triangle = canonical_complex(("a", "b", "c"), (("a", "b", "c"),))
+    source = constant_sheaf(triangle, ("x",))
+    middle = constant_sheaf(triangle, ("y", "z"))
+    target = constant_sheaf(triangle, ("w",))
+    axis = source.canonical_face_order
+    column = ((_q(2),), (_q(1),))
+    row = ((_q(3), _q(5)),)
+    first = morphism(source, middle, tuple((face, column) for face in axis))
+    second = morphism(middle, target, tuple((face, row) for face in axis))
     first_copy = SheafMorphismResult.model_validate_json(first.model_dump_json())
     second_copy = SheafMorphismResult.model_validate_json(second.model_dump_json())
     composed = compose_morphisms(first_copy, second_copy)
-    assert composed.source == f
-    assert composed.target == h
+    assert composed.source == source
+    assert composed.target == target
     assert composed.natural
-    assert tuple(matrix for _, matrix in composed.components) == (((_q("6"),),),) * len(
-        axis
-    )
-
-    tool = next(
-        tool
-        for tool in BUILTIN_TOOLS
-        if tool.operation_id == "cellular_sheaf.morphism.compose"
-    )
+    assert composed.components == tuple((face, ((_q(11),),)) for face in axis)
     request = SheafMorphismComposeRequest(first=first_copy, second=second_copy)
-    # Route through dispatch so operation-ID lookup, strict wire parsing, and
-    # the output envelope all have to accept these serialized values.
-    dispatched = invoke_operation(
-        tool.operation_id, request.model_dump(mode="json"), Catalog.open()
-    )
-    assert (
-        tool.result_type.model_validate_json(json.dumps(dispatched.output)) == composed
-    )
+    _check_dispatch("cellular_sheaf.morphism.compose", request, composed)
 
 
 def test_natural_morphism_induces_axis_bound_cochain_matrices() -> None:
-    sheaf = _triangle_sheaf()
-    components = tuple((face, ((_q("2"),),)) for face in sheaf.canonical_face_order)
+    triangle = canonical_complex(("a", "b", "c"), (("a", "b", "c"),))
+    sheaf = constant_sheaf(triangle, ("x0",))
+    two, zero = _q(2), _q(0)
+    components = tuple((face, ((two,),)) for face in sheaf.canonical_face_order)
     sheaf_map = morphism(sheaf, sheaf, components)
     result = cochain_map(sheaf_map)
     restored = type(result).model_validate_json(result.model_dump_json())
@@ -119,26 +78,7 @@ def test_natural_morphism_induces_axis_bound_cochain_matrices() -> None:
         (3, 3, 1),
         (3, 3, 1),
     )
-    assert result.components == (
-        (
-            (_q("2"), _q("0"), _q("0")),
-            (_q("0"), _q("2"), _q("0")),
-            (_q("0"), _q("0"), _q("2")),
-        ),
-        (
-            (_q("2"), _q("0"), _q("0")),
-            (_q("0"), _q("2"), _q("0")),
-            (_q("0"), _q("0"), _q("2")),
-        ),
-        ((_q("2"),),),
-    )
+    diagonal = ((two, zero, zero), (zero, two, zero), (zero, zero, two))
+    assert result.components == (diagonal, diagonal, ((two,),))
     request = SheafCochainMapRequest(morphism=sheaf_map)
-    tool = next(
-        tool
-        for tool in BUILTIN_TOOLS
-        if tool.operation_id == "cellular_sheaf.morphism.cochain_map"
-    )
-    dispatched = invoke_operation(
-        tool.operation_id, request.model_dump(mode="json"), Catalog.open()
-    )
-    assert tool.result_type.model_validate_json(json.dumps(dispatched.output)) == result
+    _check_dispatch("cellular_sheaf.morphism.cochain_map", request, result)

@@ -62,11 +62,11 @@ class MaximalChainRow(StrictModel):
             raise _validation_error(
                 "row_elements_unique", "a chain cannot repeat an element"
             )
-        expected_covers = tuple(
-            OrderedPair(lower=lower, upper=upper)
-            for lower, upper in pairwise(self.elements)
-        )
-        if self.cover_relations != expected_covers:
+        expected_covers = tuple(pairwise(self.elements))
+        if len(self.cover_relations) != len(expected_covers) or any(
+            type(pair) is not OrderedPair or (pair.lower, pair.upper) != step
+            for pair, step in zip(self.cover_relations, expected_covers, strict=True)
+        ):
             raise _validation_error(
                 "row_cover_relations",
                 "chain cover relations must match adjacent elements",
@@ -356,6 +356,8 @@ def enumerate_maximal_chains(poset: FinitePoset) -> MaximalChainEnumerationResul
     admitted_histogram = _profile_and_admit_output(
         poset, outgoing, source_validation_work
     )
+    # The verified Hasse edges are immutable and shared across many paths.
+    covers = {(edge.lower, edge.upper): edge for edge in poset.cover_relations}
     rows: list[MaximalChainRow] = []
 
     def visit(path: list[str]) -> None:
@@ -369,10 +371,7 @@ def enumerate_maximal_chains(poset: FinitePoset) -> MaximalChainEnumerationResul
         rows.append(
             MaximalChainRow(
                 elements=tuple(path),
-                cover_relations=tuple(
-                    OrderedPair(lower=lower, upper=upper)
-                    for lower, upper in pairwise(path)
-                ),
+                cover_relations=tuple(covers[step] for step in pairwise(path)),
                 lower_endpoint=path[0] if path else None,
                 upper_endpoint=path[-1] if path else None,
                 length=len(path),

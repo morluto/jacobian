@@ -1,9 +1,11 @@
 """Shared decoded-profile admission preserves rational prime-place semantics."""
 
+from threading import Event
 from time import monotonic
 
 import pytest
 from pydantic import ValidationError
+from tests.math.function_fields._examples import mod_five_ratio, rational_field
 
 from jacobian._execution import (
     OperationExecutionCancelledError,
@@ -20,6 +22,9 @@ from jacobian.math.function_fields._models import (
     FunctionFieldRiemannRochMembershipRow,
     PrimeFieldPolynomial,
     PrimeFieldRationalFunction,
+)
+from jacobian.math.function_fields.operations import (
+    function_field_riemann_roch_membership,
 )
 from jacobian.math.function_fields.valuation import membership_profile_valuations
 
@@ -107,22 +112,32 @@ def test_profile_replay_obeys_shared_deadline() -> None:
         membership_profile_valuations(element, places)
 
 
-def test_profile_replay_checks_cancellation_during_rows() -> None:
-    class CancelAfterChecks:
-        checks = 0
-
-        def is_set(self) -> bool:
-            self.checks += 1
-            return self.checks >= 290
+def test_profile_replay_checks_cancellation_during_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jacobian.math.function_fields import valuation
 
     element, places = largest_places()
-    signal = CancelAfterChecks()
+    signal = Event()
+    order = valuation.place_valuation_of_rational_function
+
+    def cancel_after_row(
+        value: PrimeFieldRationalFunction, place: FunctionFieldPlace
+    ) -> int:
+        assert not signal.is_set(), "replay continued after cancellation"
+        result = order(value, place)
+        signal.set()
+        return result
+
+    monkeypatch.setattr(
+        valuation, "place_valuation_of_rational_function", cancel_after_row
+    )
     with (
         request_execution(monotonic(), cancellation_signal=signal),
         pytest.raises(OperationExecutionCancelledError),
     ):
         membership_profile_valuations(element, places)
-    assert signal.checks == 290
+    assert signal.is_set()
 
 
 def test_aggregate_decode_work_is_refused_before_irreducibility(
@@ -170,27 +185,24 @@ def test_aggregate_decode_work_is_refused_before_irreducibility(
     )
 
 
+@pytest.fixture(scope="module")
+def x_profile() -> FunctionFieldRiemannRochMembership:
+    field = rational_field()
+    element = FiniteFunctionFieldElement(
+        field=field, coordinates=(mod_five_ratio((0, 1)),)
+    )
+    return function_field_riemann_roch_membership(
+        element, FunctionFieldDivisor(field=field, terms=())
+    )
+
+
 @pytest.mark.parametrize(
     "mutation", ["empty", "omit_infinity", "omit_finite", "divisor_coefficient"]
 )
-def test_decode_binds_complete_support_and_divisor(mutation: str) -> None:
-    from jacobian.math.function_fields.operations import (
-        function_field_riemann_roch_membership,
-    )
-
-    unit = one(5)
-    field = FiniteFunctionField(characteristic=5, defining_polynomial=(unit,))
-    element = FiniteFunctionFieldElement(
-        field=field,
-        coordinates=(
-            PrimeFieldRationalFunction(
-                numerator=PrimeFieldPolynomial(characteristic=5, coefficients=(0, 1)),
-                denominator=unit.denominator,
-            ),
-        ),
-    )
-    divisor = FunctionFieldDivisor(field=field, terms=())
-    result = function_field_riemann_roch_membership(element, divisor)
+def test_decode_binds_complete_support_and_divisor(
+    mutation: str, x_profile: FunctionFieldRiemannRochMembership
+) -> None:
+    result = x_profile
     payload = result.model_dump()
     if mutation == "empty":
         payload["profile"] = ()
@@ -239,29 +251,15 @@ def test_semantically_duplicate_places_are_rejected() -> None:
 
 def test_model_decode_preserves_the_aggregate_resource_reason(
     monkeypatch: pytest.MonkeyPatch,
+    x_profile: FunctionFieldRiemannRochMembership,
 ) -> None:
     from jacobian.math.function_fields import valuation
-    from jacobian.math.function_fields.operations import (
-        function_field_riemann_roch_membership,
-    )
 
-    unit = one(5)
-    field = FiniteFunctionField(characteristic=5, defining_polynomial=(unit,))
-    element = FiniteFunctionFieldElement(
-        field=field,
-        coordinates=(
-            PrimeFieldRationalFunction(
-                numerator=PrimeFieldPolynomial(characteristic=5, coefficients=(0, 1)),
-                denominator=unit.denominator,
-            ),
-        ),
-    )
-    result = function_field_riemann_roch_membership(
-        element, FunctionFieldDivisor(field=field, terms=())
-    )
     monkeypatch.setattr(valuation, "MAX_RIEMANN_ROCH_MEMBERSHIP_FACTOR_WORK", 0)
     with pytest.raises(ValidationError) as error:
-        FunctionFieldRiemannRochMembership.model_validate_json(result.model_dump_json())
+        FunctionFieldRiemannRochMembership.model_validate_json(
+            x_profile.model_dump_json()
+        )
     assert (
         error.value.errors()[0]["type"]
         == "function_field.riemann_roch_membership_work_exceeds_envelope"

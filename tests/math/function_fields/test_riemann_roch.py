@@ -1,5 +1,6 @@
 import pytest
 from pydantic import ValidationError
+from tests.math.function_fields._examples import artin_schreier_field, rational
 from tests.math.function_fields._examples import rational_field as _field
 
 from jacobian.catalog.models import (
@@ -14,7 +15,6 @@ from jacobian.math.function_fields._models import (
     FunctionFieldPlace,
     FunctionFieldRiemannRochMembership,
     PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
 )
 from jacobian.math.function_fields.operations import (
     function_field_place_valuation,
@@ -60,16 +60,7 @@ def _element(
 ) -> FiniteFunctionFieldElement:
     return FiniteFunctionFieldElement(
         field=field,
-        coordinates=(
-            PrimeFieldRationalFunction(
-                numerator=PrimeFieldPolynomial(
-                    characteristic=field.characteristic, coefficients=numerator
-                ),
-                denominator=PrimeFieldPolynomial(
-                    characteristic=field.characteristic, coefficients=denominator
-                ),
-            ),
-        ),
+        coordinates=(rational(field.characteristic, numerator, denominator),),
     )
 
 
@@ -140,6 +131,9 @@ def test_riemann_roch_membership_returns_complete_exact_support_profile() -> Non
         result.model_dump_json()
     )
     assert restored == result
+    assert (
+        FunctionFieldRiemannRochMembership.model_validate(result.model_dump()) == result
+    )
 
 
 def test_riemann_roch_membership_reports_a_concrete_nonmembership_place() -> None:
@@ -325,24 +319,14 @@ def test_riemann_roch_accepts_nonmonic_associate_of_x_place() -> None:
     assert place_polynomial.coefficients == (0, 1)
     assert space.dimension == 2
     assert len(space.basis) == 2
-    for element in space.basis:
-        valuation = function_field_place_valuation(two_x_place, element)
-        assert type(valuation) is int
-        assert valuation + 1 >= 0
+    assert space.basis == (_element(field, (1,), (0, 1)), _element(field, (1,)))
+    assert [
+        function_field_place_valuation(two_x_place, element) for element in space.basis
+    ] == [-1, 0]
 
 
 def test_riemann_roch_rejects_unsupported_extension_fields() -> None:
-    def rf(numerator: tuple[int, ...]) -> PrimeFieldRationalFunction:
-        return PrimeFieldRationalFunction(
-            numerator=PrimeFieldPolynomial(characteristic=2, coefficients=numerator),
-            denominator=PrimeFieldPolynomial(characteristic=2, coefficients=(1,)),
-        )
-
-    extension = FiniteFunctionField(
-        characteristic=2,
-        defining_polynomial=(rf((0, 1)), rf((1,)), rf((1,))),
-    )
-
+    extension = artin_schreier_field()
     with pytest.raises(OperationDomainValidationError) as error:
         function_field_riemann_roch_space(
             FunctionFieldDivisor(field=extension, terms=())
@@ -353,47 +337,21 @@ def test_riemann_roch_rejects_unsupported_extension_fields() -> None:
     )
 
 
-def test_a_decoded_profile_must_re_derive_each_valuation_from_the_element() -> None:
-    """Row sums alone do not bind a profile to the element it describes.
-
-    ``require_exact_sum`` only relates ``sum`` to ``element_valuation``, and
-    both are caller-supplied, so a decoded profile could assert a valuation the
-    element does not have and a ``status`` derived from it would be false too.
-    """
+@pytest.mark.parametrize("index", [0, 1])
+def test_profile_rejects_wrong_valuation_even_with_complete_support(index: int) -> None:
     field = _field()
-    element = _element(field, (0, 0, 1), (1,))  # x
-    divisor = _divisor(field, ())
-    genuine = function_field_riemann_roch_membership(element, divisor)
-    assert genuine.profile[0].element_valuation == 2  # x/(x+1) at x, per the kernel
-
-    forged_row = genuine.profile[0].model_copy(
-        update={"element_valuation": 1, "sum": 1}
+    # x² has orders 2 at x and -2 at infinity. Preserve both places,
+    # the signs, every row sum identity and the nonmembership verdict.
+    genuine = function_field_riemann_roch_membership(
+        _element(field, (0, 0, 1)), _divisor(field, ())
     )
-    payload = genuine.model_copy(
-        update={"profile": (forged_row,), "status": "IN_SPACE"}
-    ).model_dump()
-
+    assert [row.element_valuation for row in genuine.profile] == [2, -2]
+    payload = genuine.model_dump()
+    forged = (1, -1)[index]
+    payload["profile"][index].update(element_valuation=forged, sum=forged)
     with pytest.raises(ValidationError) as exc_info:
         FunctionFieldRiemannRochMembership.model_validate(payload)
     assert (
         exc_info.value.errors()[0]["type"]
         == "function_field.riemann_roch_membership_valuation"
     )
-
-
-def test_a_genuine_profile_still_decodes_and_the_kernel_is_unchanged() -> None:
-    """Negative control: the re-derivation must not refuse a real profile."""
-    field = _field()
-    x_plus_one = _finite_place(field, (1, 1))
-    x_place = _finite_place(field, (0, 1))
-    infinity = _infinity(field)
-    divisor = _divisor(field, ((x_plus_one, 2), (x_place, -1), (infinity, 1)))
-    element = _element(field, (0, 1), (1, 2, 1))
-
-    result = function_field_riemann_roch_membership(element, divisor)
-    decoded = FunctionFieldRiemannRochMembership.model_validate(result.model_dump())
-
-    assert decoded.status == result.status
-    assert [row.element_valuation for row in decoded.profile] == [
-        row.element_valuation for row in result.profile
-    ]

@@ -64,11 +64,12 @@ def _identity(source: RationalFunction) -> RationalFunctionGradient:
     assert result.source == source
     assert result.variables == source.variables
     p, q = _coefficients(source.numerator), _coefficients(source.denominator)
+    square = _product(q, q)
     for axis, component in enumerate(result.partial_derivatives):
         quotient = _difference(
             _product(_derivative(p, axis), q), _product(p, _derivative(q, axis))
         )
-        assert _product(_coefficients(component.numerator), _product(q, q)) == _product(
+        assert _product(_coefficients(component.numerator), square) == _product(
             quotient, _coefficients(component.denominator)
         )
         assert component.variables == source.variables
@@ -106,10 +107,19 @@ def _monomial_source(
     )
 
 
-def test_multivariate_quotient_and_mixed_partial_composition() -> None:
+def test_multivariate_quotient_and_mixed_partial_composition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_server_gcd(_value: RationalFunction) -> RationalFunction:
+        raise AssertionError("general-gradient gcd must not run in the server process")
+
     x, y = symbols("x y")
     source = rational_function_from_sympy((x * x + y) / (x - y), ("x", "y"))
-    result = _identity(source)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            gradient_ops, "require_canonical_rational_function", fail_server_gcd
+        )
+        result = _identity(source)
     a, b = (
         RationalFunction.model_validate_json(v.model_dump_json())
         for v in result.partial_derivatives
@@ -179,7 +189,8 @@ def test_cancellation_and_axis_permutation() -> None:
     result = _identity(source)
     expected = rational_function_from_sympy(-2 / (x + y) ** 3, ("x", "y"))
     assert result.partial_derivatives == (expected, expected)
-    swapped = _identity(rational_function_from_sympy(1 / (x + y) ** 2, ("y", "x")))
+    # Distinct components expose an implementation that sorts the axes.
+    swapped = _identity(rational_function_from_sympy(1 / (x + 2 * y) ** 2, ("y", "x")))
     assert swapped.variables == ("y", "x")
 
 
@@ -216,16 +227,12 @@ def test_true_output_coefficient_boundary() -> None:
 
 def test_repeated_linear_denominator_cancels_before_result_exponent() -> None:
     x = symbols("x")
-    source = rational_function_from_sympy(1 / (x + 1) ** 33, ("x",))
-    result = _identity(source)
-    assert result.partial_derivatives[0] == rational_function_from_sympy(
-        -33 / (x + 1) ** 34, ("x",)
-    )
-    source = rational_function_from_sympy(1 / (x + 1) ** 35, ("x",))
-    result = _identity(source)
-    assert result.partial_derivatives[0] == rational_function_from_sympy(
-        -35 / (x + 1) ** 36, ("x",)
-    )
+    for power in (33, 35):
+        source = rational_function_from_sympy(1 / (x + 1) ** power, ("x",))
+        result = _identity(source)
+        assert result.partial_derivatives == (
+            rational_function_from_sympy(-power / (x + 1) ** (power + 1), ("x",)),
+        )
     source = rational_function_from_sympy(1 / ((x + 1) ** 20 * (x + 2) ** 20), ("x",))
     result = _identity(source)
     assert result.partial_derivatives[0] == rational_function_from_sympy(
@@ -242,6 +249,9 @@ def test_repeated_linear_denominator_cancels_before_result_exponent() -> None:
     assert result.partial_derivatives[0] == rational_function_from_sympy(
         -33 / (x + y) ** 34, ("x", "y")
     )
+
+
+def test_noncanonical_sources_are_rejected() -> None:
     source = _monomial_source(("x", "y"), (1, 1), (1, 0))
     with pytest.raises(OperationDomainValidationError) as exc_info:
         gradient(source)
@@ -255,6 +265,10 @@ def test_repeated_linear_denominator_cancels_before_result_exponent() -> None:
     with pytest.raises(OperationDomainValidationError) as exc_info:
         gradient(authored)
     assert exc_info.value.errors()[0]["type"] == "not_coprime"
+
+
+def test_reduced_derivative_still_exceeds_exponent_bound() -> None:
+    x = symbols("x")
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         gradient(rational_function_from_sympy(1 / (x + 1) ** 64, ("x",)))
     assert (
@@ -269,40 +283,20 @@ def test_dense_source_box_rejects_before_coprimality_worker(
     def boom(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("coprimality worker must not start")
 
-    monkeypatch.setattr(
-        "jacobian.math.polynomials.rational_functions.gradient.operations.recognize_canonical_rational_functions",
-        boom,
-    )
+    monkeypatch.setattr(gradient_ops, "recognize_canonical_rational_functions", boom)
     axes = tuple(f"x{i}" for i in range(8))
-    high = (64,) * 8
-    zero = (0,) * 8
+    one = RationalPolynomialTerm(
+        coefficient=CanonicalRational(num=1, den=1), exponents=(0,) * 8
+    )
+    high = RationalPolynomialTerm(coefficient=one.coefficient, exponents=(64,) * 8)
     source = RationalFunction(
         variables=axes,
-        numerator=SparseRationalPolynomial(
-            terms=(
-                RationalPolynomialTerm(
-                    coefficient=CanonicalRational(num=1, den=1),
-                    exponents=zero,
-                ),
-            )
-        ),
-        denominator=SparseRationalPolynomial(
-            terms=(
-                RationalPolynomialTerm(
-                    coefficient=CanonicalRational(num=1, den=1),
-                    exponents=high,
-                ),
-                RationalPolynomialTerm(
-                    coefficient=CanonicalRational(num=1, den=1),
-                    exponents=zero,
-                ),
-            )
-        ),
+        numerator=SparseRationalPolynomial(terms=(one,)),
+        denominator=SparseRationalPolynomial(terms=(high, one)),
     )
     with pytest.raises(OperationResourceAdmissionError) as error:
         gradient(source)
     assert error.value.errors()[0]["type"] == "rational_function.gradient.work_budget"
-    assert error.value.errors()[0]["type"].endswith("work_budget")
 
 
 def test_univariate_binomial_power_cancellation() -> None:
@@ -348,19 +342,6 @@ def test_polar_metric_component_gradient() -> None:
     assert not result.partial_derivatives[1].numerator.terms
 
 
-def test_general_gradient_recognizes_and_cancels_in_the_bounded_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fail_server_gcd(value: RationalFunction) -> RationalFunction:
-        raise AssertionError("general-gradient gcd must not run in the server process")
-
-    monkeypatch.setattr(
-        gradient_ops, "require_canonical_rational_function", fail_server_gcd
-    )
-    x, y = symbols("x y")
-    _identity(rational_function_from_sympy((x * x + y) / (x - y), ("x", "y")))
-
-
 def test_inactive_axis_of_a_nonmonomial_reciprocal_is_canonical_zero() -> None:
     x, _y = symbols("x y")
     result = _identity(rational_function_from_sympy(1 / (x + 1), ("x", "y")))
@@ -369,7 +350,7 @@ def test_inactive_axis_of_a_nonmonomial_reciprocal_is_canonical_zero() -> None:
     assert result.partial_derivatives[1].denominator.terms[0].exponents == (0, 0)
 
 
-def test_inactive_axes_of_a_bivariate_power_skip_denominator_gcds() -> None:
+def test_bivariate_power_has_zero_partials_on_inactive_axes() -> None:
     axis = tuple(f"x{index}" for index in range(8))
     names = symbols("x0:8")
     linear = names[0] + names[1] + 1

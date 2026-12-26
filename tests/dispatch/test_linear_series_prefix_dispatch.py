@@ -52,7 +52,7 @@ def test_public_linear_joint_maximum_round_trips_and_hands_off(name: str) -> Non
     assert [value.as_fraction() for value in decoded.result.coefficients] == expected
     prefix = invoke_operation(
         "formal_series.rational.truncate.compute",
-        {"series": decoded.result.model_dump(mode="json"), "target_order": 512},
+        {"series": public.output["result"], "target_order": 512},
         catalog,
     )
     assert (
@@ -63,19 +63,19 @@ def test_public_linear_joint_maximum_round_trips_and_hands_off(name: str) -> Non
     )
 
 
-def test_public_derivative_reuses_actual_inverse_output_and_adds_zero() -> None:
-    n = 2048
+@pytest.mark.parametrize("n,height", [(2048, 1), (3, 10**MAX_RATIONAL_DIGITS - 1)])
+def test_public_linear_consumers_reuse_inverse_derivative(n: int, height: int) -> None:
     zero = {"num": "0", "den": "1"}
+    catalog = Catalog.open()
     source = {
         "variable": "x",
         "truncation_order": n,
         "coefficients": [
             {"num": "1", "den": "1"},
-            {"num": "-1", "den": "1"},
+            {"num": str(-height), "den": "1"},
             *([zero] * (n - 2)),
         ],
     }
-    catalog = Catalog.open()
     produced = invoke_operation(
         "formal_series.rational.inverse.compute", source, catalog
     )
@@ -83,54 +83,19 @@ def test_public_derivative_reuses_actual_inverse_output_and_adds_zero() -> None:
         "formal_series.rational.derivative.compute", produced.output["result"], catalog
     )
     decoded = SeriesDerivativeResult.model_validate_json(json.dumps(result.output))
-    assert [q.as_fraction() for q in decoded.result.coefficients] == list(range(1, n))
-    added = invoke_operation(
-        "formal_series.rational.add.compute",
-        {
-            "left": result.output["result"],
-            "right": {
-                "variable": "x",
-                "truncation_order": n - 1,
-                "coefficients": [zero] * (n - 1),
-            },
-        },
-        catalog,
-    )
-    assert added.output["result"] == result.output["result"]
-
-
-def test_public_linear_consumers_reuse_actual_grown_inverse_coefficients() -> None:
-    height = 10**MAX_RATIONAL_DIGITS - 1
-    catalog = Catalog.open()
-    source = {
-        "variable": "x",
-        "truncation_order": 3,
-        "coefficients": [
-            {"num": "1", "den": "1"},
-            {"num": str(-height), "den": "1"},
-            {"num": "0", "den": "1"},
-        ],
-    }
-    produced = invoke_operation(
-        "formal_series.rational.inverse.compute", source, catalog
-    )
-    derivative_output = invoke_operation(
-        "formal_series.rational.derivative.compute", produced.output["result"], catalog
-    ).output["result"]
-    decoded = TruncatedSeries.model_validate_json(json.dumps(derivative_output))
-    assert [value.as_fraction() for value in decoded.coefficients] == [
-        height,
-        2 * height**2,
+    assert [q.as_fraction() for q in decoded.result.coefficients] == [
+        k * height**k for k in range(1, n)
     ]
-    zero = {
+    derivative_output = result.output["result"]
+    zero_series = {
         "variable": "x",
-        "truncation_order": 2,
-        "coefficients": [{"num": "0", "den": "1"}] * 2,
+        "truncation_order": n - 1,
+        "coefficients": [zero] * (n - 1),
     }
     for operation in ("add", "subtract"):
         result = invoke_operation(
             f"formal_series.rational.{operation}.compute",
-            {"left": derivative_output, "right": zero},
+            {"left": derivative_output, "right": zero_series},
             catalog,
         )
         assert result.output["result"] == derivative_output
@@ -177,3 +142,17 @@ def test_public_linear_consumers_reuse_actual_nonuniform_prefixes(
         catalog,
     )
     assert subtracted.output["result"] == zero_series
+
+    if producer == "power":
+        one = {"num": "1", "den": "1"}
+        for head in ([one, zero], [zero, one]):
+            outer = {
+                **zero_series,
+                "coefficients": head + [zero] * (order - 2),
+            }
+            composed = invoke_operation(
+                "formal_series.rational.compose.compute",
+                {"outer": outer, "inner": produced},
+                catalog,
+            )
+            assert composed.output["result"] == (outer if head[0] == one else produced)

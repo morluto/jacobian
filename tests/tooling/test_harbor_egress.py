@@ -147,19 +147,9 @@ def test_proxy_compose_overlay_declares_proxy_environment() -> None:
 
     assert "environment" in main
     env = main["environment"]
-    for key in (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "no_proxy",
-    ):
-        assert key in env, f"proxy compose missing {key}"
-    assert env["HTTP_PROXY"] == "http://127.0.0.1:12346"
-    assert env["HTTPS_PROXY"] == "http://127.0.0.1:12346"
-    assert env["http_proxy"] == "http://127.0.0.1:12346"
-    assert env["https_proxy"] == "http://127.0.0.1:12346"
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        assert env[key] == "http://127.0.0.1:12346"
+    assert env["ALL_PROXY"] == env["all_proxy"] == ""
     assert env["NO_PROXY"] == "${JACOBIAN_EVAL_NO_PROXY:-localhost,127.0.0.1,jacobian}"
     assert env["no_proxy"] == env["NO_PROXY"]
 

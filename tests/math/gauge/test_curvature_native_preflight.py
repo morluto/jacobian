@@ -24,7 +24,8 @@ from jacobian.math.gauge._models import FiniteGroupGaugeCurvatureResult
 from jacobian.math.groups._table_models import FiniteGroupTable, FiniteGroupTableElement
 
 
-def _result() -> FiniteGroupGaugeCurvatureResult:
+@pytest.fixture(scope="module")
+def sample() -> FiniteGroupGaugeCurvatureResult:
     group = FiniteGroupTable(
         multiplication=((0, 1, 2), (1, 2, 0), (2, 0, 1)),
         identity=0,
@@ -94,6 +95,22 @@ def _decode(value: object, wrapped: bool) -> FiniteGroupGaugeCurvatureResult:
     )
 
 
+def _assert_rejected_before_copying(
+    forged: object, wrapped: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copies: list[str] = []
+
+    def unexpected_copy(*args: object, **kwargs: object) -> object:
+        copies.append("copy")
+        raise AssertionError("invalid curvature must be refused before copying")
+
+    monkeypatch.setattr(_models, "canonicalize_json_containers", unexpected_copy)
+    monkeypatch.setattr(StrictModel, "model_dump", unexpected_copy)
+    with pytest.raises(ValidationError):
+        _decode(forged, wrapped)
+    assert copies == []
+
+
 _COMPLEX = ("complex",)
 _FIELD = ("field",)
 _FACE = (*_COMPLEX, "faces", 1)
@@ -132,14 +149,16 @@ _REQUIRED_FIELDS = (
     [(path, field) for path, fields in _REQUIRED_FIELDS for field in fields],
 )
 def test_curvature_rejects_missing_native_fields(
-    wrapped: bool, path: tuple[str | int, ...], field_name: str
+    sample: FiniteGroupGaugeCurvatureResult,
+    wrapped: bool,
+    path: tuple[str | int, ...],
+    field_name: str,
 ) -> None:
-    result = _result()
-    carrier = _at(result, path)
+    carrier = _at(sample, path)
     assert isinstance(carrier, StrictModel)
     fields = dict(carrier.__dict__)
     del fields[field_name]
-    forged = _replace(result, path, type(carrier).model_construct(**fields))
+    forged = _replace(sample, path, type(carrier).model_construct(**fields))
     with pytest.raises(ValidationError):
         _decode(forged, wrapped)
 
@@ -171,20 +190,13 @@ _MALFORMED_LEAVES = (
 @pytest.mark.parametrize("wrapped", (False, True))
 @pytest.mark.parametrize("path", _MALFORMED_LEAVES)
 def test_curvature_rejects_container_leaves_before_copying(
-    wrapped: bool, path: tuple[str | int, ...], monkeypatch: pytest.MonkeyPatch
+    sample: FiniteGroupGaugeCurvatureResult,
+    wrapped: bool,
+    path: tuple[str | int, ...],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    forged = _replace(_result(), path, ["invalid"])
-    copies: list[str] = []
-
-    def unexpected_copy(*args: object, **kwargs: object) -> object:
-        copies.append("copy")
-        raise AssertionError("malformed curvature must be refused before copying")
-
-    monkeypatch.setattr(_models, "canonicalize_json_containers", unexpected_copy)
-    monkeypatch.setattr(StrictModel, "model_dump", unexpected_copy)
-    with pytest.raises(ValidationError):
-        _decode(forged, wrapped)
-    assert copies == []
+    forged = _replace(sample, path, ["invalid"])
+    _assert_rejected_before_copying(forged, wrapped, monkeypatch)
 
 
 _BOUNDED_AXES = (
@@ -205,30 +217,22 @@ _BOUNDED_AXES = (
 @pytest.mark.parametrize("wrapped", (False, True))
 @pytest.mark.parametrize("path,length", _BOUNDED_AXES)
 def test_curvature_bounds_nested_axes_before_copying(
+    sample: FiniteGroupGaugeCurvatureResult,
     wrapped: bool,
     path: tuple[str | int, ...],
     length: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    result = _result()
-    axis = _at(result, path)
+    axis = _at(sample, path)
     assert isinstance(axis, tuple)
-    forged = _replace(result, path, (axis[0],) * length)
-    copies: list[str] = []
-
-    def unexpected_copy(*args: object, **kwargs: object) -> object:
-        copies.append("copy")
-        raise AssertionError("oversized curvature must be refused before copying")
-
-    monkeypatch.setattr(_models, "canonicalize_json_containers", unexpected_copy)
-    monkeypatch.setattr(StrictModel, "model_dump", unexpected_copy)
-    with pytest.raises(ValidationError):
-        _decode(forged, wrapped)
-    assert copies == []
+    forged = _replace(sample, path, (axis[0],) * length)
+    _assert_rejected_before_copying(forged, wrapped, monkeypatch)
 
 
 @pytest.mark.parametrize("wrapped", (False, True))
-def test_curvature_does_not_invoke_untrusted_container_hooks(wrapped: bool) -> None:
+def test_curvature_does_not_invoke_untrusted_container_hooks(
+    sample: FiniteGroupGaugeCurvatureResult, wrapped: bool
+) -> None:
     visits: list[str] = []
 
     class UnvisitedRows(tuple[object, ...]):
@@ -240,7 +244,7 @@ def test_curvature_does_not_invoke_untrusted_container_hooks(wrapped: bool) -> N
             visits.append("iteration")
             raise AssertionError("noncanonical rows must be rejected before iteration")
 
-    forged = _replace(_result(), ("face_values",), UnvisitedRows())
+    forged = _replace(sample, ("face_values",), UnvisitedRows())
     with pytest.raises(ValidationError):
         _decode(forged, wrapped)
     assert visits == []
@@ -248,10 +252,11 @@ def test_curvature_does_not_invoke_untrusted_container_hooks(wrapped: bool) -> N
 
 @pytest.mark.parametrize("wrapped", (False, True))
 def test_curvature_bounds_aggregate_face_steps_before_copying(
-    wrapped: bool, monkeypatch: pytest.MonkeyPatch
+    sample: FiniteGroupGaugeCurvatureResult,
+    wrapped: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    result = _result()
-    face = result.complex.faces[1]
+    face = sample.complex.faces[1]
     face = face.model_copy(
         update={
             "boundary": face.boundary.model_copy(
@@ -259,61 +264,53 @@ def test_curvature_bounds_aggregate_face_steps_before_copying(
             )
         }
     )
-    forged = _replace(result, (*_COMPLEX, "faces"), (face,) * 17)
-    copies: list[str] = []
-
-    def unexpected_copy(*args: object, **kwargs: object) -> object:
-        copies.append("copy")
-        raise AssertionError("aggregate steps must be bounded before copying")
-
-    monkeypatch.setattr(_models, "canonicalize_json_containers", unexpected_copy)
-    monkeypatch.setattr(StrictModel, "model_dump", unexpected_copy)
-    with pytest.raises(ValidationError):
-        _decode(forged, wrapped)
-    assert copies == []
+    forged = _replace(sample, (*_COMPLEX, "faces"), (face,) * 17)
+    _assert_rejected_before_copying(forged, wrapped, monkeypatch)
 
 
 @pytest.mark.parametrize("wrapped", (False, True))
 @pytest.mark.parametrize("path", (_FACE, _PATH, (*_PATH, "steps", 0), _ROW_VALUE))
 def test_curvature_rejects_raw_children_inside_native_models(
-    wrapped: bool, path: tuple[str | int, ...]
+    sample: FiniteGroupGaugeCurvatureResult, wrapped: bool, path: tuple[str | int, ...]
 ) -> None:
-    result = _result()
-    child = _at(result, path)
+    child = _at(sample, path)
     assert isinstance(child, StrictModel)
-    forged = _replace(result, path, child.model_dump())
+    forged = _replace(sample, path, child.model_dump())
     with pytest.raises(ValidationError):
         _decode(forged, wrapped)
 
 
 @pytest.mark.parametrize("encoding", ("native", "mixed", "mapping", "json"))
-def test_curvature_preserves_valid_native_and_json_controls(encoding: str) -> None:
-    result = _result()
+def test_curvature_preserves_valid_native_and_json_controls(
+    sample: FiniteGroupGaugeCurvatureResult, encoding: str
+) -> None:
     if encoding == "json":
         restored = FiniteGroupGaugeCurvatureResult.model_validate_json(
-            result.model_dump_json()
+            sample.model_dump_json()
         )
     elif encoding == "mapping":
-        restored = FiniteGroupGaugeCurvatureResult.model_validate(result.model_dump())
+        restored = FiniteGroupGaugeCurvatureResult.model_validate(sample.model_dump())
     else:
-        restored = _decode(result, encoding == "native")
-    assert restored == result
+        restored = _decode(sample, encoding == "native")
+    assert restored == sample
     assert tuple(row.value.index for row in restored.face_values) == (0, 2)
     assert restored.flat is False
 
 
 @pytest.mark.parametrize("wrapped", (False, True))
-def test_curvature_decoding_does_not_replay_face_products(wrapped: bool) -> None:
-    result = _result()
-    changed = _replace(result, (*_ROW_VALUE, "index"), 0)
+def test_curvature_decoding_does_not_replay_face_products(
+    sample: FiniteGroupGaugeCurvatureResult, wrapped: bool
+) -> None:
+    changed = _replace(sample, (*_ROW_VALUE, "index"), 0)
     changed = _replace(changed, ("flat",), True)
     restored = _decode(changed, wrapped)
     assert tuple(row.value.index for row in restored.face_values) == (0, 0)
     assert restored.flat is True
 
 
-def test_curvature_preserves_the_full_face_and_aggregate_step_bound() -> None:
-    sample = _result()
+def test_curvature_preserves_the_full_face_and_aggregate_step_bound(
+    sample: FiniteGroupGaugeCurvatureResult,
+) -> None:
     boundary = sample.complex.faces[1].boundary
     boundary = boundary.model_copy(update={"steps": boundary.steps * 32})
     complex_value = construct_finite_group_gauge_complex(

@@ -16,73 +16,42 @@ from jacobian.catalog.models import (
 )
 from jacobian.math.free_algebras._models import (
     FreeAlgebraIdeal,
-    FreeAlgebraPolynomial,
 )
 from jacobian.math.free_algebras.operations import ideal_degree_component
 
 
-def _matrix_basis(
-    basis: tuple[FreeAlgebraPolynomial, ...], words: tuple[tuple[str, ...], ...]
-) -> sympy.Matrix:
-    return sympy.Matrix(
-        [
-            [
-                next(
-                    (
-                        sympy.Rational(term.coefficient.as_fraction())
-                        for term in polynomial.terms
-                        if term.word == word
-                    ),
-                    sympy.Integer(0),
-                )
-                for word in words
-            ]
-            for polynomial in basis
-        ]
-    )
-
-
 def test_commutator_ideal_degree_three_matches_independent_context_span() -> None:
-    alphabet = ("x", "y")
+    alphabet = ("y", "x")
     relation = _poly(alphabet, {("x", "y"): 1, ("y", "x"): -1})
     ideal = _ideal(alphabet, (relation,))
     result = ideal_degree_component(ideal, 3)
 
     words = tuple(product(alphabet, repeat=3))
-    contexts = tuple(
-        (left, right)
-        for left_length in range(2)
-        for left in product(alphabet, repeat=left_length)
-        for right in product(alphabet, repeat=1 - left_length)
-    )
-    source_rows = []
-    relation_map = {
-        term.word: term.coefficient.as_fraction() for term in relation.terms
-    }
-    for left, right in contexts:
-        source_rows.append(
-            [
-                sympy.Rational(
-                    relation_map.get(
-                        word[len(left) : len(word) - len(right) if right else None], 0
-                    )
-                )
-                if word[: len(left)] == left
-                and (not right or word[-len(right) :] == right)
-                else sympy.Integer(0)
-                for word in words
-            ]
+    # Left and right multiplication of xy - yx by each generator.
+    rows = [
+        [int(word == tuple(positive)) - int(word == tuple(negative)) for word in words]
+        for positive, negative in (
+            ("xxy", "xyx"),
+            ("yxy", "yyx"),
+            ("xyx", "yxx"),
+            ("xyy", "yxy"),
         )
-    expected = sympy.Matrix(source_rows).rref()[0]
-    actual = _matrix_basis(result.component_basis, words)
-
+    ]
+    reduced = sympy.Matrix(rows).rref()[0]
+    assert result.ideal == ideal
+    assert result.degree == 3
     assert result.ambient_dimension == 8
     assert result.ideal_dimension == 4
-    assert actual == expected
-    assert all(
-        tuple(len(term.word) for term in polynomial.terms)
-        == (3,) * len(polynomial.terms)
-        for polynomial in result.component_basis
+    assert result.component_basis == tuple(
+        _poly(
+            alphabet,
+            {
+                word: Fraction(entry)
+                for word, entry in zip(words, row, strict=True)
+                if entry
+            },
+        )
+        for row in reduced.tolist()
     )
     assert type(result).model_validate_json(result.model_dump_json()) == result
 

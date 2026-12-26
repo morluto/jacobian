@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from fractions import Fraction
-
 import pytest
 from tests.math.free_algebras._polynomials import polynomial as _poly
+from tests.math.free_algebras._polynomials import two_sided_ideal as _ideal
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.free_algebras._models import (
-    FreeAlgebraIdeal,
     FreeAlgebraPolynomial,
 )
 from jacobian.math.free_algebras.operations import (
@@ -28,30 +26,22 @@ def test_completion_prefix_excludes_higher_homogeneous_generators_and_compositio
     alphabet = ("x", "y")
     degree_one = _poly(alphabet, {("y",): 1, ("x",): -1})
     degree_three = _poly(alphabet, {("y", "x", "y"): 1, ("x", "x", "x"): -1})
-    ideal = FreeAlgebraIdeal(
-        alphabet=alphabet,
-        generators=(degree_one, degree_three),
-        side="two-sided",
-    )
+    ideal = _ideal(alphabet, (degree_one, degree_three))
 
     prefix = groebner_shirshov_through_degree(ideal, 2)
     assert prefix.status == "COMPLETE_THROUGH_DEGREE"
     assert prefix.basis == (degree_one,)
     assert _maximum_degree(prefix.compositions) <= 2
 
-    irrelevant_large = _poly(alphabet, {tuple("x" for _ in range(64)): 1})
+    irrelevant_large = _poly(alphabet, {("x",) * 64: 1})
     bounded_prefix = groebner_shirshov_through_degree(
-        FreeAlgebraIdeal(
-            alphabet=alphabet,
-            generators=(degree_one, irrelevant_large),
-            side="two-sided",
-        ),
-        2,
+        _ideal(alphabet, (degree_one, irrelevant_large)), 2
     )
     assert bounded_prefix.basis == (degree_one,)
 
     full = groebner_shirshov_through_degree(ideal, 3)
-    assert _maximum_degree(full.basis) <= 3
+    assert degree_three in full.basis
+    assert _maximum_degree(full.basis) == 3
     assert _maximum_degree(full.compositions) <= 3
 
 
@@ -64,32 +54,16 @@ def test_all_occurrences_of_an_inclusion_word_produce_compositions() -> None:
     # Direct independent expansion gives f - g*xy = xxy - xxx and
     # f - yx*g = yxx - xxx. Both positions matter even though the later
     # normal-form pass reduces each candidate to zero.
-    observed = {
-        tuple(
-            sorted(
-                (term.word, term.coefficient.as_fraction()) for term in candidate.terms
-            )
-        )
-        for candidate in candidates
+    assert set(candidates) == {
+        _poly(alphabet, {("x", "x", "y"): 1, ("x", "x", "x"): -1}),
+        _poly(alphabet, {("y", "x", "x"): 1, ("x", "x", "x"): -1}),
     }
-    assert observed == {
-        (
-            (("x", "x", "x"), Fraction(-1)),
-            (("x", "x", "y"), Fraction(1)),
-        ),
-        (
-            (("x", "x", "x"), Fraction(-1)),
-            (("y", "x", "x"), Fraction(1)),
-        ),
-    }, observed
 
 
 def test_completion_rejects_inhomogeneous_generators() -> None:
     alphabet = ("x", "y")
     relation = _poly(alphabet, {("y", "x"): 1, ("x",): -1})
-    ideal = FreeAlgebraIdeal(
-        alphabet=alphabet, generators=(relation,), side="two-sided"
-    )
+    ideal = _ideal(alphabet, (relation,))
 
     with pytest.raises(OperationDomainValidationError) as exc_info:
         groebner_shirshov_through_degree(ideal, 2)

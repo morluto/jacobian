@@ -87,7 +87,6 @@ def test_unsat_core_is_an_indexed_source_subset() -> None:
     result = compute_smt_unsat_core(_request())
 
     assert result.outcome == "UNSAT"
-    assert result.core_indices == tuple(sorted(result.core_indices))
     assert result.core_indices == (0, 1)
     assertions = tuple(z3.parse_smt2_string(result.source.smtlib))
     replay = z3.SolverFor(result.source.logic.value)
@@ -250,47 +249,33 @@ def test_qf_uf_accepts_boolean_uninterpreted_functions() -> None:
 
 
 @pytest.mark.parametrize(
-    ("logic", "source"),
-    (
-        (
-            "QF_LIA",
-            "(set-logic QF_LIA)\n"
-            "(declare-const x Int)\n"
-            "(assert (>= (* (- 2) x) 2))\n"
-            "(assert (>= x 0))\n"
-            "(check-sat)\n",
-        ),
-        (
-            "QF_LRA",
-            "(set-logic QF_LRA)\n"
-            "(declare-const x Real)\n"
-            "(assert (= (* (/ 1 3) x) 2.0))\n"
-            "(assert (= x 0.0))\n"
-            "(check-sat)\n",
-        ),
-        (
-            "QF_LIA",
-            "(set-logic QF_LIA)\n"
-            "(declare-const x Int)\n"
-            "(assert (= (* 2 3 x) 6))\n"
-            "(assert (= x 0))\n"
-            "(check-sat)\n",
-        ),
-        (
-            "QF_LRA",
-            "(set-logic QF_LRA)\n"
-            "(declare-const x Real)\n"
-            "(assert (= (* (/ 1 2) (/ 2 3) x) 1.0))\n"
-            "(assert (= x 0.0))\n"
-            "(check-sat)\n",
-        ),
-    ),
+    ("logic", "first", "last"),
+    [
+        ("QF_LIA", "(>= (* (- 2) x) 2)", "(>= x 0)"),
+        ("QF_LRA", "(= (* (/ 1 3) x) 2.0)", "(= x 0.0)"),
+        ("QF_LIA", "(= (* 2 3 x) 6)", "(= x 0)"),
+        ("QF_LRA", "(= (* (/ 1 2) (/ 2 3) x) 1.0)", "(= x 0.0)"),
+        ("QF_LIA", "(>= (* 2 (+ (* 2 x) 1)) 10)", "(<= x 1)"),
+        ("QF_LIA", "(>= (* 2 (* 2 x)) 8)", "(<= x 0)"),
+        ("QF_LIA", "(>= (- (* 2 (- (* 2 x)))) 8)", "(<= x 0)"),
+        ("QF_LRA", "(>= (* 2.0 (/ (* 2.0 x) 4.0)) 3.0)", "(<= x 1.0)"),
+        # The first equality alone has a solution at x=3. Both assertions matter.
+        ("QF_LIA", "(= (div (+ (* 6 x) 7) 2) 12)", "(= x 2)"),
+        ("QF_LIA", "(>= (div (* 3 x) 2) 2)", "(<= x 1)"),
+    ],
 )
-def test_linear_closed_coefficients_are_admitted(logic: str, source: str) -> None:
+def test_arithmetic_core_retains_source_indices(
+    logic: str, first: str, last: str
+) -> None:
+    sort = "Int" if logic == "QF_LIA" else "Real"
+    source = (
+        f"(set-logic {logic})\n(declare-const x {sort})\n"
+        f"(assert {first})\n(assert true)\n(assert {last})\n(check-sat)\n"
+    )
     result = compute_smt_unsat_core(SmtUnsatCoreRequest(logic=logic, smtlib=source))
-
     assert result.outcome == "UNSAT"
-    assert result.core_indices == (0, 1)
+    # A valid core may include the tautology but cannot omit either endpoint.
+    assert result.core_indices in ((0, 2), (0, 1, 2))
 
 
 @pytest.mark.parametrize(
@@ -1359,7 +1344,9 @@ def test_bounded_division_of_formless_ite_branches_still_admitted() -> None:
         "(check-sat)\n"
     )
 
-    assert SmtUnsatCoreRequest(logic="QF_LRA", smtlib=source)
+    result = compute_smt_unsat_core(SmtUnsatCoreRequest(logic="QF_LRA", smtlib=source))
+    assert result.outcome == "UNSAT"
+    assert result.core_indices == (0, 1)
 
 
 def test_request_keeps_exact_division_by_boundary_digit_divisor() -> None:
@@ -1370,67 +1357,8 @@ def test_request_keeps_exact_division_by_boundary_digit_divisor() -> None:
         "(check-sat)\n"
     )
 
-    assert SmtUnsatCoreRequest(logic="QF_LRA", smtlib=source)
-
-
-def test_translated_nested_coefficients_flatten_and_still_solve() -> None:
-    source = (
-        "(set-logic QF_LIA)\n"
-        "(declare-const x Int)\n"
-        "(assert (>= (* 2 (+ (* 2 x) 1)) 10))\n"
-        "(assert (<= x 1))\n"
-        "(check-sat)\n"
-    )
-
-    result = compute_smt_unsat_core(SmtUnsatCoreRequest(logic="QF_LIA", smtlib=source))
-
-    assert result.outcome == "UNSAT"
-    assert result.core_indices == (0, 1)
-
-
-def test_nested_closed_coefficients_flatten_and_still_solve() -> None:
-    source = (
-        "(set-logic QF_LIA)\n"
-        "(declare-const x Int)\n"
-        "(assert (>= (* 2 (* 2 x)) 8))\n"
-        "(assert (<= x 0))\n"
-        "(check-sat)\n"
-    )
-
-    result = compute_smt_unsat_core(SmtUnsatCoreRequest(logic="QF_LIA", smtlib=source))
-
-    assert result.outcome == "UNSAT"
-    assert result.core_indices == (0, 1)
-
-
-def test_negated_nested_coefficients_flatten_and_still_solve() -> None:
-    source = (
-        "(set-logic QF_LIA)\n"
-        "(declare-const x Int)\n"
-        "(assert (>= (- (* 2 (- (* 2 x)))) 8))\n"
-        "(assert (<= x 0))\n"
-        "(check-sat)\n"
-    )
-
-    result = compute_smt_unsat_core(SmtUnsatCoreRequest(logic="QF_LIA", smtlib=source))
-
-    assert result.outcome == "UNSAT"
-    assert result.core_indices == (0, 1)
-
-
-def test_wrapped_lra_coefficients_flatten_and_still_solve() -> None:
-    source = (
-        "(set-logic QF_LRA)\n"
-        "(declare-const y Real)\n"
-        "(assert (>= (* 2.0 (/ (* 2.0 y) 4.0)) 3.0))\n"
-        "(assert (<= y 1.0))\n"
-        "(check-sat)\n"
-    )
-
     result = compute_smt_unsat_core(SmtUnsatCoreRequest(logic="QF_LRA", smtlib=source))
-
-    assert result.outcome == "UNSAT"
-    assert result.core_indices == (0, 1)
+    assert result.outcome == "SAT"
 
 
 def test_multi_term_affine_sums_flatten_and_still_solve() -> None:
@@ -1463,36 +1391,6 @@ def test_cancelled_affine_sums_normalize_and_still_solve() -> None:
 
     assert result.outcome == "SAT"
     assert result.core_indices == ()
-
-
-def test_exact_integer_division_flattens_and_still_solve() -> None:
-    source = (
-        "(set-logic QF_LIA)\n"
-        "(declare-const x Int)\n"
-        "(assert (= (div (+ (* 6 x) 7) 2) 10))\n"
-        "(assert (= x 2))\n"
-        "(check-sat)\n"
-    )
-
-    result = compute_smt_unsat_core(SmtUnsatCoreRequest(logic="QF_LIA", smtlib=source))
-
-    assert result.outcome == "UNSAT"
-    assert result.core_indices == (0, 1)
-
-
-def test_non_exact_integer_division_remains_admitted() -> None:
-    source = (
-        "(set-logic QF_LIA)\n"
-        "(declare-const x Int)\n"
-        "(assert (>= (div (* 3 x) 2) 2))\n"
-        "(assert (<= x 1))\n"
-        "(check-sat)\n"
-    )
-
-    result = compute_smt_unsat_core(SmtUnsatCoreRequest(logic="QF_LIA", smtlib=source))
-
-    assert result.outcome == "UNSAT"
-    assert result.core_indices == (0, 1)
 
 
 def test_bounded_ite_branch_coefficients_flatten_and_still_solve() -> None:
@@ -1576,16 +1474,11 @@ def test_request_bounds_parsed_ast_nodes() -> None:
 
 
 def test_unsat_result_requires_a_nonempty_canonical_core() -> None:
-    result = compute_smt_unsat_core(_request())
-    payload = result.model_dump(mode="json")
-    payload["core_indices"] = []
-
-    with raises_logic_validation():
-        SmtUnsatCoreResult.model_validate_json(json.dumps(payload))
-
-    payload["core_indices"] = [1, 0]
-    with raises_logic_validation():
-        SmtUnsatCoreResult.model_validate_json(json.dumps(payload))
+    source = _request().model_dump(mode="json")
+    for indices in ((), (1, 0), (0, 0), (0, 3)):
+        payload = {"source": source, "outcome": "UNSAT", "core_indices": indices}
+        with raises_logic_validation():
+            SmtUnsatCoreResult.model_validate_json(json.dumps(payload))
 
 
 def test_request_schema_explains_validator_owned_indexing() -> None:

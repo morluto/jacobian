@@ -221,7 +221,7 @@ class TestFiniteSemigroup:
             power_profile(semigroup, "a")
         assert error.value.errors()[0]["type"] == "finite_semigroup.not_associative"
 
-    def test_self_loop_rejected(self) -> None:
+    def test_undeclared_product_rejected(self) -> None:
         with pytest.raises(ValidationError) as error:
             FiniteSemigroup.model_validate(
                 {
@@ -250,90 +250,41 @@ class TestFiniteSemigroup:
         assert error.value.errors()[0]["type"] == "string_too_long"
 
 
-class TestPowerProfile:
-    def test_z3_element_1(self) -> None:
-        result = _run_power_profile(
-            PowerProfileRequest(semigroup=_finite_semigroup(Z3), element="1")
+@pytest.mark.parametrize(
+    ("source", "element", "powers", "index", "period", "idempotent"),
+    [
+        (Z3, "1", ("1", "2", "0"), 1, 3, "0"),
+        (Z3, "0", ("0",), 1, 1, "0"),
+        (BAND, "a", ("a",), 1, 1, "a"),
+        (NULL_SG, "x", ("x", "0"), 2, 1, "0"),
+        (CYCLIC_TAIL, "x", ("x", "y", "z"), 2, 2, "y"),
+    ],
+)
+def test_power_profile(
+    source: SemigroupWire,
+    element: str,
+    powers: tuple[str, ...],
+    index: int,
+    period: int,
+    idempotent: str,
+) -> None:
+    sg = _finite_semigroup(source)
+    result = _run_power_profile(PowerProfileRequest(semigroup=sg, element=element))
+    assert result.element == element
+    assert result.powers == result.cyclic_subsemigroup == powers
+    assert (result.index, result.period, result.idempotent) == (
+        index,
+        period,
+        idempotent,
+    )
+    e = sg.elements.index(idempotent)
+    assert sg.multiplication[e][e] == idempotent
+    # Include the first repeated power, where the tail joins the cycle.
+    for base, expected in zip(powers, (*powers[1:], powers[index - 1]), strict=True):
+        assert (
+            sg.multiplication[sg.elements.index(base)][sg.elements.index(element)]
+            == expected
         )
-        assert result.element == "1"
-        assert result.powers == ("1", "2", "0")
-        # a^1 = 1, a^2 = 2, a^3 = 0, a^4 = 1: index 1, period 3.
-        assert result.index == 1
-        assert result.period == 3
-        assert result.idempotent == "0"
-
-    def test_z3_element_0_is_idempotent(self) -> None:
-        result = _run_power_profile(
-            PowerProfileRequest(semigroup=_finite_semigroup(Z3), element="0")
-        )
-        assert result.powers == ("0",)
-        assert result.index == 1
-        assert result.period == 1
-        assert result.idempotent == "0"
-
-    def test_band_element_a(self) -> None:
-        result = _run_power_profile(
-            PowerProfileRequest(semigroup=_finite_semigroup(BAND), element="a")
-        )
-        assert result.powers == ("a",)
-        assert result.index == 1
-        assert result.period == 1
-        assert result.idempotent == "a"
-
-    def test_null_element_x(self) -> None:
-        result = _run_power_profile(
-            PowerProfileRequest(semigroup=_finite_semigroup(NULL_SG), element="x")
-        )
-        # a^1 = x, a^2 = 0, a^3 = 0: index 2, period 1.
-        assert result.powers == ("x", "0")
-        assert result.index == 2
-        assert result.period == 1
-        assert result.idempotent == "0"
-
-    def test_cyclic_subsemigroup(self) -> None:
-        result = _run_power_profile(
-            PowerProfileRequest(semigroup=_finite_semigroup(Z3), element="1")
-        )
-        assert result.cyclic_subsemigroup == ("1", "2", "0")
-
-    def test_nontrivial_tail_index_and_period(self) -> None:
-        result = _run_power_profile(
-            PowerProfileRequest(semigroup=_finite_semigroup(CYCLIC_TAIL), element="x")
-        )
-        assert result.powers == ("x", "y", "z")
-        assert result.index == 2
-        assert result.period == 2
-        assert result.idempotent == "y"
-
-    def test_powers_replay_from_table(self) -> None:
-        result = _run_power_profile(
-            PowerProfileRequest(semigroup=_finite_semigroup(Z3), element="1")
-        )
-        mult = Z3["multiplication"]
-        elements = Z3["elements"]
-        idx = {label: i for i, label in enumerate(elements)}
-        a = result.element
-        running = a
-        for power in result.powers:
-            assert power == running
-            running = mult[idx[running]][idx[a]]
-
-    def test_idempotent_is_idempotent(self) -> None:
-        for sg, element in [(Z3, "1"), (Z3, "0"), (BAND, "a"), (NULL_SG, "x")]:
-            result = _run_power_profile(
-                PowerProfileRequest(semigroup=_finite_semigroup(sg), element=element)
-            )
-            mult = sg["multiplication"]
-            elements = sg["elements"]
-            idx = {label: i for i, label in enumerate(elements)}
-            e = result.idempotent
-            assert mult[idx[e]][idx[e]] == e
-
-    def test_cyclic_subsemigroup_is_exact_closure(self) -> None:
-        result = _run_power_profile(
-            PowerProfileRequest(semigroup=_finite_semigroup(Z3), element="1")
-        )
-        assert set(result.cyclic_subsemigroup) == set(result.powers)
 
 
 class TestGeneratedSubsemigroup:
@@ -350,45 +301,28 @@ class TestGeneratedSubsemigroup:
         with pytest.raises(ValidationError):
             type(result).model_validate(payload)
 
-    def test_z3_generated_by_1(self) -> None:
+    @pytest.mark.parametrize(
+        ("source", "generators", "closure"),
+        [
+            (Z3, ("1", "2"), ("0", "1", "2")),
+            (BAND, ("a",), ("a",)),
+            (BAND, ("a", "b"), ("a", "b")),
+            (NULL_SG, ("x",), ("0", "x")),
+        ],
+    )
+    def test_generated_elements(
+        self,
+        source: SemigroupWire,
+        generators: tuple[str, ...],
+        closure: tuple[str, ...],
+    ) -> None:
         result = _run_generated_subsemigroup(
             GeneratedSubsemigroupRequest(
-                semigroup=_finite_semigroup(Z3), generators=("1",)
+                semigroup=_finite_semigroup(source), generators=generators
             )
         )
-        assert set(result.elements) == {"0", "1", "2"}
-
-    def test_band_generated_by_a(self) -> None:
-        result = _run_generated_subsemigroup(
-            GeneratedSubsemigroupRequest(
-                semigroup=_finite_semigroup(BAND), generators=("a",)
-            )
-        )
-        assert result.elements == ("a",)
-
-    def test_band_generated_by_both(self) -> None:
-        result = _run_generated_subsemigroup(
-            GeneratedSubsemigroupRequest(
-                semigroup=_finite_semigroup(BAND), generators=("a", "b")
-            )
-        )
-        assert set(result.elements) == {"a", "b"}
-
-    def test_null_generated_by_x(self) -> None:
-        result = _run_generated_subsemigroup(
-            GeneratedSubsemigroupRequest(
-                semigroup=_finite_semigroup(NULL_SG), generators=("x",)
-            )
-        )
-        assert set(result.elements) == {"x", "0"}
-
-    def test_generators_preserved(self) -> None:
-        result = _run_generated_subsemigroup(
-            GeneratedSubsemigroupRequest(
-                semigroup=_finite_semigroup(Z3), generators=("1", "2")
-            )
-        )
-        assert set(result.generators) == {"1", "2"}
+        assert result.generators == generators
+        assert result.elements == closure
 
     def test_serialized_result_verifier_rejects_forged_subset(self) -> None:
         result = _run_generated_subsemigroup(
@@ -399,6 +333,7 @@ class TestGeneratedSubsemigroup:
         restored = type(result).model_validate_json(result.model_dump_json())
 
         assert restored == result
+        assert restored.elements == ("0", "1", "2")
         assert verify_generated_subsemigroup(restored)
 
         forged = restored.model_dump(mode="json")
@@ -486,177 +421,83 @@ class TestIdempotents:
 
 
 class TestPrincipalIdeals:
-    def test_z3_ideal_of_1_is_whole_semigroup(self) -> None:
-        result = _run_principal_ideals(
-            PrincipalIdealsRequest(semigroup=_finite_semigroup(Z3), elements=("1",))
-        )
-        assert set(result.ideals[0]) == {"0", "1", "2"}
-
-    def test_band_ideals(self) -> None:
-        result = _run_principal_ideals(
-            PrincipalIdealsRequest(
-                semigroup=_finite_semigroup(BAND), elements=("a", "b")
-            )
-        )
-        assert result.ideals == (("a", "b"), ("a", "b"))
-
-    def test_null_ideal_of_x(self) -> None:
-        result = _run_principal_ideals(
-            PrincipalIdealsRequest(
-                semigroup=_finite_semigroup(NULL_SG), elements=("x",)
-            )
-        )
-        assert set(result.ideals[0]) == {"0", "x"}
-
-    def test_ideal_contains_the_element(self) -> None:
-        for sg, element in [(Z3, "1"), (BAND, "a"), (NULL_SG, "x")]:
-            result = _run_principal_ideals(
-                PrincipalIdealsRequest(
-                    semigroup=_finite_semigroup(sg), elements=(element,)
-                )
-            )
-            assert element in result.ideals[0]
-
-    def test_principal_two_sided_ideal_contains_triple_products(self) -> None:
+    @pytest.mark.parametrize(
+        ("source", "elements", "ideals"),
+        [
+            (Z3, ("1",), (("0", "1", "2"),)),
+            (BAND, ("a",), (("a", "b"),)),
+            (BAND, ("a", "b"), (("a", "b"), ("a", "b"))),
+            (NULL_SG, ("x",), (("0", "x"),)),
+            (MATRIX_UNITS, ("e11",), (tuple(MATRIX_UNITS["elements"]),)),
+        ],
+    )
+    def test_principal_ideals(
+        self,
+        source: SemigroupWire,
+        elements: tuple[str, ...],
+        ideals: tuple[tuple[str, ...], ...],
+    ) -> None:
         result = _run_principal_ideals(
             PrincipalIdealsRequest(
-                semigroup=_finite_semigroup(MATRIX_UNITS), elements=("e11",)
+                semigroup=_finite_semigroup(source), elements=elements
             )
         )
-        assert result.ideals == (("0", "e11", "e12", "e21", "e22"),)
+        assert result.ideals == ideals
 
-    def test_principal_two_sided_ideal_is_closed_on_both_sides(self) -> None:
-        for element in MATRIX_UNITS["elements"]:
-            ideal = _run_principal_ideals(
-                PrincipalIdealsRequest(
-                    semigroup=_finite_semigroup(MATRIX_UNITS), elements=(element,)
-                )
-            ).ideals[0]
-            labels = MATRIX_UNITS["elements"]
-            table = MATRIX_UNITS["multiplication"]
-            index = {label: i for i, label in enumerate(labels)}
-            for member in ideal:
-                for multiplier in labels:
-                    assert table[index[multiplier]][index[member]] in ideal
-                    assert table[index[member]][index[multiplier]] in ideal
+    def test_matrix_units_generate_the_whole_ideal_except_zero(self) -> None:
+        sg = _finite_semigroup(MATRIX_UNITS)
+        result = _run_principal_ideals(
+            PrincipalIdealsRequest(semigroup=sg, elements=sg.elements)
+        )
+        assert result.ideals == (("0",),) + (sg.elements,) * 4
+        for members in result.ideals:
+            for member in members:
+                i = sg.elements.index(member)
+                assert set(sg.multiplication[i]).issubset(members)
+                assert all(row[i] in members for row in sg.multiplication)
 
-    def test_duplicate_or_out_of_order_elements_are_rejected(self) -> None:
-        duplicate = PrincipalIdealsRequest.model_validate(
-            {
-                "semigroup": _finite_semigroup(Z3),
-                "elements": ["1", "1"],
-            }
-        )
-        with pytest.raises(OperationDomainValidationError) as error:
-            _run_principal_ideals(duplicate)
-        assert error.value.errors()[0]["type"] == (
-            "finite_semigroup.requested_elements_not_distinct"
-        )
-        out_of_order = PrincipalIdealsRequest.model_validate(
-            {
-                "semigroup": _finite_semigroup(Z3),
-                "elements": ["2", "1"],
-            }
-        )
-        with pytest.raises(OperationDomainValidationError) as error:
-            _run_principal_ideals(out_of_order)
-        assert error.value.errors()[0]["type"] == (
-            "finite_semigroup.requested_elements_wrong_order"
-        )
-
-    def test_missing_element_rejected(self) -> None:
+    @pytest.mark.parametrize(
+        ("elements", "reason"),
+        [
+            (["1", "1"], "requested_elements_not_distinct"),
+            (["2", "1"], "requested_elements_wrong_order"),
+            (["nope"], "element_not_in_semigroup"),
+        ],
+    )
+    def test_invalid_ideal_selection(self, elements: list[str], reason: str) -> None:
         request = PrincipalIdealsRequest.model_validate(
-            {
-                "semigroup": _finite_semigroup(Z3),
-                "elements": ["nope"],
-            }
+            {"semigroup": _finite_semigroup(Z3), "elements": elements}
         )
         with pytest.raises(OperationDomainValidationError) as error:
             _run_principal_ideals(request)
-        assert error.value.errors()[0]["type"] == (
-            "finite_semigroup.element_not_in_semigroup"
-        )
+        assert error.value.errors()[0]["type"] == f"finite_semigroup.{reason}"
 
 
-class TestGreenRelations:
-    """Tests for Green relations computation."""
-
-    def test_group_has_universal_green_relations(self) -> None:
-        """In a group, all Green relations are the universal relation."""
-
-        sg = _finite_semigroup(Z3)
-        result = _run_green_relations(GreenRelationsRequest(semigroup=sg))
-        # In a group, all elements are J-equivalent (and hence L, R, H, D)
-        assert len(result.L) == 1
-        assert len(result.R) == 1
-        assert len(result.H) == 1
-        assert len(result.D) == 1
-        assert len(result.J) == 1
-
-    def test_null_semigroup_relations(self) -> None:
-        """In a null semigroup, each non-zero element is alone in its Green classes."""
-
-        sg = _finite_semigroup(NULL_SG)
-        result = _run_green_relations(GreenRelationsRequest(semigroup=sg))
-        # Each element has distinct left/right ideals, so all singletons
-        assert result.L == (("0",), ("x",), ("y",))
-        assert result.R == (("0",), ("x",), ("y",))
-
-    def test_band_semigroup_relations(self) -> None:
-        """In a left-zero band (a*b=a), L is universal, R is discrete."""
-
-        # left-zero band: a*b=a for all a,b
-        # left ideal of a = {a, ...} but since a*b=a, left ideal of a = {a}
-        # Actually for left-zero band: a*b=a, so Sa = {a} (left mult gives a),
-        # aS = {a, b} (right mult of a by everything gives a). So left ideals
-        # are all singletons, right ideals are universal.
-        band = FiniteSemigroup(
-            elements=("a", "b"),
-            multiplication=(("a", "a"), ("b", "b")),
-        )
-        result = _run_green_relations(GreenRelationsRequest(semigroup=band))
-        # left ideal of a = {a} (elements that left-multiply a), left ideal of b = {b}
-        # right ideal of a = {a, b} (a*a=a, a*b=a; but a is right-multiplied by all -> a)
-        # Actually: left ideal S^1 a = {s*a : s in S} union {a} = {a}
-        # right ideal a S^1 = {a*s : s in S} union {a} = {a, b}... wait a*a=a, a*b=a so right ideal of a = {a}
-        # Wait, the table is a*b=a (row a, col b), so a multiplied on right by a gives a, by b gives a. So right ideal of a = {a}.
-        # Similarly right ideal of b = {b}. So R is also discrete.
-        # Actually let me recheck: band table is [[a,a],[b,b]] meaning a*a=a, a*b=a, b*a=b, b*b=b
-        # This is a left-zero band where the LEFT argument wins.
-        # Left ideal of a: {s*a : s} = {a*a, b*a} = {a, b} = universal
-        # Right ideal of a: {a*s : s} = {a*a, a*b} = {a}
-        assert len(result.L) == 1  # universal
-        assert result.R == (("a",), ("b",))  # discrete
-
-    def test_green_relations_result_binds(self) -> None:
-        """GreenRelationsResult preserves its bounded structural contract."""
-
-        sg = _finite_semigroup(Z3)
-        req = GreenRelationsRequest(semigroup=sg)
-        result = _run_green_relations(req)
-        # Reconstruct with same values should work
-        reconstructed = GreenRelationsResult(
-            semigroup=result.semigroup,
-            L=result.L,
-            R=result.R,
-            H=result.H,
-            D=result.D,
-            J=result.J,
-        )
-        assert reconstructed.L == result.L
-
-    def test_green_relations_result_preserves_source_and_rows(self) -> None:
-
-        sg = _finite_semigroup(Z3)
-        result = _run_green_relations(GreenRelationsRequest(semigroup=sg))
-        assert result.semigroup == sg
-        assert (
-            len(result.L)
-            == len(result.R)
-            == len(result.H)
-            == len(result.D)
-            == len(result.J)
-        )
+@pytest.mark.parametrize(
+    "source",
+    [Z3, NULL_SG, BAND, MATRIX_UNITS],
+    ids=["group", "null", "left-zero", "matrix-units"],
+)
+def test_green_relations(source: SemigroupWire) -> None:
+    sg = _finite_semigroup(source)
+    result = _run_green_relations(GreenRelationsRequest(semigroup=sg))
+    assert result.semigroup == sg
+    assert GreenRelationsResult.model_validate_json(result.model_dump_json()) == result
+    discrete = tuple((x,) for x in sg.elements)
+    universal = (sg.elements,)
+    if source == MATRIX_UNITS:
+        # Nonzero left classes share a column and right classes share a row.
+        assert result.L == (("0",), ("e11", "e21"), ("e12", "e22"))
+        assert result.R == (("0",), ("e11", "e12"), ("e21", "e22"))
+        assert discrete == result.H
+        assert result.D == result.J == (("0",), sg.elements[1:])
+    elif source == BAND:
+        # In a left-zero band, S a = S and a S = {a}.
+        assert result.L == result.D == result.J == universal
+        assert result.R == result.H == discrete
+    else:
+        expected = universal if source == Z3 else discrete
+        assert result.L == result.R == result.H == result.D == result.J == expected
 
 
 def test_generated_verifier_propagates_operational_failure(

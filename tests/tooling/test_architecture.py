@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterator
 from pathlib import Path
+from textwrap import indent
 
 import pytest
 from tools.check_architecture import (
@@ -320,23 +321,33 @@ def test_contracts_and_values_cannot_reenter_their_own_operations(
     ]
 
 
-def test_result_validators_cannot_replay_known_owner_kernels(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "suffix,expression,forbidden",
+    [
+        ("Result", "factorizations((3, 5), 15)", True),
+        ("Request", "factorizations((3, 5), 15)", False),
+        ("Profile", "factor_list(self.polynomial)", True),
+        ("Certificate", "minimal_polynomial(self.value)", True),
+    ],
+)
+def test_validator_replay_depends_on_model_role(
+    tmp_path: Path,
+    suffix: str,
+    expression: str,
+    forbidden: bool,
+) -> None:
+    path = "src/jacobian/math/example/_models.py"
     _write(
         tmp_path,
-        "src/jacobian/math/example/_models.py",
-        "class ExampleResult:\n"
+        path,
+        f"class Example{suffix}:\n"
         "    @model_validator(mode='after')\n"
-        "    def replay(self):\n"
-        "        return factorizations((3, 5), 15)\n"
-        "class ExampleRequest:\n"
-        "    @model_validator(mode='after')\n"
-        "    def admission(self):\n"
-        "        return factorizations((3, 5), 15)\n",
+        "    def validate(self):\n"
+        f"        return {expression}\n",
     )
-
-    assert _violations(tmp_path, "result-validator-replay") == [
-        "src/jacobian/math/example/_models.py"
-    ]
+    assert _violations(tmp_path, "result-validator-replay") == (
+        [path] if forbidden else []
+    )
 
 
 def test_model_validators_cannot_import_backends_or_processes(tmp_path: Path) -> None:
@@ -383,119 +394,49 @@ def test_model_validators_cannot_hide_relative_backend_imports(tmp_path: Path) -
     ]
 
 
-def test_profiles_and_certificates_cannot_hide_kernel_replay(tmp_path: Path) -> None:
-    _write(
-        tmp_path,
-        "src/jacobian/math/example/_models.py",
-        "class ExampleProfile:\n"
-        "    @model_validator(mode='after')\n"
-        "    def replay(self):\n"
-        "        return factor_list(self.polynomial)\n"
-        "class ExampleCertificate:\n"
-        "    @model_validator(mode='after')\n"
-        "    def replay(self):\n"
-        "        return minimal_polynomial(self.value)\n",
-    )
-
-    assert _violations(tmp_path, "result-validator-replay") == [
-        "src/jacobian/math/example/_models.py",
-        "src/jacobian/math/example/_models.py",
-    ]
-
-
-@pytest.mark.parametrize(
-    "export_source",
-    (
-        "from .native import value\n",
-        "from typing import TYPE_CHECKING\n"
-        "if TYPE_CHECKING:\n    from .native import value\n",
-    ),
-    ids=("eager", "lazy-typed"),
-)
-def test_exported_native_functions_do_not_construct_wire_models(
-    tmp_path: Path,
-    export_source: str,
+@pytest.mark.parametrize("typed", [False, True], ids=["eager", "lazy-typed"])
+def test_native_exports_reject_wire_construction_and_annotations(
+    tmp_path: Path, typed: bool
 ) -> None:
     _write(tmp_path, "src/jacobian/math/__init__.py", "__all__ = ['example']\n")
+    owner = "src/jacobian/math/example"
+    imports = "from .native import make_value\nfrom .api import value\n"
+    if typed:
+        imports = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n" + indent(
+            imports, "    "
+        )
     _write(
         tmp_path,
-        "src/jacobian/math/example/__init__.py",
-        export_source + "__all__ = ['value']\n",
+        f"{owner}/__init__.py",
+        imports + "__all__ = ['make_value', 'value']\n",
     )
+    model = "from jacobian.math.example._models import ExampleRequest\n"
+    constructor = model + "def make_value():\n    return ExampleRequest()\n"
+    _write(tmp_path, f"{owner}/native.py", constructor)
+    _write(tmp_path, f"{owner}/_mcp_adapter.py", constructor)
     _write(
         tmp_path,
-        "src/jacobian/math/example/native.py",
-        "from jacobian.math.example._models import ExampleRequest\n"
-        "def value():\n"
-        "    return ExampleRequest()\n",
-    )
-    _write(
-        tmp_path,
-        "src/jacobian/math/example/_mcp_adapter.py",
-        "from jacobian.math.example._models import ExampleRequest\n"
-        "def parse():\n"
-        "    return ExampleRequest()\n",
-    )
-
-    assert _violations(tmp_path, "native-wire-boundary") == [
-        "src/jacobian/math/example/native.py"
-    ]
-
-
-@pytest.mark.parametrize(
-    "export_source",
-    (
-        "from .api import value\n",
-        "from typing import TYPE_CHECKING\n"
-        "if TYPE_CHECKING:\n    from .api import value\n",
-    ),
-    ids=("eager", "lazy-typed"),
-)
-def test_exported_native_functions_do_not_annotate_wire_models(
-    tmp_path: Path,
-    export_source: str,
-) -> None:
-    _write(tmp_path, "src/jacobian/math/__init__.py", "__all__ = ['example']\n")
-    _write(
-        tmp_path,
-        "src/jacobian/math/example/__init__.py",
-        export_source + "__all__ = ['value']\n",
-    )
-    _write(
-        tmp_path,
-        "src/jacobian/math/example/api.py",
-        "from jacobian.math.example._models import ExampleRequest\n"
-        "def value(request: ExampleRequest) -> ExampleRequest:\n"
+        f"{owner}/api.py",
+        model + "def value(request: ExampleRequest) -> ExampleRequest:\n"
         "    return request\n",
     )
-
     assert _violations(tmp_path, "native-wire-boundary") == [
-        "src/jacobian/math/example/api.py",
-        "src/jacobian/math/example/api.py",
+        f"{owner}/api.py",
+        f"{owner}/api.py",
+        f"{owner}/native.py",
     ]
 
 
 def test_operations_modules_do_not_use_wire_models(tmp_path: Path) -> None:
-    _write(
-        tmp_path,
-        "src/jacobian/math/example/operations.py",
+    source = (
         "class ExampleRequest: pass\n"
         "def compute(request: ExampleRequest) -> ExampleRequest:\n"
-        "    return ExampleRequest()\n",
+        "    return ExampleRequest()\n"
     )
-    _write(
-        tmp_path,
-        "src/jacobian/math/example/_tools.py",
-        "class ExampleRequest: pass\n"
-        "def compute(request: ExampleRequest) -> ExampleRequest:\n"
-        "    return ExampleRequest()\n",
-    )
-
-    assert _violations(tmp_path, "operations-wire-boundary") == [
-        "src/jacobian/math/example/operations.py",
-        "src/jacobian/math/example/operations.py",
-        "src/jacobian/math/example/operations.py",
-    ]
+    path = "src/jacobian/math/example/operations.py"
+    _write(tmp_path, path, source)
+    _write(tmp_path, "src/jacobian/math/example/_tools.py", source)
+    assert _violations(tmp_path, "operations-wire-boundary") == [path] * 3
 
 
 def test_wire_inputs_cannot_bypass_validation_with_model_construct(
@@ -515,9 +456,11 @@ def test_wire_inputs_cannot_bypass_validation_with_model_construct(
         "    result = ExampleResult.model_construct()\n",
     )
 
-    assert _violations(tmp_path, "trusted-wire-construction") == [
-        "src/jacobian/math/example/_models.py"
-    ]
+    assert [
+        v.location
+        for v in check_architecture(tmp_path).violations
+        if v.code == "trusted-wire-construction"
+    ] == ["src/jacobian/math/example/_models.py:8"]
 
 
 def test_imported_native_domain_must_be_in_root_surface(tmp_path: Path) -> None:

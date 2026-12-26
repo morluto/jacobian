@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from fractions import Fraction
-
 import pytest
+from tests.math.koszul._examples import q, regular_module
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationResourceAdmissionError
@@ -22,33 +21,6 @@ from jacobian.math.koszul.module_operations import (
 )
 
 
-def _q(value: int) -> CanonicalRational:
-    return CanonicalRational.from_fraction(Fraction(value))
-
-
-def _algebra_and_module(
-    label: str,
-) -> tuple[FiniteCommutativeAlgebra, BasedFiniteModule]:
-    """The dual-number regular module, with a caller-chosen unit basis label."""
-    algebra = FiniteCommutativeAlgebra(
-        basis=(label, "e"),
-        multiplication=(
-            ((_q(1), _q(0)), (_q(0), _q(1))),
-            ((_q(0), _q(1)), (_q(0), _q(0))),
-        ),
-        unit=(_q(1), _q(0)),
-    )
-    module = BasedFiniteModule(
-        algebra=algebra,
-        basis=(label, "e"),
-        action=(
-            ((_q(1), _q(0)), (_q(0), _q(1))),
-            ((_q(0), _q(0)), (_q(1), _q(0))),
-        ),
-    )
-    return algebra, module
-
-
 def _compute(
     module: BasedFiniteModule,
     sequence: tuple[tuple[CanonicalRational, ...], ...],
@@ -57,13 +29,6 @@ def _compute(
         ModuleKoszulRequest(algebra=module.algebra, module=module, sequence=sequence)
     )
     return module_koszul_top_homology(complex_value)
-
-
-def test_an_ordinary_label_is_still_admitted() -> None:
-    """Negative control: the retained-size charge must not refuse ordinary input."""
-    _, module = _algebra_and_module("1")
-    result = _compute(module, ((_q(0), _q(1)),))
-    assert result.top_homology_basis == ((_q(0), _q(1)),)
 
 
 def test_a_very_long_basis_label_is_refused_before_any_kernel_work() -> None:
@@ -75,9 +40,9 @@ def test_a_very_long_basis_label_is_refused_before_any_kernel_work() -> None:
     first; ``test_equal_length_labels_have_the_same_intrinsic_admission``
     covers the result envelope itself with a lowered retained-cell cap.
     """
-    _, module = _algebra_and_module("L" * 3_000_000)
+    _, module = regular_module("L" * 3_000_000)
     with pytest.raises(OperationResourceAdmissionError) as refusal:
-        _compute(module, ((_q(0), _q(1)),))
+        _compute(module, ((q(0), q(1)),))
     assert refusal.value.errors()[0]["type"] == "koszul.module.native_shape_budget"
 
 
@@ -90,16 +55,16 @@ def test_equal_length_labels_have_the_same_intrinsic_admission(
     monkeypatch: pytest.MonkeyPatch, character: str
 ) -> None:
     label = character * 1000
-    _, module = _algebra_and_module(label)
+    _, module = regular_module(label)
     value = module_koszul_complex(
         ModuleKoszulRequest(
-            algebra=module.algebra, module=module, sequence=((_q(0), _q(1)),)
+            algebra=module.algebra, module=module, sequence=((q(0), q(1)),)
         )
     )
     monkeypatch.setattr(module_operations, "MAX_KOSZUL_TOP_HOMOLOGY_RESULT_CELLS", 6000)
     result = module_koszul_top_homology(value)
     assert result.module.basis[0] == label
-    assert result.annihilator_basis == result.top_homology_basis == ((_q(0), _q(1)),)
+    assert result.annihilator_basis == result.top_homology_basis == ((q(0), q(1)),)
     assert (
         ModuleKoszulTopHomology.model_validate_json(result.model_dump_json()) == result
     )
@@ -108,10 +73,10 @@ def test_equal_length_labels_have_the_same_intrinsic_admission(
 def test_native_admission_never_uses_json_serialization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, module = _algebra_and_module("1")
+    _, module = regular_module("1")
     value = module_koszul_complex(
         ModuleKoszulRequest(
-            algebra=module.algebra, module=module, sequence=((_q(0), _q(1)),)
+            algebra=module.algebra, module=module, sequence=((q(0), q(1)),)
         )
     )
     serializations: list[object] = []
@@ -123,14 +88,14 @@ def test_native_admission_never_uses_json_serialization(
     for model in (FiniteCommutativeAlgebra, BasedFiniteModule, ModuleDifferential):
         monkeypatch.setattr(model, "model_dump_json", forbidden_json)
     result = module_koszul_top_homology(value)
-    assert result.top_homology_basis == ((_q(0), _q(1)),)
+    assert result.top_homology_basis == ((q(0), q(1)),)
     assert serializations == []
 
 
 def test_large_unicode_labels_remain_admitted_and_compose() -> None:
     label = "😀" * 100_000
-    _, module = _algebra_and_module(label)
-    result = _compute(module, ((_q(0), _q(1)),))
+    _, module = regular_module(label)
+    result = _compute(module, ((q(0), q(1)),))
     decoded = ModuleKoszulTopHomology.model_validate_json(result.model_dump_json())
     assert decoded == result
-    assert decoded.annihilator_basis == ((_q(0), _q(1)),)
+    assert decoded.annihilator_basis == ((q(0), q(1)),)

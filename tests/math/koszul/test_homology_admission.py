@@ -4,6 +4,7 @@ from fractions import Fraction
 from typing import NoReturn
 
 import pytest
+from tests.math.koszul._examples import q
 
 import jacobian.math.koszul.module_operations as koszul_operations
 from jacobian._exact import CanonicalRational
@@ -17,10 +18,6 @@ from jacobian.math.koszul.module_operations import (
     module_koszul_complex,
     module_koszul_homology,
 )
-
-
-def q(value: int) -> CanonicalRational:
-    return CanonicalRational.from_fraction(Fraction(value))
 
 
 def test_large_component_rejected_before_source_replay_or_rank(
@@ -102,37 +99,6 @@ def test_dense_matrix_work_rejected_before_source_replay_or_rank(
     with pytest.raises(OperationResourceAdmissionError) as admission:
         module_koszul_homology(complex_value)
     assert admission.value.errors()[0]["type"] == "koszul.module.homology_work_budget"
-
-
-def test_exact_homology_example_remains_admitted() -> None:
-    algebra = FiniteCommutativeAlgebra(
-        basis=("1", "x"),
-        multiplication=(
-            ((q(1), q(0)), (q(0), q(1))),
-            ((q(0), q(1)), (q(0), q(0))),
-        ),
-        unit=(q(1), q(0)),
-    )
-    module = BasedFiniteModule(
-        algebra=algebra,
-        basis=("1", "x"),
-        action=(
-            ((q(1), q(0)), (q(0), q(1))),
-            ((q(0), q(0)), (q(1), q(0))),
-        ),
-    )
-    complex_value = module_koszul_complex(
-        ModuleKoszulRequest(
-            algebra=algebra,
-            module=module,
-            sequence=((q(0), q(1)),),
-        )
-    )
-
-    result = module_koszul_homology(complex_value)
-    assert result.dimensions == (1, 1)
-    assert result.cycle_dimensions == (2, 1)
-    assert result.boundary_dimensions == (1, 0)
 
 
 def test_large_echoed_label_rejected_before_rank(

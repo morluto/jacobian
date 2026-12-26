@@ -1,15 +1,18 @@
 """Exact exterior-power maps for permuted finite-module Koszul sequences."""
 
 import json
-from collections.abc import Mapping
 from fractions import Fraction
 from typing import NoReturn
 
 import pytest
 from pydantic import ValidationError
+from tests.math.koszul._examples import (
+    apply_sparse,
+    q,
+    scalar_complex,
+)
 
 import jacobian.math.koszul.module_operations as operations
-from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
@@ -19,7 +22,6 @@ from jacobian.math.koszul.module_models import (
     BasedFiniteModule,
     FiniteCommutativeAlgebra,
     ModuleDifferential,
-    ModuleKoszulComplex,
     ModuleKoszulRequest,
     ModuleKoszulSequencePermutation,
     ModuleKoszulSequencePermutationRequest,
@@ -32,20 +34,6 @@ from jacobian.math.koszul.module_operations import (
 )
 
 
-def q(value: int) -> CanonicalRational:
-    return CanonicalRational.from_fraction(Fraction(value))
-
-
-def _source(sequence: tuple[tuple[CanonicalRational, ...], ...]) -> ModuleKoszulComplex:
-    algebra = FiniteCommutativeAlgebra(
-        basis=("1",), multiplication=(((q(1),),),), unit=(q(1),)
-    )
-    module = BasedFiniteModule(algebra=algebra, basis=("m",), action=(((q(1),),),))
-    return module_koszul_complex(
-        ModuleKoszulRequest(algebra=algebra, module=module, sequence=sequence)
-    )
-
-
 def _sparse_columns(
     matrix: ModuleDifferential,
 ) -> list[dict[int, Fraction]]:
@@ -53,19 +41,6 @@ def _sparse_columns(
     for row, column, coefficient in matrix.entries:
         columns[column][row] = Fraction(coefficient.num, coefficient.den)
     return columns
-
-
-def _apply(
-    matrix: ModuleDifferential, vector: Mapping[int, Fraction]
-) -> dict[int, Fraction]:
-    result: dict[int, Fraction] = {}
-    for row, column, coefficient in matrix.entries:
-        scalar = vector.get(column, Fraction(0))
-        if scalar:
-            result[row] = result.get(row, Fraction(0)) + scalar * Fraction(
-                coefficient.num, coefficient.den
-            )
-    return {index: value for index, value in result.items() if value}
 
 
 def _replay_chain_isomorphism(
@@ -81,8 +56,12 @@ def _replay_chain_isomorphism(
     ):
         for column in range(source_d.column_count):
             vector = {column: Fraction(1)}
-            left = _apply(result.source_to_target[degree - 1], _apply(source_d, vector))
-            right = _apply(target_d, _apply(result.source_to_target[degree], vector))
+            left = apply_sparse(
+                result.source_to_target[degree - 1], apply_sparse(source_d, vector)
+            )
+            right = apply_sparse(
+                target_d, apply_sparse(result.source_to_target[degree], vector)
+            )
             assert left == right
     for forward, backward in zip(
         result.source_to_target, result.target_to_source, strict=True
@@ -96,7 +75,7 @@ def _replay_chain_isomorphism(
 
 
 def test_two_term_swap_reverses_exterior_sign_and_commutes_with_differential() -> None:
-    source = _source(((q(1),), (q(2),)))
+    source = scalar_complex(((q(1),), (q(2),)))
     result = module_koszul_sequence_permute(
         ModuleKoszulSequencePermutationRequest(complex=source, new_to_old=(1, 0))
     )
@@ -111,10 +90,11 @@ def test_two_term_swap_reverses_exterior_sign_and_commutes_with_differential() -
 
 
 def test_three_cycle_uses_inverse_index_map_and_preserves_exterior_signs() -> None:
-    source = _source(((q(1),), (q(2),), (q(3),)))
+    source = scalar_complex(((q(1),), (q(2),), (q(3),)))
     result = module_koszul_sequence_permute(
         ModuleKoszulSequencePermutationRequest(complex=source, new_to_old=(1, 2, 0))
     )
+    assert result.new_to_old == (1, 2, 0)
     assert result.target_complex.sequence == ((q(2),), (q(3),), (q(1),))
     assert result.source_to_target[1].entries == (
         (0, 1, q(1)),
@@ -132,12 +112,14 @@ def test_three_cycle_uses_inverse_index_map_and_preserves_exterior_signs() -> No
 
 def test_empty_and_identity_permutations_are_valid() -> None:
     empty = module_koszul_sequence_permute(
-        ModuleKoszulSequencePermutationRequest(complex=_source(()), new_to_old=())
+        ModuleKoszulSequencePermutationRequest(
+            complex=scalar_complex(()), new_to_old=()
+        )
     )
     assert empty.source_to_target[0].entries == ((0, 0, q(1)),)
     identity = module_koszul_sequence_permute(
         ModuleKoszulSequencePermutationRequest(
-            complex=_source(((q(1),), (q(0),))), new_to_old=(0, 1)
+            complex=scalar_complex(((q(1),), (q(0),))), new_to_old=(0, 1)
         )
     )
     assert all(
@@ -149,7 +131,7 @@ def test_empty_and_identity_permutations_are_valid() -> None:
 
 
 def test_source_differential_must_match_its_retained_sequence() -> None:
-    source = _source(((q(1),),))
+    source = scalar_complex(((q(1),),))
     forged = source.model_copy(
         update={
             "differentials": (
@@ -167,14 +149,14 @@ def test_source_differential_must_match_its_retained_sequence() -> None:
 def test_invalid_permutation_is_rejected() -> None:
     with pytest.raises(ValidationError):
         ModuleKoszulSequencePermutationRequest(
-            complex=_source(((q(1),), (q(2),))), new_to_old=(0, 0)
+            complex=scalar_complex(((q(1),), (q(2),))), new_to_old=(0, 0)
         )
 
 
 def test_transform_output_bound_rejects_before_rebuilding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = _source(((q(1),), (q(2),)))
+    source = scalar_complex(((q(1),), (q(2),)))
 
     def build_must_not_run(_request: object) -> NoReturn:
         raise AssertionError("complex expansion ran before transform admission")
@@ -242,17 +224,17 @@ def test_unit_contraction_returns_exact_homotopy_and_inverse_for_nonzero_index()
         for column in range(size):
             basis = {column: Fraction(1)}
             dh = (
-                _apply(
+                apply_sparse(
                     result.complex.differentials[degree],
-                    _apply(result.homotopy[degree], basis),
+                    apply_sparse(result.homotopy[degree], basis),
                 )
                 if degree < len(result.complex.sequence)
                 else {}
             )
             hd = (
-                _apply(
+                apply_sparse(
                     result.homotopy[degree - 1],
-                    _apply(result.complex.differentials[degree - 1], basis),
+                    apply_sparse(result.complex.differentials[degree - 1], basis),
                 )
                 if degree > 0
                 else {}
@@ -265,7 +247,7 @@ def test_unit_contraction_returns_exact_homotopy_and_inverse_for_nonzero_index()
 
 
 def test_nonunit_entry_is_rejected_and_published_example_runs() -> None:
-    source = _source(((q(0),),))
+    source = scalar_complex(((q(0),),))
     with pytest.raises(OperationDomainValidationError) as caught:
         module_koszul_unit_contract(
             ModuleKoszulUnitContractionRequest(complex=source, unit_index=0)
@@ -283,7 +265,7 @@ def test_nonunit_entry_is_rejected_and_published_example_runs() -> None:
 
 
 def test_contraction_rejects_a_forged_square_zero_claim() -> None:
-    source = _source(((q(1),),)).model_copy(update={"square_zero": False})
+    source = scalar_complex(((q(1),),)).model_copy(update={"square_zero": False})
     with pytest.raises(OperationDomainValidationError) as caught:
         module_koszul_unit_contract(
             ModuleKoszulUnitContractionRequest(complex=source, unit_index=0)
@@ -294,7 +276,7 @@ def test_contraction_rejects_a_forged_square_zero_claim() -> None:
 def test_contraction_budget_rejects_before_inverse_or_complex_rebuild(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = _source(((q(1),),))
+    source = scalar_complex(((q(1),),))
 
     def arithmetic_must_not_run(*_args: object, **_kwargs: object) -> NoReturn:
         raise AssertionError(

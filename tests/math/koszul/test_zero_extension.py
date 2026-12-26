@@ -1,56 +1,26 @@
 """Exact chain splitting for a zero appended to a Koszul sequence."""
 
 import json
-from collections.abc import Mapping
 from fractions import Fraction
 from typing import NoReturn
 
 import pytest
+from tests.math.koszul._examples import (
+    apply_sparse,
+    q,
+    scalar_complex,
+)
 
 import jacobian.math.koszul.module_operations as operations
-from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.koszul._tools import TOOLS
 from jacobian.math.koszul.module_models import (
-    BasedFiniteModule,
-    FiniteCommutativeAlgebra,
-    ModuleDifferential,
-    ModuleKoszulComplex,
-    ModuleKoszulRequest,
     ModuleKoszulZeroExtension,
     ModuleKoszulZeroExtensionRequest,
 )
 from jacobian.math.koszul.module_operations import (
     module_koszul_append_zero,
-    module_koszul_complex,
 )
-
-
-def q(value: int) -> CanonicalRational:
-    return CanonicalRational.from_fraction(Fraction(value))
-
-
-def _source(sequence: tuple[tuple[CanonicalRational, ...], ...]) -> ModuleKoszulComplex:
-    algebra = FiniteCommutativeAlgebra(
-        basis=("1",), multiplication=(((q(1),),),), unit=(q(1),)
-    )
-    module = BasedFiniteModule(algebra=algebra, basis=("m",), action=(((q(1),),),))
-    return module_koszul_complex(
-        ModuleKoszulRequest(algebra=algebra, module=module, sequence=sequence)
-    )
-
-
-def _apply(
-    mapping: ModuleDifferential, vector: Mapping[int, Fraction]
-) -> dict[int, Fraction]:
-    result: dict[int, Fraction] = {}
-    for row, column, coefficient in mapping.entries:
-        value = Fraction(coefficient.num, coefficient.den) * vector.get(
-            column, Fraction(0)
-        )
-        if value:
-            result[row] = result.get(row, Fraction(0)) + value
-    return {index: value for index, value in result.items() if value}
 
 
 def _check_splitting(result: ModuleKoszulZeroExtension) -> None:
@@ -61,15 +31,15 @@ def _check_splitting(result: ModuleKoszulZeroExtension) -> None:
             image: dict[int, Fraction] = {}
             if degree <= source_length:
                 image.update(
-                    _apply(
+                    apply_sparse(
                         result.unshifted_inclusions[degree],
-                        _apply(result.unshifted_projections[degree], basis),
+                        apply_sparse(result.unshifted_projections[degree], basis),
                     )
                 )
             if degree:
-                shifted = _apply(
+                shifted = apply_sparse(
                     result.shifted_inclusions[degree - 1],
-                    _apply(result.shifted_projections[degree], basis),
+                    apply_sparse(result.shifted_projections[degree], basis),
                 )
                 for row, coefficient in shifted.items():
                     image[row] = image.get(row, Fraction(0)) + coefficient
@@ -80,21 +50,25 @@ def _check_splitting(result: ModuleKoszulZeroExtension) -> None:
         target_d = result.target_complex.differentials[degree - 1]
         for column in range(result.source_complex.basis_sizes[degree]):
             basis = {column: Fraction(1)}
-            assert _apply(
-                result.unshifted_inclusions[degree - 1], _apply(source_d, basis)
-            ) == _apply(target_d, _apply(result.unshifted_inclusions[degree], basis))
-            assert _apply(
+            assert apply_sparse(
+                result.unshifted_inclusions[degree - 1], apply_sparse(source_d, basis)
+            ) == apply_sparse(
+                target_d, apply_sparse(result.unshifted_inclusions[degree], basis)
+            )
+            assert apply_sparse(
                 result.unshifted_projections[degree - 1],
-                _apply(target_d, _apply(result.unshifted_inclusions[degree], basis)),
-            ) == _apply(source_d, basis)
-            shifted_boundary = _apply(
+                apply_sparse(
+                    target_d, apply_sparse(result.unshifted_inclusions[degree], basis)
+                ),
+            ) == apply_sparse(source_d, basis)
+            shifted_boundary = apply_sparse(
                 result.target_complex.differentials[degree],
-                _apply(result.shifted_inclusions[degree], basis),
+                apply_sparse(result.shifted_inclusions[degree], basis),
             )
             expected = {
                 index: -value
-                for index, value in _apply(
-                    result.shifted_inclusions[degree - 1], _apply(source_d, basis)
+                for index, value in apply_sparse(
+                    result.shifted_inclusions[degree - 1], apply_sparse(source_d, basis)
                 ).items()
             }
             assert shifted_boundary == expected
@@ -102,7 +76,7 @@ def _check_splitting(result: ModuleKoszulZeroExtension) -> None:
 
 def test_appending_zero_returns_the_exact_shifted_direct_sum() -> None:
     result = module_koszul_append_zero(
-        ModuleKoszulZeroExtensionRequest(complex=_source(((q(2),),)))
+        ModuleKoszulZeroExtensionRequest(complex=scalar_complex(((q(2),),)))
     )
     assert result.target_complex.sequence == ((q(2),), (q(0),))
     assert result.unshifted_inclusions[1].entries == ((0, 0, q(1)),)
@@ -115,7 +89,7 @@ def test_appending_zero_returns_the_exact_shifted_direct_sum() -> None:
 
 def test_empty_sequence_and_public_example() -> None:
     empty = module_koszul_append_zero(
-        ModuleKoszulZeroExtensionRequest(complex=_source(()))
+        ModuleKoszulZeroExtensionRequest(complex=scalar_complex(()))
     )
     assert empty.target_complex.sequence == ((q(0),),)
     _check_splitting(empty)
@@ -130,7 +104,9 @@ def test_empty_sequence_and_public_example() -> None:
 
 def test_length_three_uses_lexicographic_wedge_lookup() -> None:
     result = module_koszul_append_zero(
-        ModuleKoszulZeroExtensionRequest(complex=_source(((q(2),), (q(3),), (q(4),))))
+        ModuleKoszulZeroExtensionRequest(
+            complex=scalar_complex(((q(2),), (q(3),), (q(4),)))
+        )
     )
     assert result.unshifted_inclusions[2].entries == (
         (0, 0, q(1)),
@@ -148,7 +124,7 @@ def test_length_three_uses_lexicographic_wedge_lookup() -> None:
 def test_zero_extension_admission_precedes_reconstruction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = _source(((q(1),),))
+    source = scalar_complex(((q(1),),))
 
     def must_not_build(*_args: object, **_kwargs: object) -> NoReturn:
         raise AssertionError("complex reconstruction ran before output admission")

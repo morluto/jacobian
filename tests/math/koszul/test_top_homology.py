@@ -3,6 +3,7 @@
 from fractions import Fraction
 
 import pytest
+from tests.math.koszul._examples import q, regular_module
 
 import jacobian.math.koszul.module_operations as koszul_operations
 from jacobian._exact import CanonicalRational
@@ -21,30 +22,6 @@ from jacobian.math.koszul.module_operations import (
     module_koszul_complex,
     module_koszul_top_homology,
 )
-
-
-def q(value: int) -> CanonicalRational:
-    return CanonicalRational.from_fraction(Fraction(value))
-
-
-def dual_numbers_regular_module() -> tuple[FiniteCommutativeAlgebra, BasedFiniteModule]:
-    algebra = FiniteCommutativeAlgebra(
-        basis=("1", "e"),
-        multiplication=(
-            ((q(1), q(0)), (q(0), q(1))),
-            ((q(0), q(1)), (q(0), q(0))),
-        ),
-        unit=(q(1), q(0)),
-    )
-    module = BasedFiniteModule(
-        algebra=algebra,
-        basis=("1", "e"),
-        action=(
-            ((q(1), q(0)), (q(0), q(1))),
-            ((q(0), q(0)), (q(1), q(0))),
-        ),
-    )
-    return algebra, module
 
 
 def _independent_common_kernel(
@@ -111,7 +88,7 @@ def _compute(
 def test_dual_number_top_homology_is_epsilon_annihilator_by_independent_oracle() -> (
     None
 ):
-    algebra, module = dual_numbers_regular_module()
+    algebra, module = regular_module()
     sequence = ((q(0), q(1)),)
     result = _compute(module, sequence)
     repeated = ((q(0), q(1)), (q(0), q(1)))
@@ -134,7 +111,7 @@ def test_dual_number_top_homology_is_epsilon_annihilator_by_independent_oracle()
 
 
 def test_top_annihilator_handles_empty_zero_and_unit_sequences() -> None:
-    _algebra, module = dual_numbers_regular_module()
+    _algebra, module = regular_module()
     empty = _compute(module, ())
     zero = _compute(module, ((q(0), q(0)),))
     unit = _compute(module, ((q(1), q(0)),))
@@ -150,7 +127,7 @@ def test_top_annihilator_handles_empty_zero_and_unit_sequences() -> None:
 def test_top_homology_rejects_square_zero_but_noncanonical_source_differential() -> (
     None
 ):
-    _algebra, module = dual_numbers_regular_module()
+    _algebra, module = regular_module()
     valid = module_koszul_complex(
         ModuleKoszulRequest(
             algebra=module.algebra,

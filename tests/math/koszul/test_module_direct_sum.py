@@ -4,8 +4,8 @@ from fractions import Fraction
 
 import pytest
 from pydantic import ValidationError
+from tests.math.koszul._examples import q
 
-from jacobian._exact import CanonicalRational
 from jacobian.math.koszul.module_models import (
     BasedFiniteModule,
     FiniteCommutativeAlgebra,
@@ -13,10 +13,6 @@ from jacobian.math.koszul.module_models import (
     ModuleKoszulDirectSumValue,
 )
 from jacobian.math.koszul.module_operations import module_koszul_direct_sum
-
-
-def q(value: int) -> CanonicalRational:
-    return CanonicalRational(num=value, den=1)
 
 
 def test_direct_sum_has_partitioning_chain_inclusions_and_exact_block_differential() -> (

@@ -6,8 +6,11 @@ from fractions import Fraction
 from typing import NoReturn
 
 import pytest
+from tests.math.koszul._examples import (
+    dual_numbers,
+    q,
+)
 
-from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
@@ -19,21 +22,6 @@ from jacobian.math.koszul.module_models import (
     ModuleKoszulDGA,
     ModuleKoszulDGARequest,
 )
-
-
-def _q(value: int) -> CanonicalRational:
-    return CanonicalRational.from_fraction(Fraction(value))
-
-
-def _dual_numbers() -> FiniteCommutativeAlgebra:
-    return FiniteCommutativeAlgebra(
-        basis=("1", "e"),
-        multiplication=(
-            ((_q(1), _q(0)), (_q(0), _q(1))),
-            ((_q(0), _q(1)), (_q(0), _q(0))),
-        ),
-        unit=(_q(1), _q(0)),
-    )
 
 
 def _products(
@@ -194,11 +182,11 @@ def _replay_dga_identities(value: ModuleKoszulDGA) -> None:
 
 def test_dual_number_koszul_dga_has_exact_product_and_leibniz_identity() -> None:
     value = dga_operations.module_koszul_dga(
-        ModuleKoszulDGARequest(algebra=_dual_numbers(), sequence=((_q(0), _q(1)),))
+        ModuleKoszulDGARequest(algebra=dual_numbers(), sequence=((q(0), q(1)),))
     )
     assert value.complex.basis_sizes == (2, 2)
-    assert value.unit_coordinates == (_q(1), _q(0))
-    assert value.complex.differentials[0].entries == ((1, 0, _q(1)),)
+    assert value.unit_coordinates == (q(1), q(0))
+    assert value.complex.differentials[0].entries == ((1, 0, q(1)),)
     _replay_dga_identities(value)
     assert ModuleKoszulDGA.model_validate_json(value.model_dump_json()) == value
 
@@ -206,10 +194,10 @@ def test_dual_number_koszul_dga_has_exact_product_and_leibniz_identity() -> None
 def test_exterior_signs_and_repeated_generators_are_exact() -> None:
     rational = FiniteCommutativeAlgebra(
         basis=("1",),
-        multiplication=(((_q(1),),),),
-        unit=(_q(1),),
+        multiplication=(((q(1),),),),
+        unit=(q(1),),
     )
-    zero = ((_q(0),), (_q(0),))
+    zero = ((q(0),), (q(0),))
     value = dga_operations.module_koszul_dga(
         ModuleKoszulDGARequest(algebra=rational, sequence=zero)
     )
@@ -223,13 +211,13 @@ def test_exterior_signs_and_repeated_generators_are_exact() -> None:
 def test_two_generator_differential_satisfies_graded_leibniz_at_top_degree() -> None:
     rational = FiniteCommutativeAlgebra(
         basis=("1",),
-        multiplication=(((_q(1),),),),
-        unit=(_q(1),),
+        multiplication=(((q(1),),),),
+        unit=(q(1),),
     )
     value = dga_operations.module_koszul_dga(
         ModuleKoszulDGARequest(
             algebra=rational,
-            sequence=((_q(1),), (_q(1),)),
+            sequence=((q(1),), (q(1),)),
         )
     )
     assert value.complex.basis_sizes == (1, 2, 1)
@@ -238,7 +226,7 @@ def test_two_generator_differential_satisfies_graded_leibniz_at_top_degree() -> 
 
 def test_missing_or_false_unit_is_rejected() -> None:
     nonunital = FiniteCommutativeAlgebra(
-        basis=("e",), multiplication=(((_q(0),),),), unit=None
+        basis=("e",), multiplication=(((q(0),),),), unit=None
     )
     with pytest.raises(OperationDomainValidationError) as missing:
         dga_operations.module_koszul_dga(
@@ -247,7 +235,7 @@ def test_missing_or_false_unit_is_rejected() -> None:
     assert missing.value.errors()[0]["type"] == "koszul.module.dga_unit_required"
 
     false_unit = FiniteCommutativeAlgebra(
-        basis=("1",), multiplication=(((_q(1),),),), unit=(_q(2),)
+        basis=("1",), multiplication=(((q(1),),),), unit=(q(2),)
     )
     with pytest.raises(OperationDomainValidationError) as invalid:
         dga_operations.module_koszul_dga(
@@ -266,7 +254,7 @@ def test_output_budget_rejects_before_complex_expansion(
     monkeypatch.setattr(dga_operations, "MAX_KOSZUL_DGA_OUTPUT_CELLS", 1)
     with pytest.raises(OperationResourceAdmissionError) as caught:
         dga_operations.module_koszul_dga(
-            ModuleKoszulDGARequest(algebra=_dual_numbers(), sequence=((_q(0), _q(1)),))
+            ModuleKoszulDGARequest(algebra=dual_numbers(), sequence=((q(0), q(1)),))
         )
     assert caught.value.errors()[0]["type"] == "koszul.module.dga_output_budget"
 

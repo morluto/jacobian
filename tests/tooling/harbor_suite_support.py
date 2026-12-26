@@ -204,17 +204,27 @@ def _make_canonical_task(tmp_path: Path, *, task_id: str = "test-v1-a") -> Path:
     )
 
 
-def _make_suite_with_task(tmp_path: Path) -> tuple[Suite, Path]:
+def _dataset_registry(tmp_path: Path) -> Path:
     ds_path = tmp_path / "test-v1"
-    task = _make_canonical_task(tmp_path)
-    (ds_path / "jobs").mkdir()
+    (ds_path / "jobs").mkdir(parents=True)
     (ds_path / "jobs" / "oracle.json").write_text("{}")
+    return _write_registry(tmp_path, [_make_dataset_entry("jacobian/test-v1", ds_path)])
+
+
+def _make_task_suite(tmp_path: Path, *names: str) -> Suite:
+    registry = _dataset_registry(tmp_path)
+    for name in names:
+        _make_canonical_task(tmp_path, task_id=name)
     _write_suite_toml(
-        ds_path / "suite.toml",
-        tasks=[{"id": "jacobian/test-v1-a", "assurance_ceiling": "COMPUTED"}],
+        tmp_path / "test-v1/suite.toml",
+        tasks=[
+            {"id": f"jacobian/{name}", "assurance_ceiling": "COMPUTED"}
+            for name in names
+        ],
     )
-    reg = _write_registry(
-        tmp_path,
-        [_make_dataset_entry("jacobian/test-v1", ds_path)],
-    )
-    return load_registry(reg)[0], task
+    return load_registry(registry)[0]
+
+
+def _make_suite_with_task(tmp_path: Path) -> tuple[Suite, Path]:
+    suite = _make_task_suite(tmp_path, "test-v1-a")
+    return suite, suite.tasks[0].path

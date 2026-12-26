@@ -22,7 +22,7 @@ def test_check_verifier_support_allows_task_owned_contents(tmp_path: Path) -> No
 @pytest.mark.usefixtures("synthetic_harbor_root")
 def test_check_verifier_support_reports_syntax_errors(tmp_path: Path) -> None:
     suite, task = _make_suite_with_task(tmp_path)
-    (task / "tests" / "verifier_support.py").write_text("def broken(:\n")
+    (task / "tests" / "verifier.py").write_text("def broken(:\n")
     failures = check_verifier_support(suite)
     assert any("does not compile" in f for f in failures)
 
@@ -35,8 +35,3 @@ def test_check_verifier_support_rejects_support_symlink(tmp_path: Path) -> None:
     support.symlink_to(task / "tests" / "verifier.py")
     failures = check_verifier_support(suite)
     assert any("regular, non-symlinked" in f for f in failures)
-
-
-# ---------------------------------------------------------------------------
-# Integration with committed datasets
-# ---------------------------------------------------------------------------

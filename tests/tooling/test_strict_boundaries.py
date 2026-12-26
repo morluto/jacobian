@@ -1,10 +1,4 @@
-"""Focused tests for the strict typed-boundary module and its loader integrations.
-
-These cover the PR3 strict-configuration front door: closed ``extra="forbid"``
-Pydantic models with strict scalars that validate authored config *before* any
-semantic ``.get``/iteration, returning field-path/code diagnostics through the
-existing ``HarborSuiteError`` convention, plus the atomic allow_apt fix.
-"""
+"""Strict field diagnostics and loader integration for Harbor configuration."""
 
 from __future__ import annotations
 
@@ -30,11 +24,10 @@ from benchmarks.tooling.harbor_task_contract import (
 from benchmarks.tooling.heldout_plan_models import HeldoutRunPlan
 from benchmarks.tooling.heldout_runner import _validated_plan
 from benchmarks.tooling.strict_boundaries import (
-    format_strict_errors,
     raise_strict_model,
     strict_model_failures,
 )
-from pydantic import ValidationError
+from pydantic import BaseModel
 
 from tests.tooling.harbor_suite_support import (
     _make_suite_with_task,
@@ -51,62 +44,42 @@ def _json_digest(value: object) -> str:
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
-def test_task_environment_section_rejects_extra_fields() -> None:
-    failures = strict_model_failures(
-        TaskEnvironmentSection,
-        {"network_mode": "no-network", "gpu": True},
-        label="env",
-    )
-    assert any("extra" in f and "env.gpu" in f for f in failures)
-
-
-def test_task_environment_section_rejects_non_str_network_mode() -> None:
-    failures = strict_model_failures(
-        TaskEnvironmentSection,
-        {"network_mode": 1},
-        label="env",
-    )
-    assert any("env.network_mode" in f for f in failures)
-
-
-def test_task_manifest_sections_requires_task_section() -> None:
-    failures = strict_model_failures(
-        TaskManifestSections,
-        {"schema_version": "1.4"},
-        label="task.toml",
-    )
-    assert any("task.toml.task" in f for f in failures)
-
-
-def test_task_manifest_sections_rejects_string_timeout() -> None:
-    failures = strict_model_failures(
-        TaskManifestSections,
-        {
-            "schema_version": "1.4",
-            "task": {"name": "x", "version": "1.0.0"},
-            "agent": {"timeout_sec": "60"},
-        },
-        label="task.toml",
-    )
-    assert any("task.toml.agent.timeout_sec" in f for f in failures)
-
-
-def test_harbor_job_selection_rejects_extra_field_in_dataset_entry() -> None:
-    failures = strict_model_failures(
-        HarborJobSelection,
-        {"datasets": [{"path": "p", "evil": True}]},
-        label="job.json",
-    )
-    assert any("job.json.datasets" in f for f in failures)
-
-
-def test_harbor_job_selection_rejects_non_str_path() -> None:
-    failures = strict_model_failures(
-        HarborJobSelection,
-        {"tasks": [{"path": 1}]},
-        label="job.json",
-    )
-    assert any("job.json.tasks" in f for f in failures)
+@pytest.mark.parametrize(
+    "model,payload,field,code",
+    [
+        (
+            TaskEnvironmentSection,
+            {"network_mode": "no-network", "gpu": True},
+            "gpu",
+            "extra_forbidden",
+        ),
+        (TaskEnvironmentSection, {"network_mode": 1}, "network_mode", "string_type"),
+        (TaskManifestSections, {"schema_version": "1.4"}, "task", "missing"),
+        (
+            TaskManifestSections,
+            {
+                "schema_version": "1.4",
+                "task": {"name": "x", "version": "1.0.0"},
+                "agent": {"timeout_sec": "60"},
+            },
+            "agent.timeout_sec",
+            "float_type",
+        ),
+        (
+            HarborJobSelection,
+            {"datasets": [{"path": "p", "evil": True}]},
+            "datasets.0.evil",
+            "extra_forbidden",
+        ),
+        (HarborJobSelection, {"tasks": [{"path": 1}]}, "tasks.0.path", "string_type"),
+    ],
+)
+def test_strict_failure_names_the_invalid_field(
+    model: type[BaseModel], payload: object, field: str, code: str
+) -> None:
+    [failure] = strict_model_failures(model, payload, label="input")
+    assert failure.startswith(f"input.{field}:")
+    assert failure.endswith(f"({code})")
 
 
 def test_harbor_job_dataset_entry_accepts_valid_selection() -> None:
@@ -115,66 +88,6 @@ def test_harbor_job_dataset_entry_accepts_valid_selection() -> None:
     )
     assert entry.path == "p"
     assert entry.task_names == ["a", "b"]
-
-
-def test_heldout_run_plan_rejects_invalid_condition() -> None:
-    failures = strict_model_failures(
-        HeldoutRunPlan,
-        {
-            "schema_version": "2",
-            "harbor_version": "0.20.0",
-            "pair_count": 1,
-            "budget": {
-                "max_tokens": 1,
-                "max_cost_usd": 1.0,
-                "enforcement": "x",
-                "missing_accounting": "x",
-                "overage": "x",
-            },
-            "runs": [{"pair_id": "p", "condition": "C3", "job": "j", "jobs_dir": "d"}],
-            "plan_digest": "sha256:" + "0" * 64,
-        },
-        label="run-plan.json",
-    )
-    assert any(
-        "run-plan.json.runs.0.condition" in failure and "(literal_error)" in failure
-        for failure in failures
-    )
-
-
-def test_heldout_run_plan_rejects_extra_top_level_field() -> None:
-    failures = strict_model_failures(
-        HeldoutRunPlan,
-        {
-            "schema_version": "2",
-            "harbor_version": "0.20.0",
-            "pair_count": 1,
-            "budget": {
-                "max_tokens": 1,
-                "max_cost_usd": 1.0,
-                "enforcement": "x",
-                "missing_accounting": "x",
-                "overage": "x",
-            },
-            "runs": [{"pair_id": "p", "condition": "C1", "job": "j", "jobs_dir": "d"}],
-            "plan_digest": "sha256:" + "0" * 64,
-            "rogue": True,
-        },
-        label="run-plan.json",
-    )
-    assert any("rogue" in f for f in failures)
-
-
-def test_format_strict_errors_carries_field_path_and_code() -> None:
-    try:
-        TaskEnvironmentSection.model_validate({"network_mode": 1})
-    except ValidationError as exc:
-        failures = format_strict_errors(exc, label="lbl")
-        assert failures
-        assert all(f.startswith("lbl.") for f in failures)
-        assert all("(" in f and ")" in f for f in failures)
-    else:
-        pytest.fail("expected ValidationError")
 
 
 def test_raise_strict_model_raises_harbor_suite_error() -> None:
@@ -194,38 +107,19 @@ def test_raise_strict_model_raises_harbor_suite_error() -> None:
 
 
 @pytest.mark.usefixtures("synthetic_harbor_root")
-def test_topology_reports_strict_failure_for_extra_environment_field(
-    tmp_path: Path,
-) -> None:
+def test_topology_reports_all_strict_section_errors(tmp_path: Path) -> None:
     suite, task = _make_suite_with_task(tmp_path)
-    task_toml = (task / "task.toml").read_text()
-    task_toml = task_toml.replace(
-        "[environment]\n",
-        "[environment]\nrogue_field = true\n",
+    path = task / "task.toml"
+    text = path.read_text().replace(
+        "[environment]\n", "[environment]\nrogue_field = true\n"
     )
-    (task / "task.toml").write_text(task_toml)
+    path.write_text(text.replace("timeout_sec = 60.0", 'timeout_sec = "slow"', 1))
     failures = validate_task_topology(suite, task)
     assert any("task.toml.environment.rogue_field" in f for f in failures)
-
-
-@pytest.mark.usefixtures("synthetic_harbor_root")
-def test_topology_reports_strict_failure_for_non_float_agent_timeout(
-    tmp_path: Path,
-) -> None:
-    suite, task = _make_suite_with_task(tmp_path)
-    task_toml = (task / "task.toml").read_text()
-    task_toml = task_toml.replace("timeout_sec = 60.0\n", 'timeout_sec = "slow"\n', 1)
-    (task / "task.toml").write_text(task_toml)
-    failures = validate_task_topology(suite, task)
     assert any("task.toml.agent.timeout_sec" in f for f in failures)
 
 
-# ---------------------------------------------------------------------------
-# harbor_suite integration: allow_apt strict bool
-# ---------------------------------------------------------------------------
-
-
-def _write_profiles(tmp_path: Path, allow_apt_value: object) -> Path:
+def _write_profiles(tmp_path: Path, **options: object) -> Path:
     path = tmp_path / "environment-profiles.toml"
     path.write_text(
         tomli_w.dumps(
@@ -235,7 +129,7 @@ def _write_profiles(tmp_path: Path, allow_apt_value: object) -> Path:
                     "p": {
                         "agent_image": "python:3.12-slim@sha256:" + "0" * 64,
                         "verifier_image": "python:3.12-slim@sha256:" + "0" * 64,
-                        "allow_apt": allow_apt_value,
+                        **options,
                     }
                 },
             }
@@ -245,49 +139,28 @@ def _write_profiles(tmp_path: Path, allow_apt_value: object) -> Path:
 
 
 def test_load_environment_profiles_accepts_real_bool(tmp_path: Path) -> None:
-    path = _write_profiles(tmp_path, True)
+    path = _write_profiles(tmp_path, allow_apt=True)
     profiles = load_environment_profiles(path)
     assert profiles["p"].allow_apt is True
 
 
-def test_load_environment_profiles_rejects_non_bool_allow_apt(tmp_path: Path) -> None:
-    path = _write_profiles(tmp_path, "true")
+@pytest.mark.parametrize("options", [{}, {"allow_apt": "true"}])
+def test_profile_requires_explicit_boolean(
+    tmp_path: Path, options: dict[str, object]
+) -> None:
+    path = _write_profiles(tmp_path, **options)
     with pytest.raises(HarborSuiteError, match="allow_apt must be a bool"):
         load_environment_profiles(path)
 
 
-def test_load_environment_profiles_rejects_missing_allow_apt(tmp_path: Path) -> None:
-    path = tmp_path / "environment-profiles.toml"
-    path.write_text(
-        tomli_w.dumps(
-            {
-                "schema_version": "1",
-                "profiles": {
-                    "p": {
-                        "agent_image": "python:3.12-slim@sha256:" + "0" * 64,
-                        "verifier_image": "python:3.12-slim@sha256:" + "0" * 64,
-                    }
-                },
-            }
-        )
-    )
-    with pytest.raises(HarborSuiteError, match="allow_apt must be a bool"):
-        load_environment_profiles(path)
-
-
-# ---------------------------------------------------------------------------
-# heldout_runner integration: strict run-plan validation before side effects
-# ---------------------------------------------------------------------------
-
-
-def _write_plan(tmp_path: Path, runs: list[dict[str, object]]) -> Path:
-    plan = {
+def _plan(runs: list[dict[str, object]]) -> dict[str, object]:
+    plan: dict[str, object] = {
         "schema_version": "3",
         "manifest_digest": "sha256:" + "a" * 64,
         "pair_count": 1,
         "budget": {
             "max_tokens": 100,
-            "max_cost_usd": 2.0,
+            "max_cost_usd": 2,
             "enforcement": "PAIR_BOUNDARY_POST_RUN",
             "missing_accounting": "INCOMPLETE",
             "overage": "INCOMPLETE",
@@ -295,26 +168,32 @@ def _write_plan(tmp_path: Path, runs: list[dict[str, object]]) -> Path:
         "runs": runs,
     }
     plan["plan_digest"] = _json_digest(plan)
+    return plan
+
+
+def _write_plan(tmp_path: Path, runs: list[dict[str, object]]) -> Path:
+    plan = _plan(runs)
     path = tmp_path / "run-plan.json"
     path.write_text(json.dumps(plan), encoding="utf-8")
     return path
 
 
-def test_heldout_cost_budget_accepts_integer_json_number(tmp_path: Path) -> None:
-    path = _write_plan(
-        tmp_path,
-        [
-            {"pair_id": "p", "condition": condition, "job": "j", "jobs_dir": "d"}
-            for condition in ("C1", "C2")
-        ],
-    )
-    value = json.loads(path.read_text(encoding="utf-8"))
-    value["budget"]["max_cost_usd"] = 2
-    value["plan_digest"] = _json_digest(value)
-
-    parsed = HeldoutRunPlan.model_validate(value)
-
-    assert parsed.budget.max_cost_usd == 2.0
+def test_plan_accepts_integer_budget_and_reports_only_invalid_fields() -> None:
+    first: dict[str, object] = {
+        "pair_id": "p",
+        "condition": "C1",
+        "job": "j",
+        "jobs_dir": "d",
+    }
+    plan = _plan([first, {**first, "condition": "C2"}])
+    assert HeldoutRunPlan.model_validate(plan).budget.max_cost_usd == 2.0
+    first["condition"] = "C3"
+    plan["rogue"] = True
+    failures = strict_model_failures(HeldoutRunPlan, plan, label="plan")
+    assert {(f.split(":", 1)[0], f.split()[-1]) for f in failures} == {
+        ("plan.runs.0.condition", "(literal_error)"),
+        ("plan.rogue", "(extra_forbidden)"),
+    }
 
 
 def test_validated_plan_rejects_run_missing_pair_id(tmp_path: Path) -> None:
@@ -322,9 +201,7 @@ def test_validated_plan_rejects_run_missing_pair_id(tmp_path: Path) -> None:
         tmp_path,
         [{"condition": "C1", "job": "j", "jobs_dir": "d"}],
     )
-    with pytest.raises(
-        HarborSuiteError, match="strict configuration validation failed"
-    ):
+    with pytest.raises(HarborSuiteError, match=r"runs\.0\.pair_id:.*missing"):
         _validated_plan(path)
 
 

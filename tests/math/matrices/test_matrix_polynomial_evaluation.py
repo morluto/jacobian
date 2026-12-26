@@ -42,9 +42,13 @@ from jacobian.math.matrices.canonical_forms._models import (
     MatrixPolynomialEvaluationResult,
 )
 from jacobian.math.matrices.canonical_forms._tools import (
+    _run_matrix_polynomial_evaluation as _evaluate,
+)
+from jacobian.math.matrices.canonical_forms._tools import (
     compute_matrix_polynomial_evaluation,
 )
 from jacobian.math.matrices.canonical_forms.operations import (
+    _admit_matrix_polynomial,
     _dense_polynomial_coefficients,
     _evaluate_polynomial,
     _HornerEvaluationMetrics,
@@ -138,16 +142,9 @@ def _polynomial(*terms: tuple[RationalInput, int]) -> RationalPolynomial:
 
 
 def _assert_admission_rejected(request: MatrixPolynomialEvaluationRequest) -> None:
-    with pytest.raises(OperationDomainValidationError):
+    with pytest.raises(OperationDomainValidationError) as error:
         compute_matrix_polynomial_evaluation(request.matrix, request.polynomial)
-
-
-def _evaluate(
-    request: MatrixPolynomialEvaluationRequest,
-) -> MatrixPolynomialEvaluationResult:
-    """Invoke the canonical native operation for a wire-shaped fixture."""
-
-    return compute_matrix_polynomial_evaluation(request.matrix, request.polynomial)
+    assert error.value.errors()[0]["type"] == "matrix.budget_exceeded"
 
 
 def _fractions(matrix: RationalMatrix) -> tuple[tuple[Fraction, ...], ...]:
@@ -932,7 +929,7 @@ def test_horner_work_boundary_is_derived_from_degree_and_matrix_order() -> None:
         matrix=identity,
         polynomial=_polynomial((1, maximum_degree)),
     )
-    assert accepted.polynomial.polynomial.terms[0].exponents == (maximum_degree,)
+    _admit_matrix_polynomial(accepted.matrix, accepted.polynomial)
 
     _assert_admission_rejected(
         MatrixPolynomialEvaluationRequest(
@@ -947,7 +944,7 @@ def test_work_admission_couples_products_to_exact_component_growth() -> None:
         matrix=_matrix((10**30,)),
         polynomial=_polynomial((1, 500)),
     )
-    assert moderate.polynomial.polynomial.terms[0].exponents == (500,)
+    _admit_matrix_polynomial(moderate.matrix, moderate.polynomial)
 
     _assert_admission_rejected(
         MatrixPolynomialEvaluationRequest(
@@ -964,7 +961,7 @@ def test_result_sensitive_admission_accepts_maximum_sparse_exponent_at_one_by_on
         matrix=_matrix((1,)),
         polynomial=_polynomial((1, 32_768)),
     )
-    assert request.polynomial.polynomial.terms[0].exponents == (32_768,)
+    _admit_matrix_polynomial(request.matrix, request.polynomial)
 
 
 def test_zero_matrix_admission_does_not_combine_irrelevant_denominators() -> None:
@@ -973,27 +970,15 @@ def test_zero_matrix_admission_does_not_combine_irrelevant_denominators() -> Non
 
     request = MatrixPolynomialEvaluationRequest(
         matrix=_matrix((0,)),
-        polynomial=RationalPolynomial(
-            variables=("t",),
-            polynomial=SparseRationalPolynomial(
-                terms=(
-                    RationalPolynomialTerm(
-                        coefficient=_rational(1, first_denominator),
-                        exponents=(2,),
-                    ),
-                    RationalPolynomialTerm(
-                        coefficient=_rational(1, second_denominator),
-                        exponents=(1,),
-                    ),
-                )
-            ),
+        polynomial=_polynomial(
+            ((1, first_denominator), 2), ((1, second_denominator), 1)
         ),
     )
 
-    assert request.matrix.entries[0][0].num == 0
+    assert _evaluate(request).value == request.matrix
 
 
-def test_request_rejects_predicted_scalar_but_not_encoded_size() -> None:
+def test_evaluation_distinguishes_scalar_growth_from_dense_digit_work() -> None:
     denominator = 10**100
     overflowing_exponent = MAX_CANONICAL_RATIONAL_DIGITS // 100 + 1
     _assert_admission_rejected(
@@ -1003,17 +988,18 @@ def test_request_rejects_predicted_scalar_but_not_encoded_size() -> None:
         )
     )
 
-    overflowing_entry_digits = 12_000
-    huge_coefficient = (10**overflowing_entry_digits - 1) // 9
-    dense = RationalMatrix(
-        entries=tuple(tuple(_rational(1) for _ in range(32)) for _ in range(32))
-    )
+    # The carrier accepts both sizes. At order 32, two passes charge
+    # 65,536 products, so 3,800 digits fit the work limit and 12,000 do not.
+    dense = _matrix(*((1,) * 32,) * 32)
+    huge = (10**12_000 - 1) // 9
     request = MatrixPolynomialEvaluationRequest(
-        matrix=dense,
-        polynomial=_polynomial((huge_coefficient, 1)),
+        matrix=dense, polynomial=_polynomial((huge, 1))
     )
-
-    assert request.polynomial.polynomial.terms[0].coefficient.num == huge_coefficient
+    assert request.polynomial.polynomial.terms[0].coefficient.num == huge
+    with pytest.raises(OperationDomainValidationError, match="digit-work") as error:
+        _admit_matrix_polynomial(request.matrix, request.polynomial)
+    assert error.value.errors()[0]["type"] == "matrix.budget_exceeded"
+    _admit_matrix_polynomial(dense, _polynomial((10**3_799, 1)))
 
 
 def test_structurally_nilpotent_powers_are_admitted_and_evaluate_to_zero() -> None:
@@ -1226,23 +1212,8 @@ def test_request_schema_publishes_coupled_digit_work_bound() -> None:
     assert "largest decimal-digit component" in polynomial_description
     assert "predicted shifted Horner intermediate components" in polynomial_description
     assert f"{MAX_MATRIX_POLYNOMIAL_DIGIT_WORK:,}" in polynomial_description
-
-
-def _rational_polynomial(
-    *terms: tuple[RationalInput, int],
-) -> RationalPolynomial:
-    return RationalPolynomial(
-        variables=("t",),
-        polynomial=SparseRationalPolynomial(
-            terms=tuple(
-                RationalPolynomialTerm(
-                    coefficient=_rational(coefficient),
-                    exponents=(exponent,),
-                )
-                for coefficient, exponent in terms
-            )
-        ),
-    )
+    assert f"{MAX_MATRIX_POLYNOMIAL_SCALAR_PRODUCTS:,}" in polynomial_description
+    assert "order 32" in schema["properties"]["matrix"]["description"]
 
 
 def test_degree_two_admission_cross_cancels_coefficient_and_matrix_power_factors() -> (
@@ -1257,11 +1228,10 @@ def test_degree_two_admission_cross_cancels_coefficient_and_matrix_power_factors
 
     request = MatrixPolynomialEvaluationRequest(
         matrix=RationalMatrix(entries=((_rational(base_three, base_two),),)),
-        polynomial=_rational_polynomial((coefficient, 2)),
+        polynomial=_polynomial((coefficient, 2)),
     )
     result = _evaluate(request)
 
-    assert request.polynomial.polynomial.terms[0].exponents == (2,)
     assert result.value.entries[0][0].num == 1
     assert result.value.entries[0][0].den == 1
     assert result.polynomial_degree == 2
@@ -1279,7 +1249,7 @@ def test_degree_two_admission_still_rejects_uncancellable_power_growth() -> None
             matrix=RationalMatrix(
                 entries=((_rational(entry_numerator, entry_denominator),),)
             ),
-            polynomial=_rational_polynomial(
+            polynomial=_polynomial(
                 (
                     _rational(coefficient_numerator, coefficient_denominator),
                     2,
@@ -1303,7 +1273,7 @@ def test_admission_falls_back_to_dense_bound_beyond_materialization_ceiling() ->
         matrix=RationalMatrix(entries=((_rational(moderate),),)),
         polynomial=_polynomial((1, 2)),
     )
-    assert request.matrix.entries[0][0].num == moderate
+    assert _evaluate(request).value == _matrix((moderate**2,))
 
 
 def test_constant_result_work_estimates_are_not_clipped_at_the_component_cap() -> None:
@@ -1381,7 +1351,6 @@ def test_structurally_dead_powers_are_excluded_from_digit_work_estimate() -> Non
 
     result = _evaluate(request)
 
-    assert request.polynomial.polynomial.terms[0].exponents == (100,)
     assert result.polynomial_degree == 100
     assert result.matrix_multiplications == 100
     assert result.scalar_product_terms == 800
@@ -1480,7 +1449,7 @@ def test_overlapping_dead_denominators_are_charged_at_shared_entries() -> None:
     _assert_admission_rejected(
         MatrixPolynomialEvaluationRequest(
             matrix=chain,
-            polynomial=_rational_polynomial(
+            polynomial=_polynomial(
                 (_rational(1, first_denominator), 5),
                 (_rational(1, second_denominator), 4),
             ),
@@ -1492,7 +1461,7 @@ def test_overlapping_dead_denominators_are_charged_at_shared_entries() -> None:
     admitted = _evaluate(
         MatrixPolynomialEvaluationRequest(
             matrix=chain,
-            polynomial=_rational_polynomial(
+            polynomial=_polynomial(
                 (_rational(1, moderate_first), 5),
                 (_rational(1, moderate_second), 4),
             ),
@@ -1518,24 +1487,8 @@ def test_disjoint_dead_denominators_never_compound_across_entries() -> None:
     second_denominator = 11**16_325
     request = MatrixPolynomialEvaluationRequest(
         matrix=_matrix((0, 1), (0, 0)),
-        polynomial=RationalPolynomial(
-            variables=("t",),
-            polynomial=SparseRationalPolynomial(
-                terms=(
-                    RationalPolynomialTerm(
-                        coefficient=_rational(1, first_denominator),
-                        exponents=(3,),
-                    ),
-                    RationalPolynomialTerm(
-                        coefficient=_rational(1, second_denominator),
-                        exponents=(2,),
-                    ),
-                    RationalPolynomialTerm(
-                        coefficient=_rational(1),
-                        exponents=(1,),
-                    ),
-                )
-            ),
+        polynomial=_polynomial(
+            ((1, first_denominator), 3), ((1, second_denominator), 2), (1, 1)
         ),
     )
 
@@ -1563,7 +1516,7 @@ def test_mixed_overlap_of_dead_denominators_is_still_charged() -> None:
     _assert_admission_rejected(
         MatrixPolynomialEvaluationRequest(
             matrix=chain,
-            polynomial=_rational_polynomial(
+            polynomial=_polynomial(
                 (_rational(1, first_denominator), 5),
                 (_rational(1, second_denominator), 4),
                 (_rational(1), 1),
@@ -1576,7 +1529,7 @@ def test_mixed_overlap_of_dead_denominators_is_still_charged() -> None:
     admitted = _evaluate(
         MatrixPolynomialEvaluationRequest(
             matrix=chain,
-            polynomial=_rational_polynomial(
+            polynomial=_polynomial(
                 (_rational(1, moderate_first), 5),
                 (_rational(1, moderate_second), 4),
                 (_rational(1), 1),
@@ -1706,20 +1659,8 @@ def test_dead_coefficient_powers_are_classified_before_the_coefficient_lcm() -> 
     second_denominator = 11**16_325
     request = MatrixPolynomialEvaluationRequest(
         matrix=_matrix((0, 1), (0, 0)),
-        polynomial=RationalPolynomial(
-            variables=("t",),
-            polynomial=SparseRationalPolynomial(
-                terms=(
-                    RationalPolynomialTerm(
-                        coefficient=_rational(1, first_denominator),
-                        exponents=(3,),
-                    ),
-                    RationalPolynomialTerm(
-                        coefficient=_rational(1, second_denominator),
-                        exponents=(2,),
-                    ),
-                )
-            ),
+        polynomial=_polynomial(
+            ((1, first_denominator), 3), ((1, second_denominator), 2)
         ),
     )
 
@@ -1746,20 +1687,8 @@ def test_surviving_coefficient_denominators_still_demand_a_common_denominator() 
     _assert_admission_rejected(
         MatrixPolynomialEvaluationRequest(
             matrix=_matrix((1,)),
-            polynomial=RationalPolynomial(
-                variables=("t",),
-                polynomial=SparseRationalPolynomial(
-                    terms=(
-                        RationalPolynomialTerm(
-                            coefficient=_rational(1, first_denominator),
-                            exponents=(1,),
-                        ),
-                        RationalPolynomialTerm(
-                            coefficient=_rational(1, second_denominator),
-                            exponents=(0,),
-                        ),
-                    )
-                ),
+            polynomial=_polynomial(
+                ((1, first_denominator), 1), ((1, second_denominator), 0)
             ),
         )
     )
@@ -1767,20 +1696,8 @@ def test_surviving_coefficient_denominators_still_demand_a_common_denominator() 
     _assert_admission_rejected(
         MatrixPolynomialEvaluationRequest(
             matrix=_matrix((2, 0), (0, 2)),
-            polynomial=RationalPolynomial(
-                variables=("t",),
-                polynomial=SparseRationalPolynomial(
-                    terms=(
-                        RationalPolynomialTerm(
-                            coefficient=_rational(1, first_denominator),
-                            exponents=(2,),
-                        ),
-                        RationalPolynomialTerm(
-                            coefficient=_rational(1, second_denominator),
-                            exponents=(1,),
-                        ),
-                    )
-                ),
+            polynomial=_polynomial(
+                ((1, first_denominator), 2), ((1, second_denominator), 1)
             ),
         )
     )
@@ -1794,17 +1711,16 @@ def test_linear_admission_cross_cancels_rational_product_factors() -> None:
 
     request = MatrixPolynomialEvaluationRequest(
         matrix=matrix,
-        polynomial=_rational_polynomial((coefficient, 1)),
+        polynomial=_polynomial((coefficient, 1)),
     )
     result = _evaluate(request)
 
-    assert request.polynomial.polynomial.terms[0].exponents == (1,)
     assert result.value.entries[0][0].num == 1
     assert result.value.entries[0][0].den == 1
 
     cancelled_with_constant = MatrixPolynomialEvaluationRequest(
         matrix=matrix,
-        polynomial=_rational_polynomial((coefficient, 1), (_rational(5, 7), 0)),
+        polynomial=_polynomial((coefficient, 1), (_rational(5, 7), 0)),
     )
     constant_result = _evaluate(cancelled_with_constant)
 
@@ -1822,7 +1738,7 @@ def test_linear_admission_still_rejects_uncancellable_product_growth() -> None:
             matrix=RationalMatrix(
                 entries=((_rational(entry_numerator, entry_denominator),),)
             ),
-            polynomial=_rational_polynomial(
+            polynomial=_polynomial(
                 (_rational(coefficient_numerator, coefficient_denominator), 1)
             ),
         )
@@ -1837,7 +1753,7 @@ def test_linear_output_bounds_preserve_additive_cancellation() -> None:
     height = 9 * 10**32_767
     request = MatrixPolynomialEvaluationRequest(
         matrix=RationalMatrix(entries=((_rational(height),),)),
-        polynomial=_rational_polynomial((_rational(1), 1), (_rational(-height), 0)),
+        polynomial=_polynomial((_rational(1), 1), (_rational(-height), 0)),
     )
 
     result = _evaluate(request)
@@ -1856,16 +1772,6 @@ def test_linear_output_bounds_still_reject_uncancellable_additive_growth() -> No
     _assert_admission_rejected(
         MatrixPolynomialEvaluationRequest(
             matrix=RationalMatrix(entries=((_rational(height),),)),
-            polynomial=_rational_polynomial((_rational(1), 1), (_rational(height), 0)),
+            polynomial=_polynomial((_rational(1), 1), (_rational(height), 0)),
         )
     )
-
-
-def test_request_schema_publishes_coupled_degree_order_work_bound() -> None:
-    schema = MatrixPolynomialEvaluationRequest.model_json_schema()
-
-    polynomial_description = schema["properties"]["polynomial"]["description"]
-    assert "2 * degree * order^3" in polynomial_description
-    assert f"{MAX_MATRIX_POLYNOMIAL_SCALAR_PRODUCTS:,}" in polynomial_description
-    matrix_description = schema["properties"]["matrix"]["description"]
-    assert "order 32" in matrix_description

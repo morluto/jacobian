@@ -9,28 +9,39 @@ import pytest
 import sympy
 
 from jacobian._exact import CanonicalRational
-from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
+)
 from jacobian.math.graphs.values import IndexedSimpleUndirectedGraph
 from jacobian.math.matrices.chordal_psd import (
     ChordalPSDDecomposition,
     decompose_chordal_psd,
 )
 from jacobian.math.matrices.chordal_psd._tools import TOOLS
-from jacobian.math.matrices.values import RationalMatrix, rational_matrix_from_fractions
+from jacobian.math.matrices.values import RationalMatrix
 
 
 def _case(
     rows: Sequence[Sequence[int | Fraction]], edges: Sequence[tuple[int, int]]
 ) -> tuple[RationalMatrix, IndexedSimpleUndirectedGraph]:
-    return rational_matrix_from_fractions(
-        [[Fraction(x) for x in row] for row in rows]
-    ), IndexedSimpleUndirectedGraph(vertex_count=len(rows), edges=tuple(sorted(edges)))
+    values = {
+        x: CanonicalRational.from_fraction(Fraction(x))
+        for x in {v for row in rows for v in row}
+    }
+    matrix = RationalMatrix(
+        entries=tuple(tuple(values[x] for x in row) for row in rows)
+    )
+    return matrix, IndexedSimpleUndirectedGraph(
+        vertex_count=len(rows), edges=tuple(sorted(edges))
+    )
 
 
 def _check(
     matrix: RationalMatrix, graph: IndexedSimpleUndirectedGraph
 ) -> ChordalPSDDecomposition:
     result = decompose_chordal_psd(matrix, graph)
+    assert result.matrix == matrix and result.graph == graph
     n = graph.vertex_count
     total = [[Fraction(0) for _ in range(n)] for _ in range(n)]
     for term in result.terms:
@@ -99,7 +110,7 @@ def test_reject_invalid(
 ) -> None:
     with pytest.raises(OperationDomainValidationError) as error:
         decompose_chordal_psd(*_case(rows, edges))
-    assert error.value.errors()[0]["type"].endswith(code)
+    assert error.value.errors()[0]["type"] == f"matrix.chordal_psd.{code}"
 
 
 def test_native_wire_parity() -> None:
@@ -128,23 +139,21 @@ def test_sparse_path_256() -> None:
     assert len(result.terms) == n - 1
 
 
-def test_dense_clique_24() -> None:
-    n = 24
-    _check(
-        *_case(
-            [[2 if i == j else 1 for j in range(n)] for i in range(n)],
-            list(combinations(range(n), 2)),
-        )
+def _clique(n: int) -> tuple[RationalMatrix, IndexedSimpleUndirectedGraph]:
+    return _case(
+        [[1 + int(i == j) for j in range(n)] for i in range(n)],
+        list(combinations(range(n), 2)),
     )
+
+
+def test_dense_clique_24() -> None:
+    _check(*_clique(24))
 
 
 def test_output_bound() -> None:
     n = 80
-    matrix, graph = _case(
-        [[2 if i == j else 1 for j in range(n)] for i in range(n)],
-        list(combinations(range(n), 2)),
-    )
-    with pytest.raises(OperationDomainValidationError, match="total local"):
+    matrix, graph = _clique(n)
+    with pytest.raises(OperationResourceAdmissionError, match="total local"):
         decompose_chordal_psd(matrix, graph)
 
 
@@ -155,7 +164,7 @@ def test_retained_zero_matrix_counts_toward_output_bits() -> None:
     zero = CanonicalRational(num=0, den=1)
     matrix = RationalMatrix(entries=((zero,) * n,) * n)
     graph = IndexedSimpleUndirectedGraph(vertex_count=n, edges=())
-    with pytest.raises(OperationDomainValidationError, match="output bit"):
+    with pytest.raises(OperationResourceAdmissionError, match="output bit"):
         decompose_chordal_psd(matrix, graph)
 
 

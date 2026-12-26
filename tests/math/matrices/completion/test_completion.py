@@ -1,5 +1,6 @@
 """Independent exact evidence for chordal PSD completion."""
 
+import json
 from collections.abc import Sequence
 from fractions import Fraction
 from itertools import combinations, permutations
@@ -9,7 +10,10 @@ from pydantic import ValidationError
 from sympy import Matrix, Rational
 
 from jacobian._exact import CanonicalRational
-from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.catalog.models import (
+    OperationDomainValidationError,
+    OperationResourceAdmissionError,
+)
 from jacobian.math.matrices.completion import (
     ChordalPSDCompletionResult,
     CompletedChordalPSDCompletion,
@@ -22,27 +26,21 @@ from jacobian.math.matrices.completion import (
 def partial(
     rows: Sequence[Sequence[int | Fraction | None]],
 ) -> PartialSymmetricRationalMatrix:
+    entries = [
+        {
+            "row": i,
+            "column": j,
+            "value": CanonicalRational.from_fraction(Fraction(value)),
+        }
+        for i, row in enumerate(rows)
+        for j, value in enumerate(row)
+        if j >= i and value is not None
+    ]
+    edges = [(e["row"], e["column"]) for e in entries if e["row"] != e["column"]]
     return PartialSymmetricRationalMatrix.model_validate(
         {
-            "graph": {
-                "vertex_count": len(rows),
-                "edges": [
-                    [i, j]
-                    for i in range(len(rows))
-                    for j in range(i + 1, len(rows))
-                    if rows[i][j] is not None
-                ],
-            },
-            "specified_entries": [
-                {
-                    "row": i,
-                    "column": j,
-                    "value": CanonicalRational.from_fraction(Fraction(str(rows[i][j]))),
-                }
-                for i in range(len(rows))
-                for j in range(i, len(rows))
-                if rows[i][j] is not None
-            ],
+            "graph": {"vertex_count": len(rows), "edges": edges},
+            "specified_entries": entries,
         }
     )
 
@@ -117,7 +115,9 @@ def test_singular_separator_all_axis_permutations() -> None:
     ],
 )
 def test_degenerate_and_obstructed_patterns(rows: list[list[int | None]]) -> None:
-    result = complete_chordal_psd(partial(rows))
+    source = partial(rows)
+    result = complete_chordal_psd(source)
+    assert result.matrix == source
     if isinstance(result.outcome, CompletedChordalPSDCompletion):
         exact(result)
     else:
@@ -126,26 +126,19 @@ def test_degenerate_and_obstructed_patterns(rows: list[list[int | None]]) -> Non
         assert obstruction.is_positive_semidefinite is False
 
 
-def test_result_schema_rejects_completed_without_completion() -> None:
-    payload = {
-        "matrix": partial([[1]]).model_dump(mode="json"),
-        "outcome": {"status": "COMPLETED"},
-    }
-    with pytest.raises(ValidationError):
-        ChordalPSDCompletionResult.model_validate(payload)
-
-
-def test_outcome_discriminator_is_required_in_schema() -> None:
-    completed = CompletedChordalPSDCompletion.model_json_schema()
-    infeasible = InfeasibleChordalPSDCompletion.model_json_schema()
-    assert "status" in completed.get("required", [])
-    assert "status" in infeasible.get("required", [])
-    payload = {
-        "matrix": partial([[1]]).model_dump(mode="json"),
-        "outcome": {"completion": partial([[1]]).model_dump(mode="json")},
-    }
-    with pytest.raises(ValidationError):
-        ChordalPSDCompletionResult.model_validate(payload)
+def test_result_requires_discriminator_and_completion() -> None:
+    for model in (CompletedChordalPSDCompletion, InfeasibleChordalPSDCompletion):
+        assert "status" in model.model_json_schema()["required"]
+    payload = complete_chordal_psd(partial([[1]])).model_dump(mode="json")
+    for key, code in (("completion", "missing"), ("status", "union_tag_not_found")):
+        malformed = {**payload, "outcome": payload["outcome"].copy()}
+        del malformed["outcome"][key]
+        with pytest.raises(ValidationError) as exc:
+            ChordalPSDCompletionResult.model_validate_json(
+                json.dumps(malformed), strict=True
+            )
+        (error,) = exc.value.errors()
+        assert error["type"] == code
 
 
 def test_authored_obstruction_must_be_a_specified_clique() -> None:
@@ -183,8 +176,16 @@ def test_structural_pattern_rejects_malformed_source(mutation: str) -> None:
         payload["specified_entries"].append(payload["specified_entries"][0])
     else:
         payload["elimination_ordering"] = [0, 1]
-    with pytest.raises(ValidationError):
-        PartialSymmetricRationalMatrix.model_validate(payload)
+    with pytest.raises(ValidationError) as exc:
+        PartialSymmetricRationalMatrix.model_validate_json(
+            json.dumps(payload), strict=True
+        )
+    (error,) = exc.value.errors()
+    if mutation == "ordering":
+        assert error["loc"] == ("elimination_ordering",)
+        assert error["type"] == "extra_forbidden"
+    else:
+        assert "row-major" in error["msg"]
 
 
 def test_useful_sparse_path_scale() -> None:
@@ -208,7 +209,7 @@ def test_useful_sparse_path_scale() -> None:
 def test_excessive_dense_output_rejected_before_expansion() -> None:
     n = 257
     source = partial([[1 if i == j else None for j in range(n)] for i in range(n)])
-    with pytest.raises(OperationDomainValidationError, match="output entries"):
+    with pytest.raises(OperationResourceAdmissionError, match="output entries"):
         complete_chordal_psd(source)
 
 
@@ -247,7 +248,7 @@ def test_independent_diagonal_denominators_do_not_accumulate() -> None:
 
 def test_coupled_rational_growth_rejection() -> None:
     large = 10**3000
-    with pytest.raises(OperationDomainValidationError, match="bit budget"):
+    with pytest.raises(OperationResourceAdmissionError, match="bit budget"):
         complete_chordal_psd(
             partial([[large, 1, None], [1, large, 1], [None, 1, large]])
         )

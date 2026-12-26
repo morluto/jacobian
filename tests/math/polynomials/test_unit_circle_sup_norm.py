@@ -117,6 +117,7 @@ def _horner_descending(descending: tuple[int, ...], value: Fraction) -> Fraction
 @pytest.mark.parametrize(
     ("coefficients", "expected"),
     [
+        ({}, Fraction(0)),
         ({0: (1, 0)}, Fraction(1)),
         ({1: (1, 0)}, Fraction(1)),
         ({2: (1, 0)}, Fraction(1)),
@@ -139,19 +140,11 @@ def test_known_sup_norm_squared_values(
         Fraction(*result.sup_norm_enclosure.upper.as_integer_ratio()) ** 2 >= expected
     )
 
-
-def test_zero_polynomial_has_zero_sup_norm() -> None:
-    result = _result({})
-
-    assert _exact(result) == 0
-    assert result.degree == 0
-    assert result.critical_points == ()
-
-
-def test_constant_modulus_is_a_full_circle_maximizer_set() -> None:
-    for coefficients in ({0: (1, 0)}, {1: (1, 0)}, {2: (1, 0)}, {}):
-        result = _result(coefficients)
+    if len(coefficients) <= 1:
         assert result.maximizing_status == "FULL_CIRCLE"
+        assert result.critical_points == ()
+    if not coefficients:
+        assert result.degree == 0
 
 
 def test_endpoint_minus_one_is_the_unique_maximizer_for_one_minus_z() -> None:
@@ -173,22 +166,19 @@ def test_isolated_critical_maximizer_is_reported_with_zero_rank() -> None:
     assert all(not point.is_maximizer for point in result.critical_points[1:])
 
 
-def test_defining_identity_replays_the_transformed_rational_function() -> None:
-    coefficients = {0: (1, 0), 1: (1, 0)}
-    result = _result(coefficients)
-
-    ascending = tuple(
-        Fraction(*value.as_integer_ratio())
-        for value in reversed(result.transformed_numerator)
+@pytest.mark.parametrize("sign", [1, -1])
+def test_defining_identity_at_real_critical_point(sign: int) -> None:
+    result = _result({0: (1, 0), 1: (sign, 0)})
+    (point,) = result.critical_points
+    assert point.parameter.interval_type == "SINGLETON"
+    t = point.parameter.lower.as_fraction()
+    assert t == 0
+    ascending = tuple(value.as_fraction() for value in result.transformed_numerator)
+    value = (
+        _evaluate_transformed(ascending, t) / (1 + t * t) ** result.denominator_exponent
     )
-    exponent = result.denominator_exponent
-    for point in result.critical_points:
-        if point.parameter.interval_type != "SINGLETON":
-            continue
-        t = Fraction(*point.parameter.lower.as_integer_ratio())
-        value = _evaluate_transformed(ascending, t) / (1 + t * t) ** exponent
-        assert Fraction(*point.value.lower.as_integer_ratio()) <= value
-        assert value <= Fraction(*point.value.upper.as_integer_ratio())
+    assert value == (1 + sign) ** 2
+    assert point.value.lower.as_fraction() <= value <= point.value.upper.as_fraction()
 
 
 def test_critical_ledger_brackets_a_dense_grid_lower_bound() -> None:
@@ -219,18 +209,11 @@ def test_critical_ledger_brackets_a_dense_grid_lower_bound() -> None:
     derivative_roots = len(result.critical_points)
     assert 0 < derivative_roots <= 2 * result.degree + 1
 
-
-def test_enclosure_is_consistent_with_the_square_root_certificate() -> None:
-    result = _result({0: (1, 0), 1: (1, 0), 2: (-1, 0), 3: (1, 0)})
-
-    root_lower = Fraction(*result.sup_norm_enclosure.lower.as_integer_ratio())
-    root_upper = Fraction(*result.sup_norm_enclosure.upper.as_integer_ratio())
-    square_lower = Fraction(*result.sup_norm_squared_enclosure.lower.as_integer_ratio())
-    square_upper = Fraction(*result.sup_norm_squared_enclosure.upper.as_integer_ratio())
-
+    root_lower = result.sup_norm_enclosure.lower.as_fraction()
+    root_upper = result.sup_norm_enclosure.upper.as_fraction()
     assert root_lower >= 0
-    assert root_lower**2 <= square_lower
-    assert root_upper**2 >= square_upper
+    assert root_lower**2 <= lower
+    assert root_upper**2 >= upper
 
 
 def test_native_and_catalog_paths_agree() -> None:
@@ -285,24 +268,16 @@ def test_native_boundary_rejects_a_forged_degree_above_the_envelope() -> None:
 
 
 def test_duplicate_exponents_are_rejected() -> None:
-    payload = _payload({1: (1, 0), 0: (1, 0)})
-    payload["polynomial"]["terms"] = [  # type: ignore[index]
-        {
-            "coefficient": {
-                "real": {"num": "1", "den": "1"},
-                "imaginary": {"num": "0", "den": "1"},
-            },
-            "exponent": 1,
+    term = {
+        "coefficient": {
+            "real": {"num": "1", "den": "1"},
+            "imaginary": {"num": "0", "den": "1"},
         },
-        {
-            "coefficient": {
-                "real": {"num": "1", "den": "1"},
-                "imaginary": {"num": "0", "den": "1"},
-            },
-            "exponent": 1,
-        },
-    ]
-
+        "exponent": 1,
+    }
+    payload = {
+        "polynomial": {"domain": "QQ(i)", "variable": "z", "terms": [term, term]}
+    }
     with pytest.raises(ValidationError):
         UnitCircleSupNormSquaredRequest.model_validate_json(json.dumps(payload))
 
@@ -713,7 +688,7 @@ def test_flint_resultant_matches_an_independent_sylvester_determinant() -> None:
     y = sympy.Symbol("y")
     derivative = sympy.Poly(t**2 - t + 1, t, domain=sympy.QQ)
     numerator = [Fraction(2), Fraction(-1), Fraction(3)]
-    got, factors = _flint_resultant_and_factors(derivative, numerator, 1, t)
+    got, factors = _flint_resultant_and_factors(derivative, numerator, 1)
 
     left = derivative.all_coeffs()
     level = sympy.Poly(

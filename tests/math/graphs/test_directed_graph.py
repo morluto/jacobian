@@ -26,6 +26,10 @@ from jacobian.math.graphs.directed._models import (
     StronglyConnectedComponentsRequest,
     StronglyConnectedComponentsResult,
 )
+from jacobian.math.graphs.directed._tools import _acyclic_order as _run_acyclic_order
+from jacobian.math.graphs.directed._tools import _components as _run_components
+from jacobian.math.graphs.directed._tools import _condensation as _run_condensation
+from jacobian.math.graphs.directed._tools import _reachability as _run_reachability
 from jacobian.math.graphs.directed.operations import (
     acyclic_order,
     condensation,
@@ -42,24 +46,6 @@ from jacobian.math.graphs.directed.operations import (
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _run_reachability(request: ReachabilityRequest) -> ReachabilityResult:
-    return reachability(request.graph, request.source)
-
-
-def _run_components(
-    request: StronglyConnectedComponentsRequest,
-) -> StronglyConnectedComponentsResult:
-    return strongly_connected_components(request.graph)
-
-
-def _run_condensation(request: CondensationRequest) -> CondensationResult:
-    return condensation(request.graph)
-
-
-def _run_acyclic_order(request: AcyclicOrderRequest) -> AcyclicOrderResult:
-    return acyclic_order(request.graph)
 
 
 def _reachability(graph: dict[str, object], source: int) -> ReachabilityResult:

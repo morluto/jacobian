@@ -66,6 +66,7 @@ def test_power_producer_word_composes_with_serialized_reverse_consumer() -> None
     # Review thread: reversing the canonical result of a maximal power failed
     # only because the shared word request applied the 32-letter source bound.
     power = power_word(word("c"), 64).power
+    assert power.letters == ("c",) * 64
     assert compare_words(power, power).comparison == 0
     round_trip = FreeAlgebraWord.model_validate_json(power.model_dump_json())
     assert round_trip.length == 64
@@ -81,7 +82,6 @@ def test_power_zero_and_bounded_output() -> None:
     zero = power_word(value, 0)
     assert zero.power.is_unit
     assert zero.degree_multiplication == (2, 0, 0)
-    assert power_word(word("c"), 64).power.letters == ("c",) * 64
     with pytest.raises(OperationResourceAdmissionError) as error:
         power_word(value, 33)
     assert error.value.errors()[0]["type"] == "free_algebra.word_power_output_length"
@@ -107,8 +107,9 @@ def test_growing_operations_keep_32_letter_source_bound() -> None:
 
 def test_reverse_is_involution_and_anti_homomorphism() -> None:
     samples = [word(), word("a"), word("a", "b"), word("c", "a", "b")]
-    for a, b in itertools.product(samples, repeat=2):
+    for a in samples:
         assert reverse_word(reverse_word(a).reverse).reverse == a
+    for a, b in itertools.product(samples, repeat=2):
         reverse_product = reverse_word(concatenate_words(a, b).product).reverse
         reversed_factors = concatenate_words(
             reverse_word(b).reverse, reverse_word(a).reverse
@@ -124,72 +125,58 @@ def test_degree_lex_comparison_uses_axis_rank_and_reports_witness() -> None:
         for letters in itertools.product(alphabet, repeat=degree)
     ]
 
-    def key(value: FreeAlgebraWord) -> tuple[int, tuple[int, ...]]:
-        return (
-            len(value.letters),
-            tuple(alphabet.index(letter) for letter in value.letters),
-        )
-
-    for left, right in itertools.product(values, repeat=2):
+    # Generation order already follows degree, then the declared alphabet.
+    for (i, left), (j, right) in itertools.product(enumerate(values), repeat=2):
         result = compare_words(left, right)
-        expected = (key(left) > key(right)) - (key(left) < key(right))
-        assert result.comparison == expected
-        assert result.degree_comparison == (
-            (len(left.letters) > len(right.letters))
-            - (len(left.letters) < len(right.letters))
+        assert result.comparison == (i > j) - (i < j)
+        assert result.degree_comparison == (left.length > right.length) - (
+            left.length < right.length
         )
-        differing = next(
-            (
-                i
-                for i, (a, b) in enumerate(
-                    zip(left.letters, right.letters, strict=False)
-                )
-                if a != b
-            ),
-            None,
-        )
-        assert result.first_differing_position == differing
-        if differing is None:
-            assert result.left_generator_rank is None
-            assert result.right_generator_rank is None
+        k = result.first_differing_position
+        if k is None:
+            common = min(left.length, right.length)
+            assert left.letters[:common] == right.letters[:common]
+            assert result.left_generator_rank is result.right_generator_rank is None
+            assert result.generator_order_comparison == 0
         else:
-            assert result.left_generator_rank == alphabet.index(left.letters[differing])
-            assert result.right_generator_rank == alphabet.index(
-                right.letters[differing]
-            )
+            assert left.letters[:k] == right.letters[:k]
+            a, b = alphabet.index(left.letters[k]), alphabet.index(right.letters[k])
+            assert a != b
+            assert (result.left_generator_rank, result.right_generator_rank) == (a, b)
+            assert result.generator_order_comparison == (1 if a > b else -1)
 
 
 def test_prefix_suffix_families_include_endpoints_and_reconstruct() -> None:
     source = word("a", "b", "a")
-    prefixes = word_prefixes(source)
-    suffixes = word_suffixes(source)
-    assert len(prefixes.splits) == len(source.letters) + 1
-    assert len(suffixes.splits) == len(source.letters) + 1
-    assert prefixes.splits[0].prefix_letters == ()
-    assert prefixes.splits[-1].prefix_letters == source.letters
-    assert suffixes.splits[0].suffix_letters == source.letters
-    assert suffixes.splits[-1].suffix_letters == ()
-    for split in prefixes.splits:
-        assert split.prefix_letters + split.completing_suffix_letters == source.letters
-    for suffix_split in suffixes.splits:
-        assert (
-            suffix_split.completing_prefix_letters + suffix_split.suffix_letters
-            == source.letters
-        )
+    cuts = [
+        ((), ("a", "b", "a")),
+        (("a",), ("b", "a")),
+        (("a", "b"), ("a",)),
+        (("a", "b", "a"), ()),
+    ]
+    assert [
+        (s.prefix_letters, s.completing_suffix_letters)
+        for s in word_prefixes(source).splits
+    ] == cuts
+    assert [
+        (s.completing_prefix_letters, s.suffix_letters)
+        for s in word_suffixes(source).splits
+    ] == cuts
 
 
 def test_factors_are_distinct_and_include_all_occurrence_positions() -> None:
-    source = word("a", "b", "a", "a")
-    actual = {item.letters: item.positions for item in word_factors(source).factors}
-    expected: dict[tuple[str, ...], list[int]] = {}
-    for start in range(len(source.letters) + 1):
-        for end in range(start, len(source.letters) + 1):
-            expected.setdefault(source.letters[start:end], []).append(start)
-    assert actual == {
-        factor: tuple(positions) for factor, positions in expected.items()
-    }
-    assert len(actual) == len(set(actual))
-    assert actual[()] == tuple(range(len(source.letters) + 1))
+    factors = word_factors(word("a", "b", "a", "a")).factors
+    assert sorted((f.letters, f.positions) for f in factors) == [
+        ((), (0, 1, 2, 3, 4)),
+        (("a",), (0, 2, 3)),
+        (("a", "a"), (2,)),
+        (("a", "b"), (0,)),
+        (("a", "b", "a"), (0,)),
+        (("a", "b", "a", "a"), (0,)),
+        (("b",), (1,)),
+        (("b", "a"), (1,)),
+        (("b", "a", "a"), (1,)),
+    ]
 
 
 def _brute_force_ambiguities(
@@ -267,24 +254,15 @@ def test_overlaps_match_independent_common_word_oracle_and_contexts() -> None:
                 common[witness.right_offset : witness.right_offset + len(right.letters)]
                 == right.letters
             )
+        assert len(actual) == len(result.witnesses)
         assert actual == _brute_force_ambiguities(left_letters, right_letters)
 
 
-def test_overlap_admits_maximum_candidate_and_inclusion_cases() -> None:
-    alphabet = ("a", "b")
-    left = word("a", "b", alphabet=alphabet)
-    right = word("b", "a", alphabet=alphabet)
-    overlap = word_overlaps(left, right).witnesses
-    assert any(w.common_word.letters == ("a", "b", "a") for w in overlap)
-    outer = word("a", "b", "a", alphabet=alphabet)
-    inner = word("b", alphabet=alphabet)
-    assert any(w.kind == "INCLUSION" for w in word_overlaps(outer, inner).witnesses)
-    long = word(*(tuple("a" for _ in range(32))), alphabet=alphabet)
-    assert len(word_overlaps(long, long).witnesses) == 62
-    assert (
-        max(len(w.common_word.letters) for w in word_overlaps(long, long).witnesses)
-        == 63
-    )
+def test_overlap_admits_maximum_candidate_count() -> None:
+    long = word(*("a",) * 32, alphabet=("a", "b"))
+    witnesses = word_overlaps(long, long).witnesses
+    assert len(witnesses) == 62
+    assert max(w.common_word.length for w in witnesses) == 63
 
 
 def test_substitution_transports_every_source_occurrence_including_empty_images() -> (

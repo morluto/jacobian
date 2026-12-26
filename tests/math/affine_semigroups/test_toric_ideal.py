@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import deque
 from fractions import Fraction
-from itertools import product
+from itertools import combinations, combinations_with_replacement, product
 
 import pytest
 from pydantic import ValidationError
@@ -57,39 +57,19 @@ def test_toric_ideal_uses_the_labelled_axis_and_exact_graver_binomials() -> None
         (((1, 1, 0), Fraction(1)), ((0, 0, 1), Fraction(-1))),
         (((2, 0, 0), Fraction(1)), ((0, 0, 1), Fraction(-1))),
     )
-    for generator in ideal.generators:
-        weighted_degrees = {
-            sum(
-                weight * exponent
-                for weight, exponent in zip((1, 1, 2), term.exponents, strict=True)
-            )
-            for term in generator.polynomial.terms
-        }
-        assert len(weighted_degrees) == 1
 
 
 def test_toric_ideal_admits_pivot_bounded_five_generator_kernel() -> None:
-    weights = (1, 1, 1, 1, 2)
-    ideal = toric_ideal(_configuration(weights))
+    ideal = toric_ideal(_configuration((1, 1, 1, 1, 2)))
+    # Six swaps of equal weights and ten ways to make the last weight.
+    units = [tuple(int(i == j) for i in range(5)) for j in range(5)]
+    pairs = set(combinations(units[:4], 2))
+    for i, j in combinations_with_replacement(range(4), 2):
+        square = tuple(int(k == i) + int(k == j) for k in range(5))
+        pairs.add((square, units[4]))
+    expected = {((a, Fraction(1)), (b, Fraction(-1))) for a, b in pairs}
     assert len(ideal.generators) == 16
-    for generator in ideal.generators:
-        degrees = {
-            sum(
-                weight * exponent
-                for weight, exponent in zip(weights, term.exponents, strict=True)
-            )
-            for term in generator.polynomial.terms
-        }
-        assert len(degrees) <= 1
-
-
-def test_toric_ideal_composes_with_polynomial_groebner_operation() -> None:
-    ideal = toric_ideal(_configuration((1, 1, 2), ("u", "v", "w")))
-
-    basis = groebner_basis(ideal, "lex")
-
-    assert basis.basis.variables == ideal.variables
-    assert verify_groebner_basis(basis)
+    assert set(_exponent_coefficients(ideal)) == expected
 
 
 def test_graver_moves_connect_every_tiny_admitted_fiber() -> None:
@@ -202,9 +182,9 @@ def test_domain_limits_and_polynomial_axis_are_explicit() -> None:
 
 
 def test_toric_ideal_admits_the_textbook_three_weight_configuration() -> None:
-    ideal = toric_ideal(_configuration((1, 2, 3)))
+    ideal = toric_ideal(_configuration((1, 2, 3), ("u", "v", "w")))
 
-    assert ideal.variables == ("x1", "x2", "x3")
+    assert ideal.variables == ("u", "v", "w")
     # One binomial per independently verified Graver vector of [1 2 3]
     # (see tests/math/affine_semigroups/test_graver_basis.py), in sorted order.
     assert _exponent_coefficients(ideal) == (
@@ -214,16 +194,10 @@ def test_toric_ideal_admits_the_textbook_three_weight_configuration() -> None:
         (((2, 0, 0), Fraction(1)), ((0, 1, 0), Fraction(-1))),
         (((3, 0, 0), Fraction(1)), ((0, 0, 1), Fraction(-1))),
     )
-    for generator in ideal.generators:
-        weighted_degrees = {
-            sum(
-                weight * exponent
-                for weight, exponent in zip((1, 2, 3), term.exponents, strict=True)
-            )
-            for term in generator.polynomial.terms
-        }
-        assert len(weighted_degrees) == 1
-    assert verify_groebner_basis(groebner_basis(ideal, "lex"))
+    basis = groebner_basis(ideal, "lex")
+    assert basis.ideal == ideal
+    assert basis.basis.variables == ideal.variables
+    assert verify_groebner_basis(basis)
 
 
 def test_candidate_work_envelope_rejects_before_graver_enumeration(

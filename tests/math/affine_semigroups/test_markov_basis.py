@@ -1,6 +1,5 @@
 import json
 from fractions import Fraction
-from itertools import product
 
 from jacobian._exact import CanonicalRational
 from jacobian.math.affine_semigroups import (
@@ -42,28 +41,13 @@ def test_returned_moves_connect_every_small_materialized_fiber() -> None:
     moves = markov_basis(configuration).moves
     for target in range(16):
         graph = fiber_graph(semigroup, (target,), moves)
-        assert len(graph.components) <= 1
-        assert all(
-            sum(
-                weight * count
-                for weight, count in zip((1, 2, 3), factorization, strict=True)
-            )
-            == target
-            for factorization in graph.vertices
-        )
-
-
-def test_markov_moves_match_independent_complete_fiber_graphs() -> None:
-    moves = markov_basis(_configuration((1, 2, 3))).moves
-    vectors = tuple(product(range(16), repeat=3))
-    for target in range(16):
         fiber = {
-            vector
-            for vector in vectors
-            if vector[0] + 2 * vector[1] + 3 * vector[2] == target
+            (target - 2 * b - 3 * c, b, c)
+            for c in range(target // 3 + 1)
+            for b in range((target - 3 * c) // 2 + 1)
         }
-        if not fiber:
-            continue
+        assert graph.vertices == tuple(sorted(fiber))
+        assert graph.components == (tuple(range(len(fiber))),)
         reached = {min(fiber)}
         frontier = list(reached)
         while frontier:
@@ -92,4 +76,4 @@ def test_markov_operation_example_round_trips_through_serialization() -> None:
     result = tool.run(request)
     restored = tool.result_type.model_validate_json(result.model_dump_json())
     assert restored == result
-    assert restored.moves == markov_basis(_configuration((1, 2, 3))).moves
+    assert restored == markov_basis(_configuration((1, 2, 3)))

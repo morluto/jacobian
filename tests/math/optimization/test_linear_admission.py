@@ -78,29 +78,15 @@ def test_exhaustive_work_estimate_does_not_prevent_short_certificate() -> None:
     assert result.primal_objective.as_fraction().as_integer_ratio() == (6, 7)
 
 
-def test_exact_backend_rejects_excessive_combinatorial_state_before_launch() -> None:
-    with pytest.raises(OperationResourceAdmissionError) as caught:
-        linear_program(_dense_program(24, 12))
-    assert caught.value.errors()[0]["type"] == (
-        "optimization.linear.backend_state_bound"
-    )
-    assert "backend_state_estimate=" in str(caught.value)
-
-
 def test_trivial_contradiction_precedes_backend_state_admission(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    n, m = 24, 12
-    program = StandardFormRationalLinearProgram.model_validate_json(
-        json.dumps(
-            {
-                "variables": [f"x{i}" for i in range(n)],
-                "objective": [q(1)] * n,
-                "coefficients": [[q(1)] * n, *([[q(0)] * n] * (m - 1))],
-                "rhs": [q(1)] * m,
-            }
-        )
-    )
+    # Keep the over-budget connected component intact when adding 0 = 1.
+    dense = _dense_program(24, 12)
+    payload = dense.model_dump(mode="json")
+    payload["coefficients"].append([q(0)] * 24)
+    payload["rhs"].append(q(1))
+    program = StandardFormRationalLinearProgram.model_validate_json(json.dumps(payload))
 
     def unexpected(*args: object, **kwargs: object) -> None:
         pytest.fail("a trivial contradiction must not launch PPL")
@@ -110,6 +96,13 @@ def test_trivial_contradiction_precedes_backend_state_admission(
         "solve_standard_form_process",
         unexpected,
     )
+    monkeypatch.setattr(
+        linear_operations, "solve_standard_form_batch_process", unexpected
+    )
+    with pytest.raises(OperationResourceAdmissionError) as caught:
+        linear_program(dense)
+    assert caught.value.errors()[0]["type"] == "optimization.linear.backend_state_bound"
+    assert "backend_state_estimate=" in str(caught.value)
     result = linear_program(program)
     assert result.status == "INFEASIBLE"
     assert result.farkas_candidate is not None
@@ -260,5 +253,4 @@ def test_infeasible_component_overrides_unbounded_component() -> None:
     assert result.status == "INFEASIBLE"
     assert result.farkas_candidate is not None
     y = [v.as_fraction() for v in result.farkas_candidate]
-    assert -y[1] < 0
-    assert y[0] >= 0 and -y[0] >= 0 and y[1] >= 0
+    assert y[0] == 0 and y[1] > 0

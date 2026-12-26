@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 
 import pytest
-import sympy
 from pydantic import ValidationError
 from tests.error_assertions import error_code
 
@@ -20,83 +19,72 @@ from jacobian.math.matrices._tools import (
 )
 
 
-def _matrix(entries: list[list[int]]) -> list[list[CanonicalRational]]:
-    return [
-        [CanonicalRational.from_integer_ratio(e, 1) for e in row] for row in entries
-    ]
-
-
-def _rhs(*values: int) -> list[CanonicalRational]:
-    return [CanonicalRational.from_integer_ratio(v, 1) for v in values]
-
-
-def _system_matrices(
-    request: RationalLinearSolveRequest,
-) -> tuple[sympy.Matrix, sympy.Matrix]:
-    coefficients = sympy.Matrix(
-        [
-            [sympy.Rational(entry.num, entry.den) for entry in row]
-            for row in request.matrix.entries
-        ]
-    )
-    rhs = sympy.Matrix([sympy.Rational(entry.num, entry.den) for entry in request.rhs])
-    return coefficients, rhs
-
-
-def test_unique_solution() -> None:
-    """A nonsingular system returns a UNIQUE outcome with a solution."""
-    request = RationalLinearSolveRequest.model_validate(
-        {
-            "matrix": {"entries": _matrix([[1, 0], [0, 1]])},
-            "rhs": _rhs(2, 3),
-        }
-    )
+def _check_solution(
+    request: RationalLinearSolveRequest, outcome: str, expected: tuple[int, ...] | None
+) -> None:
     result = compute_rational_linear_solve(request)
-    assert result.outcome == "UNIQUE"
-    assert result.solution is not None
-    assert tuple((value.num, value.den) for value in result.solution) == (
-        (2, 1),
-        (3, 1),
-    )
+    assert result.matrix == request.matrix
+    assert result.rhs == request.rhs
+    assert result.outcome == outcome
     assert result.convention == "LINEAR_SYSTEM_CLASSIFICATION_OVER_QQ"
-    coefficients, rhs = _system_matrices(request)
-    solution = sympy.Matrix(
-        [sympy.Rational(value.num, value.den) for value in result.solution]
+    if expected is None:
+        assert result.solution is None
+    else:
+        assert result.solution is not None
+        assert tuple(value.as_fraction() for value in result.solution) == expected
+        for row, bound in zip(request.matrix.entries, request.rhs, strict=True):
+            assert (
+                sum(a.as_fraction() * x for a, x in zip(row, expected, strict=True))
+                == bound.as_fraction()
+            )
+    assert (
+        RationalLinearSolveResult.model_validate_json(
+            result.model_dump_json(), strict=True
+        )
+        == result
     )
-    assert coefficients * solution == rhs
-    assert coefficients.rank() == coefficients.row_join(rhs).rank() == coefficients.cols
 
 
-def test_inconsistent_system_returns_typed_outcome() -> None:
-    """An inconsistent system returns INCONSISTENT, not a ValueError."""
+@pytest.mark.parametrize(
+    "rows,rhs,outcome,expected",
+    [
+        (((1, 0), (0, 1)), (2, 3), "UNIQUE", (2, 3)),
+        (((1, 1), (1, 1)), (0, 1), "INCONSISTENT", None),
+        (((1, 1), (1, 1)), (1, 1), "NON_UNIQUE", None),
+        (((1, 2, 3), (4, 5, 6), (7, 8, 9)), (1, 1, 1), "NON_UNIQUE", None),
+    ],
+)
+def test_square_system_outcomes(
+    rows: tuple[tuple[int, ...], ...],
+    rhs: tuple[int, ...],
+    outcome: str,
+    expected: tuple[int, ...] | None,
+) -> None:
+    def vector(values: tuple[int, ...]) -> tuple[CanonicalRational, ...]:
+        return tuple(CanonicalRational.from_integer_ratio(v, 1) for v in values)
+
     request = RationalLinearSolveRequest.model_validate(
-        {
-            "matrix": {"entries": _matrix([[1, 1], [1, 1]])},
-            "rhs": _rhs(0, 1),
-        }
+        {"matrix": {"entries": tuple(map(vector, rows))}, "rhs": vector(rhs)}
     )
-    result = compute_rational_linear_solve(request)
-    assert result.outcome == "INCONSISTENT"
-    assert result.solution is None
-    assert result.convention == "LINEAR_SYSTEM_CLASSIFICATION_OVER_QQ"
-    coefficients, rhs = _system_matrices(request)
-    assert coefficients.rank() < coefficients.row_join(rhs).rank()
+    _check_solution(request, outcome, expected)
 
 
-def test_non_unique_system_returns_typed_outcome() -> None:
-    """A non-unique system returns NON_UNIQUE, not a ValueError."""
-    request = RationalLinearSolveRequest.model_validate(
-        {
-            "matrix": {"entries": _matrix([[1, 1], [1, 1]])},
-            "rhs": _rhs(1, 1),
-        }
+def test_fractional_system_from_json() -> None:
+    request = RationalLinearSolveRequest.model_validate_json(
+        json.dumps(
+            {
+                "matrix": {
+                    "entries": [
+                        [{"num": "1", "den": "2"}, {"num": "0", "den": "1"}],
+                        [{"num": "0", "den": "1"}, {"num": "1", "den": "3"}],
+                    ]
+                },
+                "rhs": [{"num": "1", "den": "2"}, {"num": "-5", "den": "3"}],
+            }
+        ),
+        strict=True,
     )
-    result = compute_rational_linear_solve(request)
-    assert result.outcome == "NON_UNIQUE"
-    assert result.solution is None
-    assert result.convention == "LINEAR_SYSTEM_CLASSIFICATION_OVER_QQ"
-    coefficients, rhs = _system_matrices(request)
-    assert coefficients.rank() == coefficients.row_join(rhs).rank() < coefficients.cols
+    _check_solution(request, "UNIQUE", (1, -5))
 
 
 def test_singular_inverse_rejected_by_the_exact_kernel() -> None:
@@ -113,61 +101,6 @@ def test_singular_inverse_rejected_by_the_exact_kernel() -> None:
     assert error_code(exc_info.value) == "matrix.singular_matrix"
 
 
-def test_results_retain_their_source_system() -> None:
-    """Every outcome retains the exact coefficient matrix and right-hand side."""
-
-    cases = (
-        (_matrix([[1, 0], [0, 1]]), _rhs(2, 3), "UNIQUE"),
-        (_matrix([[1, 1], [1, 1]]), _rhs(0, 1), "INCONSISTENT"),
-        (_matrix([[1, 1], [1, 1]]), _rhs(1, 1), "NON_UNIQUE"),
-    )
-    for entries, rhs, outcome in cases:
-        request = RationalLinearSolveRequest.model_validate(
-            {"matrix": {"entries": entries}, "rhs": rhs}
-        )
-        result = compute_rational_linear_solve(request)
-        assert result.outcome == outcome
-        assert result.matrix == request.matrix
-        assert result.rhs == request.rhs
-        assert (
-            RationalLinearSolveResult.model_validate_json(result.model_dump_json())
-            == result
-        )
-
-
-def test_serialized_results_round_trip_through_the_wire_shape() -> None:
-    """Producer output validates through a JSON round trip on every outcome."""
-
-    requests = (
-        RationalLinearSolveRequest.model_validate_json(
-            json.dumps(
-                {
-                    "matrix": {
-                        "entries": [
-                            [{"num": "1", "den": "2"}, {"num": "0", "den": "1"}],
-                            [{"num": "0", "den": "1"}, {"num": "1", "den": "3"}],
-                        ]
-                    },
-                    "rhs": [{"num": "1", "den": "2"}, {"num": "-5", "den": "3"}],
-                }
-            )
-        ),
-        RationalLinearSolveRequest.model_validate(
-            {
-                "matrix": {"entries": _matrix([[1, 2, 3], [4, 5, 6], [7, 8, 9]])},
-                "rhs": _rhs(1, 1, 1),
-            }
-        ),
-    )
-    for request in requests:
-        result = compute_rational_linear_solve(request)
-        restored = RationalLinearSolveResult.model_validate_json(
-            result.model_dump_json()
-        )
-        assert restored == result
-        assert restored.convention == "LINEAR_SYSTEM_CLASSIFICATION_OVER_QQ"
-
-
 def test_result_rejects_source_shape_mismatch() -> None:
     non_square = json.dumps(
         {
@@ -176,5 +109,6 @@ def test_result_rejects_source_shape_mismatch() -> None:
             "outcome": "INCONSISTENT",
         }
     )
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as exc:
         RationalLinearSolveResult.model_validate_json(non_square)
+    assert exc.value.errors()[0]["type"] == "matrix.shape_mismatch"

@@ -26,7 +26,14 @@ from jacobian.math.polynomials.vector_calculus._models import (
     VectorFieldRequest,
     VectorResult,
 )
-from jacobian.math.polynomials.vector_calculus._tools import TOOLS
+from jacobian.math.polynomials.vector_calculus._tools import (
+    TOOLS,
+    _curl,
+    _directional_derivative,
+    _divergence,
+    _gradient,
+    _laplacian,
+)
 from jacobian.math.polynomials.vector_calculus.operations import (
     curl,
     directional_derivative,
@@ -39,26 +46,6 @@ from jacobian.math.polynomials.vector_calculus.operations import (
     verify_gradient,
     verify_laplacian,
 )
-
-
-def _run_gradient(request: ScalarFieldRequest) -> VectorResult:
-    return gradient(request.polynomial)
-
-
-def _run_laplacian(request: ScalarFieldRequest) -> ScalarResult:
-    return laplacian(request.polynomial)
-
-
-def _run_directional_derivative(request: DirectionalDerivativeRequest) -> ScalarResult:
-    return directional_derivative(request.polynomial, request.direction)
-
-
-def _run_divergence(request: VectorFieldRequest) -> ScalarResult:
-    return divergence(request.components)
-
-
-def _run_curl(request: CurlRequest) -> VectorResult:
-    return curl(request.components)
 
 
 def _polynomial(
@@ -168,7 +155,7 @@ def test_gradient_admits_sparse_inactive_axes_beyond_dense_proxy() -> None:
 
 def test_gradient_exact_and_termwise_oracles_cover_simple_and_mixed_support() -> None:
     simple = _polynomial(("x", "y"), {(2, 0): 1, (0, 2): 1})
-    assert _run_gradient(ScalarFieldRequest(polynomial=simple)).components == (
+    assert _gradient(ScalarFieldRequest(polynomial=simple)).components == (
         _polynomial(("x", "y"), {(1, 0): 2}),
         _polynomial(("x", "y"), {(0, 1): 2}),
     )
@@ -486,10 +473,10 @@ def test_serialized_vector_calculus_claims_verify_retained_sources() -> None:
 
 
 def test_renaming_the_declared_axis_transports_the_gradient() -> None:
-    original = _run_gradient(
+    original = _gradient(
         ScalarFieldRequest(polynomial=_polynomial(("x", "y"), {(2, 0): 1, (0, 1): 3}))
     )
-    renamed = _run_gradient(
+    renamed = _gradient(
         ScalarFieldRequest(polynomial=_polynomial(("u", "v"), {(2, 0): 1, (0, 1): 3}))
     )
 
@@ -502,7 +489,7 @@ def test_renaming_the_declared_axis_transports_the_gradient() -> None:
 
 def test_laplacian_returns_a_composable_polynomial() -> None:
     source = _polynomial(("x", "y"), {(3, 0): 1, (0, 3): 1})
-    result = _run_laplacian(ScalarFieldRequest(polynomial=source))
+    result = _laplacian(ScalarFieldRequest(polynomial=source))
     assert result.result == _polynomial(
         ("x", "y"),
         {(1, 0): 6, (0, 1): 6},
@@ -511,7 +498,7 @@ def test_laplacian_returns_a_composable_polynomial() -> None:
 
 def test_directional_derivative_uses_exact_rational_coordinates() -> None:
     source = _polynomial(("x", "y"), {(2, 0): 1, (0, 2): 1})
-    result = _run_directional_derivative(
+    result = _directional_derivative(
         DirectionalDerivativeRequest(
             polynomial=source,
             direction=(
@@ -527,7 +514,7 @@ def test_directional_derivative_uses_exact_rational_coordinates() -> None:
 
 
 def test_divergence_uses_one_authoritative_axis() -> None:
-    result = _run_divergence(
+    result = _divergence(
         VectorFieldRequest(
             components=(
                 _polynomial(("x", "y"), {(2, 0): 1}),
@@ -556,7 +543,7 @@ def test_curl_is_rejected_at_the_request_boundary_outside_three_dimensions() -> 
 
 def test_curl_three_dimensional_orientation() -> None:
     variables = ("x", "y", "z")
-    result = _run_curl(
+    result = _curl(
         CurlRequest(
             components=(
                 _polynomial(variables, {(0, 1, 0): 1}),
@@ -597,7 +584,7 @@ def test_vector_field_rejects_aggregate_result_term_growth() -> None:
         )
     )
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        _run_divergence(request)
+        _divergence(request)
     assert exc_info.value.errors()[0]["type"] == (
         "polynomial_vector_calc.derivative_term_budget"
     )

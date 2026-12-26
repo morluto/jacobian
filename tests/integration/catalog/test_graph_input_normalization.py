@@ -4,7 +4,6 @@ The inventory follows actual typed values, never arbitrary dictionaries or a
 generated JSON schema. Canonical evidence families deliberately stay strict.
 """
 
-import copy
 from collections.abc import Iterator
 from typing import Any, get_args
 
@@ -14,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.builtins import BUILTIN_TOOLS
 from jacobian.catalog.catalog import Catalog
-from jacobian.catalog.models import MathTool, OperationExample
+from jacobian.catalog.models import MathTool
 from jacobian.dispatch import invoke_operation
 from jacobian.math.graphs.decks._models import (
     AnonymousGraphCardMultiset,
@@ -89,7 +88,7 @@ def _cases() -> list[Any]:
                 cases.append(
                     pytest.param(
                         operation,
-                        example,
+                        request,
                         paths,
                         id=f"{operation.operation_id}:{example.name}",
                     )
@@ -97,21 +96,17 @@ def _cases() -> list[Any]:
     return cases
 
 
-@pytest.mark.parametrize(("operation", "example", "paths"), _cases())
+@pytest.mark.parametrize(("operation", "canonical", "paths"), _cases())
 def test_advertised_graph_operands_normalize_and_evidence_stays_strict(
     operation: MathTool[Any, Any],
-    example: OperationExample,
+    canonical: BaseModel,
     paths: tuple[tuple[tuple[str | int, ...], bool], ...],
 ) -> None:
-    canonical = operation.request_type.model_validate_json(
-        encode_strict_json(example.input), strict=True
-    )
-    payload = canonical.model_dump(mode="json")
-    normalized = copy.deepcopy(payload)
-    ordinary_paths = []
+    normalized = canonical.model_dump(mode="json")
+    has_operand = False
     for path, strict in paths:
-        variant = copy.deepcopy(payload) if strict else normalized
-        graph = variant
+        variant = canonical.model_dump(mode="json") if strict else normalized
+        graph: Any = variant
         for component in path:
             graph = graph[component]
         graph["edges"] = [list(reversed(edge)) for edge in graph["edges"]]
@@ -121,18 +116,18 @@ def test_advertised_graph_operands_normalize_and_evidence_stays_strict(
                     encode_strict_json(variant), strict=True
                 )
         else:
-            ordinary_paths.append(path)
+            has_operand = True
 
-    if ordinary_paths:
+    if has_operand:
         parsed = operation.request_type.model_validate_json(
             encode_strict_json(normalized), strict=True
         )
         # This equality retains every non-graph field, axis, label, bound and
         # nested native value. Both requests reach exactly the same kernel input.
         assert parsed == canonical
-        output = invoke_operation(
-            operation.operation_id, normalized, Catalog.open()
-        ).output
+        result = invoke_operation(operation.operation_id, normalized, Catalog.open())
+        assert result.operation_id == operation.operation_id
+        output = result.output
         decoded = operation.result_type.model_validate_json(
             encode_strict_json(output), strict=True
         )

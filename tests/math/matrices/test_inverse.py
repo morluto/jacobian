@@ -1,10 +1,4 @@
-"""Public matrix-inverse operation tests.
-
-These tests invoke the matrices-owned declaration rather than importing the
-private Smith-normal-form kernel.  The kernel is exercised through the
-``matrix.inverse.compute`` contract, while this module asserts the observable
-rational inverse and request-boundary behavior.
-"""
+"""Exact inverses, source retention and operation-specific input bounds."""
 
 from __future__ import annotations
 
@@ -22,7 +16,6 @@ from jacobian.math.matrices.operations import inverse_result
 from jacobian.math.matrices.values import (
     MAX_EXACT_LINEAR_MATRIX_AXIS,
     MAX_INTEGER_MATRIX_ORDER,
-    MAX_MATRIX_DIMENSION,
     IntegerMatrix,
 )
 
@@ -36,11 +29,12 @@ def _run_inverse(entries: list[list[int]]) -> MatrixInverseResult:
     request = operation.request_type.model_validate({"matrix": {"entries": entries}})
     result = operation.run(request)
     assert isinstance(result, MatrixInverseResult)
+    assert result.matrix == request.matrix
     return result
 
 
 def _random_unimodular(random: Random, size: int) -> list[list[int]]:
-    matrix = [[int(row == column) for column in range(size)] for row in range(size)]
+    matrix = _identity_entries(size)
     for _ in range(size * 6):
         i, j = random.randrange(size), random.randrange(size)
         if i == j:
@@ -87,52 +81,32 @@ def _result_entries(result: MatrixInverseResult) -> tuple[tuple[Fraction, ...], 
     )
 
 
-def test_inverse_operation_returns_exact_two_sided_inverse() -> None:
-    source = [[1, 1], [0, 1]]
-    result = _run_inverse(source)
-    inverse = _result_entries(result)
-
-    assert inverse == ((Fraction(1), Fraction(-1)), (Fraction(0), Fraction(1)))
-    assert _multiply(_fraction_entries(source), inverse) == (
-        (Fraction(1), Fraction(0)),
-        (Fraction(0), Fraction(1)),
-    )
-
-
-def test_inverse_operation_accepts_determinant_minus_one() -> None:
-    source = [[0, 1], [1, 0]]
-    result = _run_inverse(source)
-    inverse = _result_entries(result)
-
-    assert inverse == ((Fraction(0), Fraction(1)), (Fraction(1), Fraction(0)))
-    assert _multiply(_fraction_entries(source), inverse) == (
-        (Fraction(1), Fraction(0)),
-        (Fraction(0), Fraction(1)),
-    )
-
-
-def test_inverse_operation_returns_rational_values_for_non_unimodular_matrix() -> None:
-    result = _run_inverse([[2, 0], [0, 1]])
-
-    assert _result_entries(result) == (
-        (Fraction(1, 2), Fraction(0)),
-        (Fraction(0), Fraction(1)),
-    )
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ([[1, 1], [0, 1]], ((1, -1), (0, 1))),
+        ([[0, 1], [1, 0]], ((0, 1), (1, 0))),
+        ([[2, 0], [0, 1]], ((Fraction(1, 2), 0), (0, 1))),
+    ],
+)
+def test_exact_two_sided_inverse(
+    source: list[list[int]], expected: tuple[tuple[int | Fraction, ...], ...]
+) -> None:
+    inverse = _result_entries(_run_inverse(source))
+    assert inverse == expected
+    matrix = _fraction_entries(source)
+    identity = _fraction_entries(_identity_entries(2))
+    assert _multiply(matrix, inverse) == _multiply(inverse, matrix) == identity
 
 
 @pytest.mark.parametrize("size", [1, 2, 3, 4, 5])
 def test_inverse_operation_round_trips_random_unimodular_matrices(size: int) -> None:
     random = Random(1127 + size)
+    identity = _fraction_entries(_identity_entries(size))
     for _ in range(20):
         source = _random_unimodular(random, size)
         inverse = _result_entries(_run_inverse(source))
-        source_fraction = tuple(
-            tuple(Fraction(value) for value in row) for row in source
-        )
-        identity = tuple(
-            tuple(Fraction(int(row == column)) for column in range(size))
-            for row in range(size)
-        )
+        source_fraction = _fraction_entries(source)
         assert _multiply(source_fraction, inverse) == identity
         assert _multiply(inverse, source_fraction) == identity
 
@@ -140,18 +114,9 @@ def test_inverse_operation_round_trips_random_unimodular_matrices(size: int) -> 
 def test_inverse_result_accepts_order_33_integer_matrix() -> None:
     """The inverse operation owns the widened integer-matrix envelope."""
 
-    matrix = IntegerMatrix(
-        entries=tuple(
-            tuple(
-                1 if row == column else 0 for column in range(MAX_MATRIX_DIMENSION + 1)
-            )
-            for row in range(MAX_MATRIX_DIMENSION + 1)
-        )
-    )
-    result = inverse_result(matrix)
-    assert _result_entries(result) == tuple(
-        tuple(Fraction(int(row == column)) for column in range(33)) for row in range(33)
-    )
+    entries = _identity_entries(33)
+    matrix = IntegerMatrix.model_validate({"entries": entries})
+    assert _result_entries(inverse_result(matrix)) == _fraction_entries(entries)
 
 
 def test_inverse_operation_rejects_empty_matrix() -> None:
@@ -165,8 +130,9 @@ def test_inverse_operation_rejects_non_square_matrices() -> None:
 
 
 def test_inverse_operation_rejects_singular_matrices() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(OperationDomainValidationError) as exc:
         _run_inverse([[1, 2], [2, 4]])
+    assert error_code(exc.value) == "matrix.singular_matrix"
 
 
 def test_flint_inverse_exceeds_shared_integer_matrix_order() -> None:
@@ -186,12 +152,6 @@ def test_flint_inverse_exceeds_shared_integer_matrix_order() -> None:
         for row in range(order)
     )
     assert inverse == expected
-    identity = tuple(
-        tuple(Fraction(int(row == column)) for column in range(order))
-        for row in range(order)
-    )
-    assert _multiply(_fraction_entries(source), inverse) == identity
-    assert _multiply(inverse, _fraction_entries(source)) == identity
 
 
 def _identity_entries(order: int) -> list[list[int]]:
@@ -199,17 +159,8 @@ def _identity_entries(order: int) -> list[list[int]]:
 
 
 def test_inverse_admits_sparse_identity_with_tiny_output() -> None:
-    order = 100
-    source = _identity_entries(order)
-    inverse = _result_entries(_run_inverse(source))
-    identity = tuple(
-        tuple(Fraction(int(row == column)) for column in range(order))
-        for row in range(order)
-    )
-
-    assert inverse == identity
-    assert _multiply(_fraction_entries(source), inverse) == identity
-    assert _multiply(inverse, _fraction_entries(source)) == identity
+    source = _identity_entries(100)
+    assert _result_entries(_run_inverse(source)) == _fraction_entries(source)
 
 
 def test_inverse_admits_diagonal_max_height_output() -> None:
@@ -277,7 +228,6 @@ def test_inverse_reuses_canonical_integer_matrix() -> None:
         NonsingularIntegerMatrixRequest,
     )
     from jacobian.math.matrices._tools import compute_inverse
-    from jacobian.math.matrices.values import IntegerMatrix
 
     matrix = IntegerMatrix.model_validate({"entries": [[1, 0], [0, 1]]})
     request = NonsingularIntegerMatrixRequest(matrix=matrix)
@@ -303,7 +253,6 @@ def test_integer_requests_keep_operation_specific_envelopes() -> None:
         NonsingularIntegerMatrixRequest,
         SquareIntegerMatrixRequest,
     )
-    from jacobian.math.matrices.values import IntegerMatrix
 
     order = 33
     entries = _identity_entries(order)

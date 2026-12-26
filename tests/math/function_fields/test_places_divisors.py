@@ -7,13 +7,11 @@ from jacobian.catalog.models import (
     OperationResourceAdmissionError,
 )
 from jacobian.math.function_fields._models import (
-    FiniteFunctionField,
     FiniteFunctionFieldElement,
     FunctionFieldDivisor,
     FunctionFieldDivisorTerm,
     FunctionFieldPlace,
     PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
 )
 from jacobian.math.function_fields.operations import (
     function_field_divisor_add,
@@ -26,29 +24,44 @@ from jacobian.math.function_fields.operations import (
 )
 
 
+def _finite(coefficients: tuple[int, ...]) -> FunctionFieldPlace:
+    return FunctionFieldPlace(
+        field=_field(),
+        kind="FINITE",
+        prime_polynomial=PrimeFieldPolynomial(
+            characteristic=5, coefficients=coefficients
+        ),
+        degree=len(coefficients) - 1,
+    )
+
+
 def test_rational_places_and_principal_degree_zero() -> None:
     field = _field()
     x = FiniteFunctionFieldElement(field=field, coordinates=(_rf((0, 1)),))
-    place = FunctionFieldPlace(
-        field=field,
-        kind="FINITE",
-        prime_polynomial=PrimeFieldPolynomial(characteristic=5, coefficients=(0, 1)),
-        degree=1,
-    )
+    place = _finite((0, 1))
     assert function_field_place_valuation(place, x) == 1
     result = function_field_principal_divisor(field, x)
     assert result.degree == 0
-    assert sorted(term.multiplicity for term in result.divisor.terms) == [-1, 1]
+    infinity = FunctionFieldPlace(field=field, kind="INFINITE", degree=1)
+    assert {t.place: t.multiplicity for t in result.divisor.terms} == {
+        place: 1,
+        infinity: -1,
+    }
+    # A degree-two zero and double pole have equal total degree.
+    ratio = FiniteFunctionFieldElement(
+        field=field, coordinates=(_rf((2, 0, 1), (0, 0, 1)),)
+    )
+    balanced = function_field_principal_divisor(field, ratio)
+    assert {t.place: t.multiplicity for t in balanced.divisor.terms} == {
+        _finite((2, 0, 1)): 1,
+        place: -2,
+    }
+    assert balanced.degree == 0
 
 
 def test_divisor_add_negate_scale_have_exact_canonical_support() -> None:
     field = _field()
-    x_place = FunctionFieldPlace(
-        field=field,
-        kind="FINITE",
-        prime_polynomial=PrimeFieldPolynomial(characteristic=5, coefficients=(0, 1)),
-        degree=1,
-    )
+    x_place = _finite((0, 1))
     infinity = FunctionFieldPlace(field=field, kind="INFINITE", degree=1)
     left = FunctionFieldDivisor(
         field=field,
@@ -85,15 +98,7 @@ def test_divisor_add_negate_scale_have_exact_canonical_support() -> None:
 
 def test_divisor_add_rejects_different_function_field_parents() -> None:
     field = _field()
-    other = FiniteFunctionField(
-        characteristic=7,
-        defining_polynomial=(
-            PrimeFieldRationalFunction(
-                numerator=PrimeFieldPolynomial(characteristic=7, coefficients=(1,)),
-                denominator=PrimeFieldPolynomial(characteristic=7, coefficients=(1,)),
-            ),
-        ),
-    )
+    other = _field(7)
     left = FunctionFieldDivisor(field=field, terms=())
     right = FunctionFieldDivisor(field=other, terms=())
     with pytest.raises(OperationDomainValidationError) as error:
@@ -103,12 +108,7 @@ def test_divisor_add_rejects_different_function_field_parents() -> None:
 
 def test_divisor_multiplicity_bound_is_checked_before_prime_factorization() -> None:
     field = _field()
-    reducible = FunctionFieldPlace(
-        field=field,
-        kind="FINITE",
-        prime_polynomial=PrimeFieldPolynomial(characteristic=5, coefficients=(1, 0, 1)),
-        degree=2,
-    )
+    reducible = _finite((1, 0, 1))
     divisor = FunctionFieldDivisor.model_construct(
         field=field,
         terms=(
@@ -128,18 +128,8 @@ def test_divisor_multiplicity_bound_is_checked_before_prime_factorization() -> N
 def test_reducible_finite_place_is_rejected_and_irreducible_one_is_accepted() -> None:
     field = _field()
     element = FiniteFunctionFieldElement(field=field, coordinates=(_rf((1,)),))
-    reducible = FunctionFieldPlace(
-        field=field,
-        kind="FINITE",
-        prime_polynomial=PrimeFieldPolynomial(characteristic=5, coefficients=(1, 0, 1)),
-        degree=2,
-    )
-    irreducible = FunctionFieldPlace(
-        field=field,
-        kind="FINITE",
-        prime_polynomial=PrimeFieldPolynomial(characteristic=5, coefficients=(2, 0, 1)),
-        degree=2,
-    )
+    reducible = _finite((1, 0, 1))
+    irreducible = _finite((2, 0, 1))
     with pytest.raises(OperationDomainValidationError) as error:
         function_field_place_valuation(reducible, element)
     assert error.value.errors()[0]["type"] == "function_field.place_not_prime"
@@ -180,15 +170,7 @@ def test_native_divisor_consumers_reject_missing_authored_fields() -> None:
 
 def test_divisor_degree_rejects_a_forged_place_parent() -> None:
     field = _field()
-    other = FiniteFunctionField(
-        characteristic=7,
-        defining_polynomial=(
-            PrimeFieldRationalFunction(
-                numerator=PrimeFieldPolynomial(characteristic=7, coefficients=(1,)),
-                denominator=PrimeFieldPolynomial(characteristic=7, coefficients=(1,)),
-            ),
-        ),
-    )
+    other = _field(7)
     forged_place = FunctionFieldPlace.model_construct(
         field=other,
         kind="INFINITE",
@@ -208,129 +190,38 @@ def test_divisor_degree_rejects_a_forged_place_parent() -> None:
     assert error.value.errors()[0]["type"] == "function_field.divisor_parent"
 
 
-def test_effective_parts_reconstruct_and_have_disjoint_effective_support() -> None:
-    field = _field()
-    x_place = FunctionFieldPlace(
-        field=field,
-        kind="FINITE",
-        prime_polynomial=PrimeFieldPolynomial(characteristic=5, coefficients=(0, 1)),
-        degree=1,
-    )
-    infinity = FunctionFieldPlace(field=field, kind="INFINITE", degree=1)
-    x_plus_one = FunctionFieldPlace(
-        field=field,
-        kind="FINITE",
-        prime_polynomial=PrimeFieldPolynomial(characteristic=5, coefficients=(1, 1)),
-        degree=1,
-    )
-    divisor = FunctionFieldDivisor(
-        field=field,
-        terms=(
-            FunctionFieldDivisorTerm(place=infinity, multiplicity=-3),
-            FunctionFieldDivisorTerm(place=x_place, multiplicity=2),
-            FunctionFieldDivisorTerm(place=x_plus_one, multiplicity=-1),
-        ),
-    )
-
-    result = function_field_divisor_effective_parts(divisor)
-
-    def coefficients(value: FunctionFieldDivisor) -> dict[str, int]:
-        return {term.place.model_dump_json(): term.multiplicity for term in value.terms}
-
-    original = coefficients(result.divisor)
-    positive = coefficients(result.positive_part)
-    negative = coefficients(result.negative_part)
-    assert {
-        place: positive.get(place, 0) - negative.get(place, 0) for place in original
-    } == original
-    assert all(multiplicity > 0 for multiplicity in positive.values())
-    assert all(multiplicity > 0 for multiplicity in negative.values())
-    assert positive.keys().isdisjoint(negative)
-    assert result.divisor.degree == (
-        result.positive_part.degree - result.negative_part.degree
-    )
-    assert len(result.positive_part.terms) <= len(result.divisor.terms)
-    assert len(result.negative_part.terms) <= len(result.divisor.terms)
-
-
-def test_effective_parts_is_presentation_order_independent_and_handles_zero() -> None:
-    field = _field()
-    places = (
-        FunctionFieldPlace(
-            field=field,
-            kind="FINITE",
-            prime_polynomial=PrimeFieldPolynomial(
-                characteristic=5, coefficients=(0, 1)
-            ),
-            degree=1,
-        ),
-        FunctionFieldPlace(field=field, kind="INFINITE", degree=1),
-    )
-    terms = tuple(
-        FunctionFieldDivisorTerm(place=place, multiplicity=sign)
-        for place, sign in zip(places, (1, -1), strict=True)
-    )
-    left = function_field_divisor_effective_parts(
-        FunctionFieldDivisor(field=field, terms=terms)
-    )
-    right = function_field_divisor_effective_parts(
-        FunctionFieldDivisor(field=field, terms=terms[::-1])
-    )
-    assert left.positive_part == right.positive_part
-    assert left.negative_part == right.negative_part
-    empty = function_field_divisor_effective_parts(
-        FunctionFieldDivisor(field=field, terms=())
-    )
-    assert empty.positive_part.terms == empty.negative_part.terms == ()
-
-
-def test_effective_parts_exhaustively_replays_small_coefficient_profiles() -> None:
+def test_effective_parts_replay_profiles_and_are_order_independent() -> None:
     from itertools import product
 
     field = _field()
     places = (
-        FunctionFieldPlace(
-            field=field,
-            kind="FINITE",
-            prime_polynomial=PrimeFieldPolynomial(
-                characteristic=5, coefficients=(0, 1)
-            ),
-            degree=1,
-        ),
-        FunctionFieldPlace(
-            field=field,
-            kind="FINITE",
-            prime_polynomial=PrimeFieldPolynomial(
-                characteristic=5, coefficients=(1, 1)
-            ),
-            degree=1,
-        ),
+        _finite((0, 1)),
+        _finite((1, 1)),
         FunctionFieldPlace(field=field, kind="INFINITE", degree=1),
     )
-    for profile in product((-2, -1, 0, 1, 2), repeat=len(places)):
+    for profile in (*product(range(-2, 3), repeat=3), (2, -1, -3)):
         terms = tuple(
             FunctionFieldDivisorTerm(place=place, multiplicity=value)
             for place, value in zip(places, profile, strict=True)
             if value
         )
-        result = function_field_divisor_effective_parts(
-            FunctionFieldDivisor(field=field, terms=terms)
-        )
-        source = {
-            place.model_dump_json(): value
-            for place, value in zip(places, profile, strict=True)
-        }
-        plus = {
-            term.place.model_dump_json(): term.multiplicity
-            for term in result.positive_part.terms
-        }
-        minus = {
-            term.place.model_dump_json(): term.multiplicity
-            for term in result.negative_part.terms
-        }
-        assert all(
-            source[key] == plus.get(key, 0) - minus.get(key, 0) for key in source
-        )
+        source = FunctionFieldDivisor(field=field, terms=terms)
+        result = function_field_divisor_effective_parts(source)
+        assert result.divisor == source
+        plus, minus = result.positive_part, result.negative_part
+        assert plus.field == minus.field == field
+        assert source.degree == plus.degree - minus.degree
+        for part, sign in ((plus, 1), (minus, -1)):
+            assert {t.place: t.multiplicity for t in part.terms} == {
+                t.place: abs(t.multiplicity) for t in terms if sign * t.multiplicity > 0
+            }
+        # Reverse a support with multiple entries on the same side.
+        if profile in ((2, -1, -3), (1, 2, -1)):
+            reverse = function_field_divisor_effective_parts(
+                FunctionFieldDivisor(field=field, terms=terms[::-1])
+            )
+            assert reverse.positive_part == plus
+            assert reverse.negative_part == minus
 
 
 def test_effective_parts_bounds_scalar_output_before_place_admission() -> None:

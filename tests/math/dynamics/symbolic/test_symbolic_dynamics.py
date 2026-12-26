@@ -53,7 +53,7 @@ def _golden_mean() -> ForbiddenBlockShift:
     return ForbiddenBlockShift(alphabet=("0", "1"), forbidden_blocks=(("1", "1"),))
 
 
-def test_golden_mean_artin_mazur_zeta_is_bound_to_periodic_traces() -> None:
+def test_golden_mean_zeta_has_canonical_reciprocal() -> None:
     request = ArtinMazurZetaRequest(
         shift=AdjacencyShift(matrix=((1, 1), (1, 0))),
     )
@@ -65,11 +65,6 @@ def test_golden_mean_artin_mazur_zeta_is_bound_to_periodic_traces() -> None:
         (Fraction(-1), (1,)),
         (Fraction(1), (0,)),
     )
-    expected_denominator_terms: tuple[tuple[Fraction, tuple[int, ...]], ...] = (
-        (Fraction(1), (2,)),
-        (Fraction(1), (1,)),
-        (Fraction(-1), (0,)),
-    )
     assert (
         tuple(
             (term.coefficient.as_fraction(), term.exponents)
@@ -77,13 +72,10 @@ def test_golden_mean_artin_mazur_zeta_is_bound_to_periodic_traces() -> None:
         )
         == expected_determinant_terms
     )
-    assert (
-        tuple(
-            (term.coefficient.as_fraction(), term.exponents)
-            for term in result.zeta_function.denominator.terms
-        )
-        == expected_denominator_terms
-    )
+    assert tuple(
+        (term.coefficient.as_fraction(), term.exponents)
+        for term in result.zeta_function.denominator.terms
+    ) == tuple((-c, e) for c, e in expected_determinant_terms)
     assert result.zeta_function.numerator.terms[0].coefficient.as_fraction() == -1
     parsed = ArtinMazurZetaResult.model_validate_json(result.model_dump_json())
     assert parsed == result
@@ -598,6 +590,15 @@ def test_higher_block_presentation_uses_allowed_overlap_edges() -> None:
         (1, 1, 0),
     )
     assert len(result.presentation.transitions) == 5
+    assert verify_block_presentation(result.presentation)
+    states = result.presentation.state_blocks
+    assert states == block_language(_golden_mean(), 2)
+    assert {
+        (*left, right[-1])
+        for left, row in zip(states, result.presentation.adjacency_matrix, strict=True)
+        for right, edge in zip(states, row, strict=True)
+        if edge
+    } == set(block_language(_golden_mean(), 3))
 
     payload = result.model_dump()
     payload["presentation"]["transitions"] = ()
@@ -757,6 +758,9 @@ def test_periodic_profiles_match_closed_walk_and_divisor_oracles() -> None:
         ((0, 1), (1, 0)),
         ((1, 1), (1, 0)),
         ((1, 2), (0, 1)),
+        ((1, 2), (1, 1)),  # Parallel edges on a closed walk.
+        ((2, 0), (0, 3)),
+        ((2,),),
     )
     for matrix in matrices:
         fixed, exact, orbits = periodic_point_profile(AdjacencyShift(matrix=matrix), 6)
@@ -770,21 +774,12 @@ def test_periodic_profiles_match_closed_walk_and_divisor_oracles() -> None:
                     weight *= matrix[walk[index]][walk[(index + 1) % period]]
                 count += weight
             expected_fixed.append(count)
-        expected_exact: list[int] = []
-        for period, count in enumerate(expected_fixed, 1):
-            expected_exact.append(
-                count
-                - sum(
-                    expected_exact[divisor - 1]
-                    for divisor in range(1, period)
-                    if period % divisor == 0
-                )
-            )
         assert fixed == tuple(expected_fixed)
-        assert exact == tuple(expected_exact)
-        assert orbits == tuple(
-            count // period for period, count in enumerate(expected_exact, 1)
-        )
+        for period, count in enumerate(expected_fixed, 1):
+            assert count == sum(
+                exact[d - 1] for d in range(1, period + 1) if period % d == 0
+            )
+            assert exact[period - 1] == period * orbits[period - 1]
 
 
 def test_periodic_profile_returns_large_counts_as_canonical_integers() -> None:
@@ -842,75 +837,10 @@ def test_presentation_verification_resource_limit_is_not_a_false_relation(
     )
 
 
-def _trace_powers(matrix: tuple[tuple[int, ...], ...], count: int) -> tuple[int, ...]:
-    """Independent fixed-point oracle: |Fix(T^n)| = tr(A^n) by hand powering."""
-    size = len(matrix)
-    power = [[1 if i == j else 0 for j in range(size)] for i in range(size)]
-    traces = []
-    for _ in range(count):
-        power = [
-            [sum(power[i][k] * matrix[k][j] for k in range(size)) for j in range(size)]
-            for i in range(size)
-        ]
-        traces.append(sum(power[i][i] for i in range(size)))
-    return tuple(traces)
-
-
-def test_periodic_profile_matches_trace_powers_oracle() -> None:
-    cases = (
-        ((1, 1), (1, 0)),
-        ((2,),),
-        ((0, 1), (1, 0)),
-        ((2, 0), (0, 3)),
-    )
-    for matrix in cases:
-        fixed, exact, orbits = periodic_point_profile(AdjacencyShift(matrix=matrix), 6)
-        assert fixed == _trace_powers(matrix, 6)
-        # Mobius inversion is integral: every exact count splits into orbits.
-        for period in range(1, 7):
-            divisors = [d for d in range(1, period + 1) if period % d == 0]
-            assert fixed[period - 1] == sum(exact[d - 1] for d in divisors)
-            assert exact[period - 1] == orbits[period - 1] * period
-
-
-def test_golden_mean_fixed_counts_are_lucas_numbers() -> None:
-    fixed, _, _ = periodic_point_profile(AdjacencyShift(matrix=((1, 1), (1, 0))), 6)
-    assert fixed == (1, 3, 4, 7, 11, 18)
-
-
-def test_zeta_series_prefix_matches_periodic_profile() -> None:
-    """log zeta = sum Fix_n t^n / n: the determinant determines the counts."""
-    from fractions import Fraction
-
-    fixed, _, _ = periodic_point_profile(AdjacencyShift(matrix=((1, 1), (1, 0))), 5)
-    # exp(sum Fix_k t^k / k) expands with Fibonacci coefficients F_{n+1}:
-    # S_0 = 1 and S_n = (1/n) sum_{k<=n} Fix_k S_{n-k}.
-    series = [Fraction(1)]
-    for n in range(1, 6):
-        series.append(
-            Fraction(
-                sum(Fraction(fixed[k - 1]) * series[n - k] for k in range(1, n + 1)),
-                n,
-            )
-        )
-    assert series == [Fraction(f) for f in (1, 1, 2, 3, 5, 8)]
-
-
-def test_higher_block_states_match_block_language_oracle() -> None:
-    shift = _golden_mean()
-    two_block = higher_block_presentation(shift, 2)
-    assert tuple(two_block.state_blocks) == tuple(block_language(shift, 2))
-    assert verify_block_presentation(two_block)
-    # Every length-3 word projects onto consecutive length-2 states.
-    words = set(block_language(shift, 3))
-    states = set(block_language(shift, 2))
-    assert words, "golden mean has length-3 words"
-    for word in words:
-        assert word[:2] in states
-        assert word[1:] in states
-
-
 def test_two_state_determinants_and_orbit_claims() -> None:
+    other = compute_artin_mazur_zeta(
+        ArtinMazurZetaRequest(shift=AdjacencyShift(matrix=((3,),)))
+    )
     for a, b, c, d in itertools.product(range(2), repeat=4):
         shift = AdjacencyShift(matrix=((a, b), (c, d)))
         zeta = compute_artin_mazur_zeta(ArtinMazurZetaRequest(shift=shift))
@@ -920,9 +850,6 @@ def test_two_state_determinants_and_orbit_claims() -> None:
         }
         assert [coefficients.get(k, 0) for k in range(3)] == [1, -a - d, a * d - b * c]
         assert type(zeta).model_validate_json(zeta.model_dump_json()) == zeta
-        other = compute_artin_mazur_zeta(
-            ArtinMazurZetaRequest(shift=AdjacencyShift(matrix=((3,),)))
-        )
         forged = zeta.model_dump(mode="json")
         forged["zeta_function"] = other.zeta_function.model_dump(mode="json")
         with pytest.raises(ValidationError, match="reciprocal"):

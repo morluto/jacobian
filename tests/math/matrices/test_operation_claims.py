@@ -38,34 +38,25 @@ def _q(value: int) -> CanonicalRational:
     return CanonicalRational.from_integer_ratio(value, 1)
 
 
-@pytest.mark.parametrize(
-    "kind", ["product", "inverse", "adjugate", "kronecker", "partial_trace"]
-)
-def test_matrix_claim_checks_its_retained_source(kind: str) -> None:
+def test_matrix_claim_checks_its_retained_source() -> None:
     integer = IntegerMatrix(entries=((2,),))
-    rational = RationalMatrix(entries=((_q(2),),))
-    cases: dict[str, tuple[Any, Callable[..., bool], str]] = {
-        "product": (product_result(rational, rational), verify_product, "product"),
-        "inverse": (inverse_result(integer), verify_inverse, "inverse"),
-        "adjugate": (adjugate_result(integer), verify_adjugate, "adjugate"),
-        "kronecker": (
-            kronecker_product_result(rational, rational),
-            verify_kronecker_product,
-            "product",
-        ),
-        "partial_trace": (
-            partial_trace_result(rational, 1, 1),
-            verify_partial_trace,
-            "reduced_matrix",
-        ),
-    }
-    result, verify, field = cases[kind]
-    payload = result.model_dump(mode="json")
-    assert verify(type(result).model_validate_json(json.dumps(payload)))
-    payload[field]["entries"] = [
-        ["7" if kind == "adjugate" else {"num": "7", "den": "1"}]
-    ]
-    assert not verify(type(result).model_validate_json(json.dumps(payload)))
+    left = RationalMatrix(entries=((_q(2),),))
+    right = RationalMatrix(entries=((_q(3),),))
+
+    def check(result: Any, verify: Callable[..., bool], field: str) -> None:
+        payload = result.model_dump(mode="json")
+        decode = type(result).model_validate_json
+        assert verify(decode(json.dumps(payload))), field
+        payload[field]["entries"][0][0] = (
+            "7" if field == "adjugate" else {"num": "7", "den": "1"}
+        )
+        assert not verify(decode(json.dumps(payload))), field
+
+    check(product_result(left, right), verify_product, "product")
+    check(inverse_result(integer), verify_inverse, "inverse")
+    check(adjugate_result(integer), verify_adjugate, "adjugate")
+    check(kronecker_product_result(left, right), verify_kronecker_product, "product")
+    check(partial_trace_result(left, 1, 1), verify_partial_trace, "reduced_matrix")
 
 
 def test_product_converts_each_source_scalar_once(
@@ -119,8 +110,6 @@ def test_serialized_nullspace_verifier_rejects_forged_basis() -> None:
     payload = result.model_dump(mode="json")
     assert verify_nullspace(type(result).model_validate_json(result.model_dump_json()))
     payload["basis_matrix"]["entries"][0][0] = {"num": "1", "den": "1"}
-    import json
-
     assert not verify_nullspace(type(result).model_validate_json(json.dumps(payload)))
 
 

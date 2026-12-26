@@ -31,7 +31,6 @@ def main() -> None:
     arguments = parser.parse_args()
 
     from jacobian.mcp.delivery import ResultDelivery
-    from jacobian.mcp.server import create_server
 
     delivery = None
     if arguments.inline_result_bytes is not None:
@@ -39,6 +38,8 @@ def main() -> None:
             delivery = ResultDelivery(arguments.inline_result_bytes)
         except ValueError as exc:
             parser.error(str(exc))
+
+    from jacobian.mcp.server import create_server
 
     create_server(result_delivery=delivery).run("stdio")
 

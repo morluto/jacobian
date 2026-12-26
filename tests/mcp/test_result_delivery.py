@@ -9,6 +9,7 @@ import secrets
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -63,6 +64,12 @@ def _resource_text(resource: ReadResourceResult) -> str:
     return contents.text
 
 
+async def _call_profile(client: Client) -> CallToolResult:
+    return await client.call_tool(
+        "math.run", {"operation_id": PROFILE, "payload": PAYLOAD}
+    )
+
+
 async def _assert_gcd(client: Client) -> None:
     result = await client.call_tool(
         "math.run",
@@ -76,9 +83,7 @@ async def _assert_gcd(client: Client) -> None:
     assert [block.type for block in result.content] == ["text"]
 
 
-def test_large_sdk_result_is_retained_completely_with_bounded_observation(
-    tmp_path: Path,
-) -> None:
+def test_large_sdk_result_is_retained_completely_with_bounded_observation() -> None:
     async def scenario() -> None:
         delivery = ResultDelivery(8192)
         async with Client(
@@ -86,9 +91,7 @@ def test_large_sdk_result_is_retained_completely_with_bounded_observation(
         ) as client:
             await _assert_gcd(client)
             assert delivery.retained_count == 0
-            result = await client.call_tool(
-                "math.run", {"operation_id": PROFILE, "payload": PAYLOAD}
-            )
+            result = await _call_profile(client)
             assert not result.is_error
             assert _size(result) <= 8192
             metadata = result.structured_content
@@ -102,10 +105,7 @@ def test_large_sdk_result_is_retained_completely_with_bounded_observation(
             resource = await client.read_resource(metadata["uri"])
             encoded = _resource_text(resource).encode("utf-8")
             assert len(encoded) == metadata["byte_count"] == links[0].size
-            # A host retains bytes directly; its model-facing call stayed bounded.
-            artifact = tmp_path / "complete-result.json"
-            artifact.write_bytes(encoded)
-            full = json.loads(artifact.read_bytes())
+            full = json.loads(encoded)
             assert full["operation_id"] == PROFILE
             rows = full["output"]["rows"]
             assert rows == [
@@ -171,11 +171,7 @@ def test_encoding_yields_to_other_calls_and_cancelled_preparation_never_publishe
             delivery_module, "secrets", SimpleNamespace(token_hex=allocate_token)
         )
         async with Client(create_server(result_delivery=delivery)) as client:
-            pending = asyncio.create_task(
-                client.call_tool(
-                    "math.run", {"operation_id": PROFILE, "payload": PAYLOAD}
-                )
-            )
+            pending = asyncio.create_task(_call_profile(client))
             try:
                 assert await asyncio.to_thread(encoded.wait, 10)
                 await _assert_gcd(client)
@@ -231,14 +227,10 @@ def test_capacity_failure_keeps_existing_references_and_small_requests_usable(
         async with Client(
             create_server(result_delivery=delivery), raise_exceptions=False
         ) as client:
-            first = await client.call_tool(
-                "math.run", {"operation_id": PROFILE, "payload": PAYLOAD}
-            )
+            first = await _call_profile(client)
             if byte_limit > 100:
                 assert not first.is_error
-                second = await client.call_tool(
-                    "math.run", {"operation_id": PROFILE, "payload": PAYLOAD}
-                )
+                second = await _call_profile(client)
                 resource = await client.read_resource(first.structured_content["uri"])
                 assert (
                     len(json.loads(_resource_text(resource))["output"]["rows"]) == 9001
@@ -260,24 +252,36 @@ def test_capacity_failure_keeps_existing_references_and_small_requests_usable(
     asyncio.run(scenario())
 
 
-def test_expiry_and_shutdown_release_retained_bytes() -> None:
+@pytest.fixture
+def advance_delivery(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+    # Only advance the retention clock. The SDK and event loop keep real time.
+    now = 0.0
+    monkeypatch.setattr(delivery_module, "time", SimpleNamespace(monotonic=lambda: now))
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    return advance
+
+
+def test_expiry_and_shutdown_release_retained_bytes(
+    advance_delivery: Callable[[float], None],
+) -> None:
     async def scenario() -> None:
         delivery = ResultDelivery(4096, lifetime_seconds=0.2)
         async with Client(
             create_server(result_delivery=delivery), raise_exceptions=True
         ) as client:
-            result = await client.call_tool(
-                "math.run", {"operation_id": PROFILE, "payload": PAYLOAD}
-            )
+            result = await _call_profile(client)
             uri = result.structured_content["uri"]
-            await asyncio.sleep(0.25)
+            assert delivery.retained_count == 1
+            advance_delivery(delivery.lifetime_seconds)
             with pytest.raises(MCPError):
                 await client.read_resource(uri)
             assert delivery.retained_count == delivery.retained_bytes == 0
             await _assert_gcd(client)
-            result = await client.call_tool(
-                "math.run", {"operation_id": PROFILE, "payload": PAYLOAD}
-            )
+            result = await _call_profile(client)
             assert result.structured_content["kind"] == "retained_result"
         assert delivery.retained_count == delivery.retained_bytes == 0
 
@@ -331,9 +335,7 @@ def test_stdio_budget_flag_supports_full_resource_retrieval() -> None:
         )
         async with Client(stdio_client(parameters), raise_exceptions=True) as client:
             await _assert_gcd(client)
-            result = await client.call_tool(
-                "math.run", {"operation_id": PROFILE, "payload": PAYLOAD}
-            )
+            result = await _call_profile(client)
             assert _size(result) <= 8192
             resource = await client.read_resource(result.structured_content["uri"])
             assert len(json.loads(_resource_text(resource))["output"]["rows"]) == 9001
@@ -341,9 +343,9 @@ def test_stdio_budget_flag_supports_full_resource_retrieval() -> None:
     asyncio.run(scenario())
 
 
-def test_cancellation_after_publication_preserves_bounded_retention_until_expiry() -> (
-    None
-):
+def test_cancellation_after_publication_preserves_bounded_retention_until_expiry(
+    advance_delivery: Callable[[float], None],
+) -> None:
     async def scenario() -> None:
         delivery = ResultDelivery(4096, lifetime_seconds=0.2)
         native = invoke_operation(PROFILE, PAYLOAD, Catalog.open())
@@ -363,7 +365,7 @@ def test_cancellation_after_publication_preserves_bounded_retention_until_expiry
             json.loads(delivery.read(uri.removeprefix("jacobian-result://")))["output"]
             == native.model_dump(mode="json")["output"]
         )
-        await anyio.sleep(0.25)
+        advance_delivery(delivery.lifetime_seconds)
         assert delivery.retained_count == delivery.retained_bytes == 0
 
     asyncio.run(scenario())
@@ -576,14 +578,7 @@ def test_concurrent_publications_enforce_aggregate_quotas(*, byte_quota: bool) -
         async with Client(
             create_server(result_delivery=delivery), raise_exceptions=False
         ) as client:
-            results = await asyncio.gather(
-                *(
-                    client.call_tool(
-                        "math.run", {"operation_id": PROFILE, "payload": PAYLOAD}
-                    )
-                    for _ in range(4)
-                )
-            )
+            results = await asyncio.gather(*(_call_profile(client) for _ in range(4)))
             expected = 1 if byte_quota else 2
             assert sum(not result.is_error for result in results) == expected
             assert delivery.retained_count == expected

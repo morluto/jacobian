@@ -19,22 +19,16 @@ from jacobian.math.topology.cohomology.hochschild._models import (
     HochschildHomologyRequest,
     HochschildHomologyResult,
 )
+from jacobian.math.topology.cohomology.hochschild._tools import (
+    _chain_complex,
+    _homology,
+)
 from jacobian.math.topology.cohomology.hochschild.operations import (
     hochschild_chain_complex,
     hochschild_homology,
     verify_hochschild_chain_complex,
     verify_hochschild_homology,
 )
-
-
-def _run_chain_complex(
-    request: HochschildChainComplexRequest,
-) -> HochschildChainComplexResult:
-    return hochschild_chain_complex(request.algebra, request.max_degree)
-
-
-def _run_homology(request: HochschildHomologyRequest) -> HochschildHomologyResult:
-    return hochschild_homology(request.algebra, request.max_degree)
 
 
 @contextmanager
@@ -63,17 +57,6 @@ def _coordinatewise_algebra(prime: int, dimension: int) -> AlgebraStructure:
 class TestHochschildHomology:
     """Test Hochschild homology computation."""
 
-    def test_identity_algebra(self) -> None:
-        """HH_0 of the identity algebra is K."""
-        alg = AlgebraStructure(
-            prime=5,
-            dimension=1,
-            structure_constants=(((1,),),),
-            augmentation=(1,),
-        )
-        result = _run_homology(HochschildHomologyRequest(algebra=alg, max_degree=2))
-        assert result.groups[0].betti == 1
-
     def test_zero_algebra(self) -> None:
         """Test with the zero algebra (e*e = 0)."""
         alg = AlgebraStructure(
@@ -82,7 +65,7 @@ class TestHochschildHomology:
             structure_constants=(((0,),),),
             augmentation=(0,),
         )
-        result = _run_homology(HochschildHomologyRequest(algebra=alg, max_degree=2))
+        result = _homology(HochschildHomologyRequest(algebra=alg, max_degree=2))
         # With zero multiplication, the differential vanishes
         assert [group.betti for group in result.groups] == [1, 1, 1]
 
@@ -96,7 +79,7 @@ class TestHochschildAdmissionAndTopDegree:
             augmentation=(1,),
         )
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            _run_homology(HochschildHomologyRequest(algebra=algebra, max_degree=1))
+            _homology(HochschildHomologyRequest(algebra=algebra, max_degree=1))
         assert exc_info.value.errors()[0]["type"] == "hochschild_complex.prime"
 
     def test_non_associative_rejected(self) -> None:
@@ -112,9 +95,7 @@ class TestHochschildAdmissionAndTopDegree:
             augmentation=(0, 0),
         )
         with pytest.raises(ValueError) as exc_info:
-            _run_chain_complex(
-                HochschildChainComplexRequest(algebra=algebra, max_degree=1)
-            )
+            _chain_complex(HochschildChainComplexRequest(algebra=algebra, max_degree=1))
         assert error_code(exc_info.value) == "hochschild_complex.associativity"
 
     def test_top_degree_uses_extra_differential(self) -> None:
@@ -125,20 +106,18 @@ class TestHochschildAdmissionAndTopDegree:
             structure_constants=(((1,),),),
             augmentation=(1,),
         )
-        result = _run_homology(HochschildHomologyRequest(algebra=alg, max_degree=2))
-        bettis = {g.degree: g.betti for g in result.groups}
-        assert bettis[1] == 0
-        assert bettis[0] == 1
+        result = _homology(HochschildHomologyRequest(algebra=alg, max_degree=1))
+        assert [(g.degree, g.betti) for g in result.groups] == [(0, 1), (1, 0)]
 
     def test_dense_elimination_budget_rejected(self) -> None:
         """GF(2)^7 at max_degree=4 passes the tensor budget but not the matrix budget."""
         alg = _coordinatewise_algebra(2, 7)
         assert alg.dimension ** (4 + 1) <= 20_000
         with pytest.raises(ValueError) as exc_info:
-            _run_homology(HochschildHomologyRequest(algebra=alg, max_degree=4))
+            _homology(HochschildHomologyRequest(algebra=alg, max_degree=4))
         assert error_code(exc_info.value) == "hochschild_complex.matrix_budget"
         with pytest.raises(ValueError) as exc_info:
-            _run_chain_complex(HochschildChainComplexRequest(algebra=alg, max_degree=4))
+            _chain_complex(HochschildChainComplexRequest(algebra=alg, max_degree=4))
         assert error_code(exc_info.value) == "hochschild_complex.matrix_budget"
 
     def test_largest_admitted_homology_request(self) -> None:
@@ -146,7 +125,7 @@ class TestHochschildAdmissionAndTopDegree:
         alg = _coordinatewise_algebra(5, 5)
         request = HochschildHomologyRequest(algebra=alg, max_degree=3)
         assert MAX_HOCHSCHILD_MATRIX_ENTRIES >= alg.dimension**7 == 78_125
-        result = _run_homology(request)
+        result = _homology(request)
         assert [group.betti for group in result.groups] == [1, 0, 0, 0]
 
     def test_nine_dim_coordinatewise_algebra_admitted(self) -> None:
@@ -159,11 +138,11 @@ class TestHochschildAdmissionAndTopDegree:
         """
         alg = _coordinatewise_algebra(5, 9)
         assert alg.dimension**3 == 729
-        homology = _run_homology(HochschildHomologyRequest(algebra=alg, max_degree=1))
+        homology = _homology(HochschildHomologyRequest(algebra=alg, max_degree=1))
         # GF(5)^9 is separable with the projection augmentation, so
         # HH_0 = K and all higher groups vanish.
         assert [group.betti for group in homology.groups] == [1, 0]
-        complex_result = _run_chain_complex(
+        complex_result = _chain_complex(
             HochschildChainComplexRequest(algebra=alg, max_degree=1)
         )
         assert complex_result.group_dimensions == (1, 9)
@@ -181,9 +160,7 @@ class TestHochschildAdmissionAndTopDegree:
         assert 2 * (boundary + 1) ** 5 > MAX_ASSOCIATIVITY_DOT_STEPS
         algebra = _coordinatewise_algebra(2, boundary + 1)
         with pytest.raises(ValueError) as exc_info:
-            _run_chain_complex(
-                HochschildChainComplexRequest(algebra=algebra, max_degree=1)
-            )
+            _chain_complex(HochschildChainComplexRequest(algebra=algebra, max_degree=1))
         assert error_code(exc_info.value) == "hochschild_complex.associativity_budget"
 
     def test_structure_input_budget_rejected(self) -> None:
@@ -196,9 +173,7 @@ class TestHochschildAdmissionAndTopDegree:
         assert oversized**3 > MAX_STRUCTURE_CONSTANT_ENTRIES
         algebra = _coordinatewise_algebra(2, oversized)
         with pytest.raises(ValueError) as exc_info:
-            _run_chain_complex(
-                HochschildChainComplexRequest(algebra=algebra, max_degree=1)
-            )
+            _chain_complex(HochschildChainComplexRequest(algebra=algebra, max_degree=1))
         assert error_code(exc_info.value) == "hochschild_complex.input_budget"
 
     def test_request_budgets_bind_above_the_old_dimension_ceiling(self) -> None:
@@ -207,7 +182,7 @@ class TestHochschildAdmissionAndTopDegree:
             algebra=_coordinatewise_algebra(2, 10), max_degree=4
         )
         with pytest.raises(ValueError) as exc_info:
-            _run_homology(request)
+            _homology(request)
         assert error_code(exc_info.value) == "hochschild_complex.tensor_budget"
 
 
@@ -224,13 +199,16 @@ class TestChainComplexSourceBinding:
 
     def test_result_retains_its_source(self) -> None:
         algebra = self._swap_algebra()
-        result = _run_chain_complex(
+        result = _chain_complex(
             HochschildChainComplexRequest(algebra=algebra, max_degree=3)
         )
         assert result.algebra == algebra
         assert result.algebra_dimension == 2
         assert result.group_dimensions == (1, 2, 4, 8)
-        HochschildChainComplexResult.model_validate(result.model_dump())
+        assert all(d.matrix.prime == algebra.prime for d in result.differentials)
+        assert (
+            HochschildChainComplexResult.model_validate(result.model_dump()) == result
+        )
 
     def test_authored_payload_rejected(self) -> None:
         with _validation_error("missing"):
@@ -254,7 +232,7 @@ class TestChainComplexSourceBinding:
 
     def test_inconsistent_group_dimensions_rejected(self) -> None:
         algebra = self._swap_algebra()
-        result = _run_chain_complex(
+        result = _chain_complex(
             HochschildChainComplexRequest(algebra=algebra, max_degree=2)
         )
         payload = result.model_dump()
@@ -264,7 +242,7 @@ class TestChainComplexSourceBinding:
 
     def test_mismatched_prime_rejected(self) -> None:
         algebra = self._swap_algebra()
-        result = _run_chain_complex(
+        result = _chain_complex(
             HochschildChainComplexRequest(algebra=algebra, max_degree=1)
         )
         payload = result.model_dump()
@@ -280,7 +258,7 @@ class TestChainComplexSourceBinding:
         silently switching fields inside rank/RREF/nullspace consumers.
         """
         algebra = _dual_numbers(5)
-        result = _run_chain_complex(
+        result = _chain_complex(
             HochschildChainComplexRequest(algebra=algebra, max_degree=1)
         )
         assert result.differentials[0].matrix.entries != ((0,),)
@@ -300,7 +278,7 @@ class TestChainComplexSourceBinding:
             ),
             augmentation=(0, 0),
         )
-        result = _run_chain_complex(
+        result = _chain_complex(
             HochschildChainComplexRequest(algebra=zero_algebra, max_degree=1)
         )
         assert result.differentials[0].matrix.entries == ((0, 0),)
@@ -308,18 +286,6 @@ class TestChainComplexSourceBinding:
         payload["differentials"][0]["matrix"]["prime"] = 7
         with _validation_error("hochschild_complex.differential_prime"):
             HochschildChainComplexResult.model_validate(payload)
-
-    def test_matching_differential_prime_accepted(self) -> None:
-        """Round-tripped differentials carrying the algebra prime still validate."""
-        algebra = self._swap_algebra()
-        result = _run_chain_complex(
-            HochschildChainComplexRequest(algebra=algebra, max_degree=2)
-        )
-        assert all(
-            differential.matrix.prime == algebra.prime
-            for differential in result.differentials
-        )
-        HochschildChainComplexResult.model_validate(result.model_dump())
 
 
 class TestHomologySourceBinding:
@@ -330,7 +296,7 @@ class TestHomologySourceBinding:
             structure_constants=(((1,),),),
             augmentation=(1,),
         )
-        genuine = _run_homology(HochschildHomologyRequest(algebra=alg, max_degree=2))
+        genuine = _homology(HochschildHomologyRequest(algebra=alg, max_degree=2))
         payload = genuine.model_dump()
         payload["prime"] = 7
         with _validation_error("hochschild_complex.prime_binding"):
@@ -339,7 +305,7 @@ class TestHomologySourceBinding:
     def test_serialized_chain_claim_is_verifiable_and_forgery_is_structural(
         self,
     ) -> None:
-        result = _run_chain_complex(
+        result = _chain_complex(
             HochschildChainComplexRequest(algebra=_dual_numbers(5), max_degree=2)
         )
         decoded = HochschildChainComplexResult.model_validate_json(
@@ -358,7 +324,7 @@ class TestHomologySourceBinding:
     def test_serialized_homology_claim_is_verifiable_and_forgery_is_structural(
         self,
     ) -> None:
-        result = _run_homology(
+        result = _homology(
             HochschildHomologyRequest(algebra=_dual_numbers(5), max_degree=2)
         )
         decoded = HochschildHomologyResult.model_validate_json(result.model_dump_json())
@@ -390,7 +356,7 @@ class TestAugmentationEndpointFaces:
 
     def test_dual_numbers_hh_is_one_in_every_degree(self) -> None:
         """HH_n(GF(p)[x]/(x^2), K) = K for all n; adjacent-only would give H_1 = 0."""
-        result = _run_homology(
+        result = _homology(
             HochschildHomologyRequest(algebra=_dual_numbers(5), max_degree=4)
         )
         assert [group.betti for group in result.groups] == [1, 1, 1, 1, 1]
@@ -406,7 +372,7 @@ class TestAugmentationEndpointFaces:
             ),
             augmentation=(0, 0),
         )
-        result = _run_homology(HochschildHomologyRequest(algebra=zeroed, max_degree=3))
+        result = _homology(HochschildHomologyRequest(algebra=zeroed, max_degree=3))
         # With no augmentation action the image of d_2 is all of A
         # (1*1 = 1 spans), so H_1 vanishes - the pre-fix behaviour.
         bettis = {group.degree: group.betti for group in result.groups}
@@ -466,9 +432,7 @@ class TestAugmentationEndpointFaces:
             augmentation=(1, 1),
         )
         with pytest.raises(ValueError) as exc_info:
-            _run_chain_complex(
-                HochschildChainComplexRequest(algebra=algebra, max_degree=1)
-            )
+            _chain_complex(HochschildChainComplexRequest(algebra=algebra, max_degree=1))
         assert (
             error_code(exc_info.value) == "hochschild_complex.augmentation_homomorphism"
         )

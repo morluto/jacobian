@@ -18,21 +18,20 @@ from jacobian.math.polynomials.ideals._models import (
     MAX_GENERATORS,
     MAX_INPUT_EXPONENT,
     MAX_VARS,
+    EliminationIdealRequest,
     EliminationIdealResult,
     IdealComputationBudget,
     IdealQuotientRequest,
-    IdealQuotientResult,
     IdealRadicalMembershipRequest,
-    IdealRadicalMembershipResult,
     IdealRadicalRequest,
-    IdealRadicalResult,
     IdealSaturationRequest,
 )
-from jacobian.math.polynomials.ideals._tools import TOOLS
-from jacobian.math.polynomials.ideals.operations import (
-    ideal_quotient,
-    ideal_radical,
-    ideal_radical_membership,
+from jacobian.math.polynomials.ideals._tools import (
+    TOOLS,
+    _run_elimination,
+    _run_quotient,
+    _run_radical,
+    _run_radical_membership,
 )
 from jacobian.math.polynomials.values import (
     RationalPolynomial,
@@ -40,22 +39,6 @@ from jacobian.math.polynomials.values import (
     RationalPolynomialTerm,
     SparseRationalPolynomial,
 )
-
-
-def _run_radical(request: IdealRadicalRequest) -> IdealRadicalResult:
-    return ideal_radical(request.ideal, resource_budget=request.resource_budget)
-
-
-def _run_radical_membership(
-    request: IdealRadicalMembershipRequest,
-) -> IdealRadicalMembershipResult:
-    return ideal_radical_membership(request.ideal, request.polynomial)
-
-
-def _run_quotient(request: IdealQuotientRequest) -> IdealQuotientResult:
-    return ideal_quotient(
-        request.dividend, request.divisor, resource_budget=request.resource_budget
-    )
 
 
 def _polynomial(
@@ -476,16 +459,11 @@ def test_ideal_radical_agrees_with_independent_monomial_oracle(
 @requires_singular
 @pytest.mark.requires_backend("singular")
 def test_ideal_quotient_counterexample_is_exact() -> None:
-    result = _run_quotient(
-        IdealQuotientRequest(
-            dividend=_ideal(("x", "y"), {(1, 0): 1}),
-            divisor=_ideal(("x", "y"), {(2, 0): 1, (0, 1): 1}),
-        )
-    )
-    assert result.quotient is not None
-    assert _equal(result.quotient, _ideal(("x", "y"), {(1, 0): 1}))
     dividend = _ideal(("x", "y"), {(1, 0): 1})
     divisor = _ideal(("x", "y"), {(2, 0): 1, (0, 1): 1})
+    result = _run_quotient(IdealQuotientRequest(dividend=dividend, divisor=divisor))
+    assert result.quotient is not None
+    assert _equal(result.quotient, dividend)
     assert all(
         _contains_product(dividend, quotient_generator, divisor_generator)
         for quotient_generator in result.quotient.generators
@@ -731,16 +709,11 @@ class TestEliminationIdealSemantics:
 
     def test_eliminated_variables_lead_lex_order(self) -> None:
         """Eliminating y from <x-y, y^2-1> yields <x^2-1>."""
-        result = self._eliminate(
-            [(((1, 0), 1), ((0, 1), -1)), (((0, 2), 1), ((0, 0), -1))],
-            ("y",),
+        ideal = _ideal(("x", "y"), {(1, 0): 1, (0, 1): -1}, {(0, 2): 1, (0, 0): -1})
+        result = _run_elimination(
+            EliminationIdealRequest(ideal=ideal, eliminated_variables=("y",))
         )
-        terms = self._terms(result)
-        assert (("1", "1", (2,))) in [tuple(t) for t in terms]
-        assert tuple((n, d, e) for n, d, e in terms)[:2] == (
-            ("1", "1", (2,)),
-            ("-1", "1", (0,)),
-        )
+        assert result.elimination_ideal == _ideal(("x",), {(2,): 1, (0,): -1})
 
     @pytest.mark.parametrize(
         "generators",

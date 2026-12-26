@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import subprocess
+import unicodedata
 from pathlib import Path
 
 import yaml
@@ -314,40 +316,33 @@ def test_required_accepts_exactly_the_results_selected_by_the_plan(
                     )
 
 
-def _scale_marked_tests(path: Path) -> set[str]:
-    """Return test-function names carrying the ``scale`` tier marker."""
-
-    import ast
-
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+def _scale_and_ordinary_tests(path: Path) -> tuple[set[str], set[str]]:
+    """Classify explicit function decorators with one parse per candidate."""
+    source = path.read_text(encoding="utf-8")
+    # Python normalizes identifiers, including decorator attributes.
+    if "scale" not in unicodedata.normalize("NFKC", source):
+        return set(), set()
     marked: set[str] = set()
-    for node in ast.walk(tree):
+    ordinary: set[str] = set()
+    for node in ast.walk(ast.parse(source, filename=str(path))):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
+        markers = set()
         for decorator in node.decorator_list:
-            candidate = decorator
-            if isinstance(candidate, ast.Call):
-                candidate = candidate.func
-            if not isinstance(candidate, ast.Attribute):
-                continue
-            if candidate.attr != "scale":
-                continue
-            owner = candidate.value
-            if isinstance(owner, ast.Attribute) and owner.attr == "mark":
-                marked.add(node.name)
-    return marked
-
-
-def _all_test_functions(path: Path) -> set[str]:
-    import ast
-
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    return {
-        node.name
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name.startswith("test_")
-    }
+            candidate = decorator.func if isinstance(decorator, ast.Call) else decorator
+            if (
+                isinstance(candidate, ast.Attribute)
+                and isinstance(candidate.value, ast.Attribute)
+                and candidate.value.attr == "mark"
+            ):
+                markers.add(candidate.attr)
+        if "scale" in markers:
+            marked.add(node.name)
+        elif node.name.startswith("test_") and not markers.intersection(
+            {"property", "exhaustive"}
+        ):
+            ordinary.add(node.name)
+    return marked, ordinary - marked
 
 
 def test_scale_evidence_keeps_an_ordinary_regression_in_its_module() -> None:
@@ -365,13 +360,12 @@ def test_scale_evidence_keeps_an_ordinary_regression_in_its_module() -> None:
     offenders: list[str] = []
     scale_modules = 0
     for path in sorted(math_root.rglob("test_*.py")):
-        marked = _scale_marked_tests(path)
+        marked, ordinary = _scale_and_ordinary_tests(path)
         if not marked:
             continue
         scale_modules += 1
         if path.stem.endswith("scale") or path.stem.startswith("test_scale"):
             continue
-        ordinary = _all_test_functions(path) - marked
         if not ordinary:
             offenders.append(str(path.relative_to(ROOT)))
 

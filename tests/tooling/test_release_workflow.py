@@ -1,9 +1,10 @@
 import json
 import os
 import subprocess
+from functools import cache
 from pathlib import Path
 from tomllib import loads
-from typing import cast
+from typing import Any
 
 import pytest
 import yaml
@@ -16,61 +17,41 @@ RELEASE_PLEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release-please.yml"
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
 
-def _workflow() -> dict[str, object]:
-    value = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+@cache
+def _workflow() -> dict[str, Any]:
+    value = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
     assert isinstance(value, dict)
     return value
 
 
-def _job(workflow: dict[str, object], name: str) -> dict[str, object]:
-    jobs = workflow["jobs"]
-    assert isinstance(jobs, dict)
-    job = jobs[name]
+def _job(name: str) -> dict[str, Any]:
+    job = _workflow()["jobs"][name]
     assert isinstance(job, dict)
     return job
 
 
-def _named_step(job: dict[str, object], name: str) -> dict[str, object]:
-    steps = job["steps"]
-    assert isinstance(steps, list)
-    step = next(
-        step for step in steps if isinstance(step, dict) and step.get("name") == name
-    )
-    assert isinstance(step, dict)
-    return step
+def _named_step(job: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(step for step in job["steps"] if step.get("name") == name)
 
 
-def _step_names(job: dict[str, object]) -> list[str]:
-    steps = job["steps"]
-    assert isinstance(steps, list)
-    return [step["name"] for step in steps if isinstance(step, dict) and "name" in step]
+def _step_names(job: dict[str, Any]) -> list[str]:
+    return [step["name"] for step in job["steps"] if "name" in step]
 
 
 def test_release_build_resolves_and_verifies_one_immutable_sha() -> None:
-    workflow = _workflow()
-    yaml_workflow = cast(dict[object, object], workflow)
-    triggers = yaml_workflow[True]
-    assert isinstance(triggers, dict)
+    triggers = _workflow()["on"]
     assert triggers["release"] == {"types": ["published"]}
     assert "workflow_dispatch" in triggers
 
-    build = _job(workflow, "build")
-    outputs = build["outputs"]
-    assert isinstance(outputs, dict)
-    assert outputs["release_sha"] == "${{ steps.release.outputs.sha }}"
-
-    steps = build["steps"]
-    assert isinstance(steps, list)
+    build = _job("build")
+    sha = "${{ steps.release.outputs.sha }}"
+    assert build["outputs"]["release_sha"] == sha
     checkout = next(
         step
-        for step in steps
-        if isinstance(step, dict)
-        and isinstance(step.get("uses"), str)
-        and step["uses"].startswith("actions/checkout@")
+        for step in build["steps"]
+        if step.get("uses", "").startswith("actions/checkout@")
     )
-    checkout_with = checkout["with"]
-    assert isinstance(checkout_with, dict)
-    assert checkout_with["ref"] == "${{ steps.release.outputs.sha }}"
+    assert checkout["with"]["ref"] == sha
 
     verification = _named_step(build, "Verify release commit")
     assert verification["run"] == 'test "$(git rev-parse HEAD)" = "$RELEASE_SHA"'
@@ -110,7 +91,7 @@ def test_release_candidate_dispatches_full_ci_after_lockfile_sync() -> None:
 
 
 def test_mcp_publisher_is_verified_before_oidc_or_publication() -> None:
-    publisher = _job(_workflow(), "publish-mcp")
+    publisher = _job("publish-mcp")
     install = _named_step(publisher, "Install MCP Registry publisher")
     environment = install["env"]
     assert isinstance(environment, dict)
@@ -138,7 +119,7 @@ def test_mcp_publish_waits_for_the_npm_distribution_and_retries() -> None:
     # npm publish returns before CDN propagation, so the job must wait for the
     # exact version and retry the publish instead of racing it (v0.15.1 through
     # v0.22.0 all failed registry validation with a 404).
-    publisher = _job(_workflow(), "publish-mcp")
+    publisher = _job("publish-mcp")
 
     wait = _named_step(publisher, "Wait for the npm distribution to become visible")
     wait_script = wait["run"]
@@ -161,21 +142,30 @@ def test_mcp_publish_waits_for_the_npm_distribution_and_retries() -> None:
     assert "sleep" in publish_script
 
 
-@pytest.mark.parametrize("version,tag", [("1.2.3", "latest"), ("1.2.3-rc.2", "alpha")])
 @pytest.mark.parametrize(
-    "package,lookup",
+    "version,tag,package,lookup,current,outcome",
     [
-        ("present", "present"),
-        ("present", "E404"),
-        ("present", "E503"),
-        ("E404", "E404"),
-        ("E503", "E404"),
+        ("1.2.3", "latest", "present", "present", "", "skip"),
+        ("1.2.3-rc.2", "alpha", "present", "E404", "", "publish"),
+        ("1.2.3", "latest", "present", "E404", "1.2.2", "publish"),
+        ("1.2.3", "latest", "present", "E503", "", "error"),
+        ("1.2.3", "latest", "E503", "E404", "", "error"),
+        ("1.2.3", "latest", "E404", "E404", "", "publish"),
+        ("1.2.3-rc.2", "alpha", "present", "E404", "1.2.3-beta.10", "publish"),
+        ("1.2.3", "latest", "present", "E404", "1.2.10", "rollback"),
+        ("1.2.3-rc.2", "alpha", "present", "E404", "1.2.3-rc.10", "rollback"),
     ],
 )
 def test_npm_release_writes_only_absent_versions(
-    tmp_path: Path, version: str, tag: str, package: str, lookup: str
+    tmp_path: Path,
+    version: str,
+    tag: str,
+    package: str,
+    lookup: str,
+    current: str,
+    outcome: str,
 ) -> None:
-    job = _job(_workflow(), "publish-npm")
+    job = _job("publish-npm")
     script = _named_step(job, "Publish npm distribution")["run"]
     assert isinstance(script, str)
     npm_dir = tmp_path / "npm"
@@ -195,7 +185,7 @@ npm() {
     fi
     if [[ "$2" == jacobian ]]; then
         local lookup="$PACKAGE"
-        local value='{}'
+        local value="$TAGS"
     elif [[ "$2" == "jacobian@$VERSION" ]]; then
         local lookup="$LOOKUP"
         local value="$VERSION"
@@ -218,6 +208,7 @@ npm() {
             "PATH": os.environ["PATH"],
             "VERSION": version,
             "PACKAGE": package,
+            "TAGS": json.dumps({tag: current} if current else {}),
             "LOOKUP": lookup,
         },
         capture_output=True,
@@ -227,10 +218,12 @@ npm() {
     writes = tmp_path / "writes"
     assert (writes.read_text().splitlines() if writes.exists() else []) == (
         [f"publish artifacts/npm/package.tgz --access public --tag {tag}"]
-        if lookup == "E404" and package != "E503"
+        if outcome == "publish"
         else []
     )
-    assert (run.returncode == 0) == ("E503" not in (package, lookup)), run.stderr
+    assert (run.returncode == 0) == (outcome in {"skip", "publish"}), run.stderr
+    if outcome == "rollback":
+        assert f"{tag} already points to newer version {current}" in run.stderr
 
 
 def test_release_please_updates_all_mcp_server_versions() -> None:

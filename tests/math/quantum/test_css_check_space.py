@@ -45,191 +45,96 @@ def _subsets(
         yield from combinations(rows, size)
 
 
+type Bits = tuple[int, ...]
+
+
+def _dot(left: Bits, right: Bits) -> int:
+    return sum(a * b for a, b in zip(left, right, strict=True)) % 2
+
+
+def _check_sector(
+    vectors: tuple[Bits, ...],
+    checks: tuple[Bits, ...],
+    stabilizers: set[Bits],
+    logical_basis: tuple[Bits, ...],
+    distance: int | None,
+    representative: Bits | None,
+) -> None:
+    normalizer = {v for v in vectors if all(not _dot(v, check) for check in checks)}
+    # Spanning the normalizer together with S and having exactly log2(|N/S|)
+    # vectors proves that these representatives form a quotient basis.
+    assert len(normalizer) == len(stabilizers) * (1 << len(logical_basis))
+    assert _span((*stabilizers, *logical_basis), len(vectors[0])) == normalizer
+    candidates = normalizer - stabilizers
+    if not candidates:
+        assert distance is None and representative is None
+        return
+    minimum = min(
+        candidates, key=lambda v: (sum(v), tuple(i for i, bit in enumerate(v) if bit))
+    )
+    assert (distance, representative) == (sum(minimum), minimum)
+
+
 @pytest.mark.parametrize("n", (1, 2))
 def test_all_binary_check_families_match_independent_css_oracle(n: int) -> None:
-    rows = tuple(tuple(bits) for bits in product((0, 1), repeat=n))
+    rows = tuple(product((0, 1), repeat=n))
     register = QubitRegister(qubit_ids=tuple(f"q{i}" for i in range(n)))
-    for x_checks in _subsets(rows):
-        for z_checks in _subsets(rows):
-            orthogonal = all(
-                sum(x * z for x, z in zip(xrow, zrow, strict=True)) % 2 == 0
-                for xrow in x_checks
-                for zrow in z_checks
-            )
-            result = css_check_space(register, x_checks, z_checks)
-            assert (result.css_check_space is not None) is orthogonal
-            if not orthogonal:
-                witness = result.witness
-                assert witness is not None
-                assert (
-                    sum(
-                        x * z
-                        for x, z in zip(
-                            x_checks[witness.x_row],
-                            z_checks[witness.z_row],
-                            strict=True,
-                        )
-                    )
-                    % 2
-                    == 1
-                )
-                continue
-            assert result.witness is None
-            css_value = result.css_check_space
-            assert css_value is not None
-            x_basis = tuple(row.x_bits for row in css_value.x_check_basis)
-            z_basis = tuple(row.z_bits for row in css_value.z_check_basis)
-            assert _span(x_basis, n) == _span(x_checks, n)
-            assert _span(z_basis, n) == _span(z_checks, n)
-            combined_rows = tuple(
-                (*row.x_bits, *row.z_bits) for row in css_value.check_space.basis
-            )
-            expected = {
-                (*x, *z) for x in _span(x_checks, n) for z in _span(z_checks, n)
-            }
-            assert _span(combined_rows, 2 * n) == expected
-            distance = css_exact_distance(css_value)
-            if distance.logical_qubits == 0:
-                assert distance.x_distance is distance.z_distance is None
-                continue
-            x_stabilizers = _span(x_basis, n)
-            z_stabilizers = _span(z_basis, n)
+    for x_checks, z_checks in product(_subsets(rows), repeat=2):
+        result = css_check_space(register, x_checks, z_checks)
+        if any(_dot(x, z) for x in x_checks for z in z_checks):
+            assert result.css_check_space is None
+            witness = result.witness
+            assert witness is not None
+            assert witness.qubit_register == register
+            assert witness.x_bits == x_checks[witness.x_row]
+            assert witness.z_bits == z_checks[witness.z_row]
+            assert _dot(witness.x_bits, witness.z_bits) == 1
+            continue
+        assert result.witness is None
+        css = result.css_check_space
+        assert css is not None and css.qubit_register == register
+        xs, zs = _span(x_checks, n), _span(z_checks, n)
+        assert _span(tuple(row.x_bits for row in css.x_check_basis), n) == xs
+        assert _span(tuple(row.z_bits for row in css.z_check_basis), n) == zs
+        combined = tuple((*row.x_bits, *row.z_bits) for row in css.check_space.basis)
+        assert _span(combined, 2 * n) == {(*x, *z) for x in xs for z in zs}
 
-            def oracle_distance(
-                checks: tuple[tuple[int, ...], ...],
-                stabilizers: set[tuple[int, ...]],
-            ) -> tuple[int, tuple[int, ...]]:
-                logicals = tuple(
-                    vector
-                    for vector in product((0, 1), repeat=n)
-                    if all(
-                        sum(a * b for a, b in zip(vector, check, strict=True)) % 2 == 0
-                        for check in checks
-                    )
-                    and vector not in stabilizers
-                )
-                _, vector = min(
-                    (
-                        (
-                            sum(vector),
-                            tuple(i for i, bit in enumerate(vector) if bit),
-                        ),
-                        vector,
-                    )
-                    for vector in logicals
-                )
-                return sum(vector), vector
-
-            expected_x_distance, expected_x = oracle_distance(z_checks, x_stabilizers)
-            expected_z_distance, expected_z = oracle_distance(x_checks, z_stabilizers)
-            assert distance.x_distance == expected_x_distance
-            assert distance.z_distance == expected_z_distance
-            assert distance.x_representative is not None
-            assert distance.z_representative is not None
-            assert distance.x_representative.x_bits == expected_x
-            assert distance.z_representative.z_bits == expected_z
-
-
-def test_css_logical_frames_exhaust_small_quotients_independently() -> None:
-    for n in (1, 2):
-        rows = tuple(tuple(bits) for bits in product((0, 1), repeat=n))
-        register = QubitRegister(qubit_ids=tuple(f"q{i}" for i in range(n)))
-        for x_checks in _subsets(rows):
-            for z_checks in _subsets(rows):
-                if any(
-                    sum(x * z for x, z in zip(a, b, strict=True)) % 2
-                    for a in x_checks
-                    for b in z_checks
-                ):
-                    continue
-                css = css_check_space(register, x_checks, z_checks).css_check_space
-                assert css is not None
-                frame = css_logical_pauli_frame(css)
-                x_stabilizers = _span(tuple(row.x_bits for row in css.x_check_basis), n)
-                z_stabilizers = _span(tuple(row.z_bits for row in css.z_check_basis), n)
-                x_normalizer = {
-                    vector
-                    for vector in product((0, 1), repeat=n)
-                    if all(
-                        sum(a * b for a, b in zip(vector, row, strict=True)) % 2 == 0
-                        for row in z_checks
-                    )
-                }
-                z_normalizer = {
-                    vector
-                    for vector in product((0, 1), repeat=n)
-                    if all(
-                        sum(a * b for a, b in zip(vector, row, strict=True)) % 2 == 0
-                        for row in x_checks
-                    )
-                }
-
-                def quotient_classes(
-                    normalizer: set[tuple[int, ...]], stabilizers: set[tuple[int, ...]]
-                ) -> set[tuple[int, ...]]:
-                    return {
-                        min(
-                            tuple(
-                                (a + b) % 2
-                                for a, b in zip(vector, stabilizer, strict=True)
-                            )
-                            for stabilizer in stabilizers
-                        )
-                        for vector in normalizer
-                    }
-
-                expected_x = quotient_classes(x_normalizer, x_stabilizers)
-                expected_z = quotient_classes(z_normalizer, z_stabilizers)
-                x_basis = tuple(row.x_bits for row in frame.x_logical_basis)
-                z_basis = tuple(row.z_bits for row in frame.z_logical_basis)
-                generated_x = {
-                    tuple(
-                        sum(
-                            coefficient * row[i]
-                            for coefficient, row in zip(mask, x_basis, strict=True)
-                        )
-                        % 2
-                        for i in range(n)
-                    )
-                    for mask in product((0, 1), repeat=frame.logical_qubits)
-                }
-                generated_z = {
-                    tuple(
-                        sum(
-                            coefficient * row[i]
-                            for coefficient, row in zip(mask, z_basis, strict=True)
-                        )
-                        % 2
-                        for i in range(n)
-                    )
-                    for mask in product((0, 1), repeat=frame.logical_qubits)
-                }
-                assert {
-                    min(
-                        tuple((a + b) % 2 for a, b in zip(v, s, strict=True))
-                        for s in x_stabilizers
-                    )
-                    for v in generated_x
-                } == expected_x
-                assert {
-                    min(
-                        tuple((a + b) % 2 for a, b in zip(v, s, strict=True))
-                        for s in z_stabilizers
-                    )
-                    for v in generated_z
-                } == expected_z
-                assert len(expected_x) == len(expected_z) == 2**frame.logical_qubits
-                assert all(
-                    sum(x * z for x, z in zip(xrow, zrow, strict=True)) % 2
-                    == int(i == j)
-                    for i, xrow in enumerate(x_basis)
-                    for j, zrow in enumerate(z_basis)
-                )
+        frame = css_logical_pauli_frame(css)
+        distance = css_exact_distance(css)
+        assert frame.css_check_space == distance.css_check_space == css
+        assert frame.logical_qubits == distance.logical_qubits
+        xl = tuple(row.x_bits for row in frame.x_logical_basis)
+        zl = tuple(row.z_bits for row in frame.z_logical_basis)
+        assert len(xl) == len(zl) == frame.logical_qubits
+        _check_sector(
+            rows,
+            z_checks,
+            xs,
+            xl,
+            distance.x_distance,
+            None
+            if distance.x_representative is None
+            else distance.x_representative.x_bits,
+        )
+        _check_sector(
+            rows,
+            x_checks,
+            zs,
+            zl,
+            distance.z_distance,
+            None
+            if distance.z_representative is None
+            else distance.z_representative.z_bits,
+        )
+        assert all(
+            _dot(x, z) == int(i == j)
+            for i, x in enumerate(xl)
+            for j, z in enumerate(zl)
+        )
 
 
 def test_css_distance_search_envelope_admits_nineteen_and_rejects_twenty() -> None:
     from jacobian.catalog.models import OperationResourceAdmissionError
-    from jacobian.math.quantum import css_exact_distance
 
     for n, x_rank, z_rank, expect_distance in ((19, 9, 9, True), (20, 10, 9, False)):
         register = QubitRegister(qubit_ids=tuple(f"q{i}" for i in range(n)))
@@ -244,8 +149,12 @@ def test_css_distance_search_envelope_admits_nineteen_and_rejects_twenty() -> No
             assert result.logical_qubits == 1
             assert result.x_distance == result.z_distance == 1
         else:
-            with pytest.raises(OperationResourceAdmissionError):
+            with pytest.raises(OperationResourceAdmissionError) as error:
                 css_exact_distance(css)
+            assert (
+                error.value.errors()[0]["type"]
+                == "quantum.stabilizer.css.distance.search_over_envelope"
+            )
 
 
 def test_css_distance_keeps_asymmetric_x_and_z_conventions() -> None:
@@ -357,7 +266,9 @@ def test_witness_deserialization_stays_structural_after_kernel_admission() -> No
     )
     # Transport must not recompute the GF(2) inner product: a structurally
     # valid row pair deserializes without a mathematical replay.
-    assert CSSNonOrthogonalWitness.model_validate(flipped).x_bits == witness.x_bits
+    decoded = CSSNonOrthogonalWitness.model_validate(flipped)
+    assert decoded.x_bits == witness.x_bits
+    assert decoded.z_bits == tuple(flipped["z_bits"])
 
 
 def test_witness_retains_its_ordered_register_context() -> None:
@@ -406,7 +317,8 @@ def test_result_validators_stay_structural_after_kernel_admission() -> None:
         "source": source.model_dump(mode="json"),
         "commutation_matrix": [[1]],
     }
-    assert PauliFamilyCommutationResult.model_validate(forged).source == source
+    decoded = PauliFamilyCommutationResult.model_validate(forged)
+    assert decoded.source == source and decoded.commutation_matrix == ((1,),)
 
     error = PhaseFreeQubitPauli(register=register, x_bits=(0,), z_bits=(1,))
     syndrome = StabilizerSyndromeResult.model_validate(
@@ -417,7 +329,7 @@ def test_result_validators_stay_structural_after_kernel_admission() -> None:
             "zero_syndrome": True,
         }
     )
-    assert syndrome.syndrome == (1,)
+    assert syndrome.syndrome == (1,) and syndrome.zero_syndrome
 
     equivalence = StabilizerErrorEquivalenceResult.model_validate(
         {

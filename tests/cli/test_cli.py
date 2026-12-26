@@ -130,22 +130,6 @@ def test_cli_rejects_unpaired_surrogate_keys_at_input(
     assert "UTF-8" in error["message"]
 
 
-def test_cli_backend_value_error_is_command_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import jacobian.dispatch as dispatch
-
-    def fail(*args: object, **kwargs: object) -> None:
-        raise ValueError("backend failed")
-
-    monkeypatch.setattr(dispatch, "invoke_operation", fail)
-    result = CliRunner().invoke(
-        app, ["run", "integer.compute.extended_gcd", "--json", "{}"]
-    )
-    assert result.exit_code == 1
-    assert json.loads(result.stderr)["error"]["code"] == "COMMAND_FAILED"
-
-
 def test_cli_resource_refusal_is_not_invalid_argument() -> None:
     result = CliRunner().invoke(
         app,

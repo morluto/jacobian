@@ -17,6 +17,34 @@ class _InvalidArgumentError(ValueError):
     """An invalid CLI argument or payload source."""
 
 
+def _error_code(exc: Exception) -> str:
+    # Reject malformed input without importing the operation catalog.
+    if isinstance(exc, (_InvalidArgumentError, CanonicalizationError)):
+        return "INVALID_ARGUMENT"
+
+    from jacobian.catalog.models import (
+        OperationDomainValidationError,
+        OperationResourceAdmissionError,
+    )
+    from jacobian.dispatch import (
+        OperationRequestValidationError,
+        _OperationResolutionError,
+    )
+
+    if isinstance(exc, OperationResourceAdmissionError):
+        return "RESOURCE_NOT_ADMITTED"
+    if isinstance(
+        exc,
+        (
+            OperationRequestValidationError,
+            OperationDomainValidationError,
+            _OperationResolutionError,
+        ),
+    ):
+        return "INVALID_ARGUMENT"
+    return "COMMAND_FAILED"
+
+
 class JacobianGroup(TyperGroup):
     """Translate command failures into one stable JSON error."""
 
@@ -26,35 +54,11 @@ class JacobianGroup(TyperGroup):
         except (_click.ClickException, typer.Abort, typer.Exit):
             raise
         except Exception as exc:
-            from jacobian.catalog.models import (
-                OperationDomainValidationError,
-                OperationResourceAdmissionError,
-            )
-            from jacobian.dispatch import (
-                OperationRequestValidationError,
-                _OperationResolutionError,
-            )
-
-            if isinstance(exc, OperationResourceAdmissionError):
-                code = "RESOURCE_NOT_ADMITTED"
-            elif isinstance(
-                exc,
-                (
-                    _InvalidArgumentError,
-                    CanonicalizationError,
-                    OperationRequestValidationError,
-                    OperationDomainValidationError,
-                    _OperationResolutionError,
-                ),
-            ):
-                code = "INVALID_ARGUMENT"
-            else:
-                code = "COMMAND_FAILED"
             typer.echo(
                 json.dumps(
                     {
                         "error": {
-                            "code": code,
+                            "code": _error_code(exc),
                             "message": str(exc),
                         }
                     },

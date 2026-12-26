@@ -35,18 +35,7 @@ def test_real_cli_rejects_oversized_file_as_invalid_argument(tmp_path: Path) -> 
     payload = tmp_path / "oversized.json"
     with payload.open("wb") as stream:
         stream.truncate(CanonicalLimits().max_input_bytes + 1)
-    result = subprocess.run(
-        [
-            str(Path(sys.executable).parent / "jacobian"),
-            "run",
-            "integer.compute.extended_gcd",
-            "--file",
-            str(payload),
-        ],
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
+    result = _run_file(payload)
     assert result.returncode == 1
     assert result.stdout == b""
     error = json.loads(result.stderr)["error"]
@@ -61,7 +50,19 @@ def test_cli_accepts_valid_json_at_the_exact_file_byte_limit(tmp_path: Path) -> 
     with payload.open("wb") as stream:
         stream.write(source)
         stream.write(b" " * (limit - len(source)))
-    result = subprocess.run(
+    result = _run_file(payload)
+    assert result.returncode == 0, result.stderr.decode()
+    output = json.loads(result.stdout)["output"]
+    assert int(output["gcd"]) == 6
+    assert (
+        84 * int(output["left_coefficient"]) + 30 * int(output["right_coefficient"])
+        == 6
+    )
+    assert result.stderr == b""
+
+
+def _run_file(payload: Path) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
         [
             str(Path(sys.executable).parent / "jacobian"),
             "run",
@@ -73,11 +74,3 @@ def test_cli_accepts_valid_json_at_the_exact_file_byte_limit(tmp_path: Path) -> 
         timeout=60,
         check=False,
     )
-    assert result.returncode == 0, result.stderr.decode()
-    output = json.loads(result.stdout)["output"]
-    assert int(output["gcd"]) == 6
-    assert (
-        84 * int(output["left_coefficient"]) + 30 * int(output["right_coefficient"])
-        == 6
-    )
-    assert result.stderr == b""

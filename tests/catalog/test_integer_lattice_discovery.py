@@ -7,32 +7,25 @@ from jacobian.catalog.models import OperationMatchRequest
 
 
 @pytest.mark.parametrize(
-    "query",
+    "query,operation_id",
     [
-        "Given integer matrix A and integer vector b, determine the exact additive order of b modulo the column lattice of A and return integer multipliers witnessing m b = A x, or a separating obstruction if no positive m exists.",
-        "Find the least positive integer multiplier that puts a vector in an integer column lattice, with a witness.",
-        "Determine whether a class in an integer matrix cokernel is torsion and compute its order with unimodular transformations.",
+        (
+            "Integer column lattice canonical basis and membership with a unimodular transformation via transpose",
+            "lattice.hermite_normal_form.compute",
+        ),
+        *[
+            (query, "matrix.normal_form.smith.certified.compute")
+            for query in (
+                "Given integer matrix A and integer vector b, determine the exact additive order of b modulo the column lattice of A and return integer multipliers witnessing m b = A x, or a separating obstruction if no positive m exists.",
+                "Find the least positive integer multiplier that puts a vector in an integer column lattice, with a witness.",
+                "Determine whether a class in an integer matrix cokernel is torsion and compute its order with unimodular transformations.",
+            )
+        ],
     ],
 )
-def test_integer_lattice_order_retrieves_certified_smith(query: str) -> None:
+def test_integer_lattice_certificate_discovery(query: str, operation_id: str) -> None:
     matches = Catalog.open().match(OperationMatchRequest(need=query, limit=10)).matches
-    assert "matrix.normal_form.smith.certified.compute" in {
-        m.operation_id for m in matches
-    }
-
-
-def test_column_lattice_basis_retrieves_hermite_via_explicit_transpose() -> None:
-    matches = (
-        Catalog.open()
-        .match(
-            OperationMatchRequest(
-                need="Integer column lattice canonical basis and membership with a unimodular transformation via transpose",
-                limit=10,
-            )
-        )
-        .matches
-    )
-    assert "lattice.hermite_normal_form.compute" in {m.operation_id for m in matches}
+    assert operation_id in {m.operation_id for m in matches}
 
 
 @pytest.mark.parametrize(

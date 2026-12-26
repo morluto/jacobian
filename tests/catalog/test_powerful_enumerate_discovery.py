@@ -16,9 +16,5 @@ def test_operation_is_discoverable_with_one_executable_example() -> None:
     request = operation.request_type.model_validate(example.input)
     result = operation.run(request)
     assert result.cutoff == 100
-    assert 1 in result.family
-    assert 4 in result.family
-    assert 8 in result.family
-    assert 9 in result.family
-    assert 12 not in result.family
+    assert result.family == (1, 4, 8, 9, 16, 25, 27, 32, 36, 49, 64, 72, 81, 100)
     assert result.count == len(result.family)

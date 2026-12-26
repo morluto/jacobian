@@ -1,5 +1,7 @@
 """Catalog boundary for bounded exact Steiner triple-system construction (#1666)."""
 
+from itertools import combinations
+
 import pytest
 
 from jacobian.catalog.catalog import Catalog
@@ -27,7 +29,10 @@ def test_constructor_executes_through_public_catalog_boundary() -> None:
         Catalog.open(),
     )
     assert result.output["outcome"]["status"] == "COMPUTED"
-    assert len(result.output["outcome"]["design"]["blocks"]) == 7
+    blocks = result.output["outcome"]["design"]["blocks"]
+    assert len(blocks) == 7 and all(len(block) == 3 for block in blocks)
+    pairs = {pair for block in blocks for pair in combinations(sorted(block), 2)}
+    assert pairs == set(combinations([f"p{i}" for i in range(7)], 2))
 
 
 def test_non_array_fixed_triples_are_request_validation_errors() -> None:

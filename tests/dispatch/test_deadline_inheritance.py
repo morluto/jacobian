@@ -30,6 +30,7 @@ from jacobian.math.graphs.optimization._chromatic_bipartition import (
     ChromaticBipartitionRequest,
     find_chromatic_bipartition,
 )
+from jacobian.math.matrices._tools import MATRIX_DETERMINANT_COMPUTE
 from jacobian.process import BoundedProcessResult
 
 _OPERATION_ID = CHROMATIC_BIPARTITION_OPERATION.operation_id
@@ -40,6 +41,13 @@ _PAYLOAD: dict[str, Any] = {
     "resource_budget": {"wall_seconds": 120},
 }
 _CATALOG = Catalog((CHROMATIC_BIPARTITION_OPERATION,))
+
+
+def _run(native: bool, request: ChromaticBipartitionRequest) -> None:
+    if native:
+        find_chromatic_bipartition(request)
+    else:
+        invoke_operation(_OPERATION_ID, _PAYLOAD, _CATALOG)
 
 
 @pytest.mark.parametrize("bound", [False, True], ids=["outer", "operation"])
@@ -53,10 +61,7 @@ def test_expired_native_and_dispatched_bounds_both_refuse(bound: bool) -> None:
             if bound:
                 bind_request_deadline(now - 1)
             with pytest.raises(OperationExecutionTimeoutError) as error:
-                if native:
-                    find_chromatic_bipartition(request)
-                else:
-                    invoke_operation(_OPERATION_ID, _PAYLOAD, _CATALOG)
+                _run(native, request)
             if not native:
                 assert error.value.stage is OperationExecutionStage.REQUEST_PARSING
                 assert error.value.timeout_owner is (
@@ -135,6 +140,7 @@ def test_expired_dispatch_preserves_winning_owner_and_parent(
         with pytest.raises(OperationExecutionTimeoutError) as error:
             invoke_operation(_OPERATION_ID, _PAYLOAD, _CATALOG)
         assert error.value.timeout_owner is owner
+        assert error.value.stage is OperationExecutionStage.REQUEST_PARSING
         assert error.value.elapsed_seconds is not None
         assert error.value.elapsed_seconds >= 10
         assert current_request_execution() is parent
@@ -148,10 +154,7 @@ def test_original_start_without_outer_bound_does_not_refresh_source_budget() -> 
     for native in (True, False):
         with request_execution(original_start) as parent:
             with pytest.raises(OperationExecutionTimeoutError) as error:
-                if native:
-                    find_chromatic_bipartition(request)
-                else:
-                    invoke_operation(_OPERATION_ID, _PAYLOAD, _CATALOG)
+                _run(native, request)
             assert error.value.timeout_owner is TimeoutOwner.OPERATION_WALL
             assert current_request_execution() is parent
             if not native:
@@ -192,7 +195,7 @@ def test_child_local_deadline_keeps_its_winning_owner(
     observed_at: float,
     owner: TimeoutOwner,
 ) -> None:
-    catalog = Catalog.open()
+    catalog = Catalog((MATRIX_DETERMINANT_COMPUTE,))
     clock = 100.0
     local_time = SimpleNamespace(monotonic=lambda: clock)
     monkeypatch.setattr(_execution, "time", local_time)
@@ -288,10 +291,7 @@ def test_worker_timeout_preserves_inherited_owner_and_source_context(
             bind_request_deadline(now + bound_offset)
         inherited_deadline = parent.deadline
         with pytest.raises(OperationExecutionTimeoutError) as error:
-            if native:
-                find_chromatic_bipartition(request)
-            else:
-                invoke_operation(_OPERATION_ID, _PAYLOAD, _CATALOG)
+            _run(native, request)
         assert worker_calls == [True]
         assert error.value.timeout_owner is expected_owner
         assert error.value.configured_seconds == (120 if source_owns else None)

@@ -13,9 +13,7 @@ from jacobian.math.polynomials.multivariate._factor_backend import (
     factor_worker_containment_available,
 )
 
-_FACTOR_WORKER_OPERATION_IDS = frozenset({"polynomial.multivariate.factor.compute"})
-
-CASES = (
+EXECUTION_CASES = (
     (
         "matrix.symbolic.eigenvalues.compute",
         "matrices.symbolic.operations",
@@ -67,93 +65,7 @@ CASES = (
 )
 
 
-@pytest.mark.parametrize("operation_id,module_name,verifier_name,boundary", CASES)
-@pytest.mark.parametrize(
-    "failure",
-    (
-        RuntimeError,
-        ValueError,
-        OperationExecutionTimeoutError,
-        MemoryError,
-        OperationResourceAdmissionError,
-    ),
-)
-def test_verifier_preserves_operational_noncompletion(
-    monkeypatch: pytest.MonkeyPatch,
-    operation_id: str,
-    module_name: str,
-    verifier_name: str,
-    boundary: str,
-    failure: type[Exception],
-) -> None:
-    tool = next(tool for tool in BUILTIN_TOOLS if tool.operation_id == operation_id)
-    payload = json.loads(json.dumps(tool.examples[0].input))
-    if (
-        operation_id == "formal_series.rational.reversion.compute"
-        and boundary == "_compose_coefficients"
-    ):
-        payload["coefficients"][2] = {"num": "1", "den": "1"}
-    result = tool.run(tool.request_type.model_validate_json(json.dumps(payload)))
-    claim = tool.result_type.model_validate_json(result.model_dump_json())
-    module = importlib.import_module("jacobian.math." + module_name)
-    verifier = getattr(module, verifier_name)
-    assert verifier(claim)
-    error = (
-        OperationResourceAdmissionError(
-            location=(), code="test.resource", message="injected noncompletion"
-        )
-        if failure is OperationResourceAdmissionError
-        else failure("injected noncompletion")
-    )
-
-    def fail(*args: Any, **kwargs: Any) -> Any:
-        raise error
-
-    monkeypatch.setattr(module, boundary, fail)
-    with pytest.raises(failure, match="injected noncompletion") as caught:
-        verifier(claim)
-    assert caught.value is error
-
-
-@pytest.mark.parametrize("restriction", (False, True))
-@pytest.mark.parametrize("failure", (ValueError, OperationResourceAdmissionError))
-def test_bernstein_verifier_preserves_operational_noncompletion(
-    monkeypatch: pytest.MonkeyPatch,
-    restriction: bool,
-    failure: type[Exception],
-) -> None:
-    from jacobian.math.polynomials.bernstein import operations
-    from jacobian.math.polynomials.bernstein.values import RationalBernsteinPolynomial
-
-    tool = next(
-        t
-        for t in BUILTIN_TOOLS
-        if t.operation_id == "polynomial.bernstein.coefficients.compute"
-    )
-    result = tool.run(
-        tool.request_type.model_validate_json(json.dumps(tool.examples[0].input))
-    )
-    claim = RationalBernsteinPolynomial.model_validate_json(result.model_dump_json())
-    error = (
-        OperationResourceAdmissionError(
-            location=(), code="test.resource", message="injected noncompletion"
-        )
-        if failure is OperationResourceAdmissionError
-        else failure("injected noncompletion")
-    )
-
-    def fail(*args: Any, **kwargs: Any) -> Any:
-        raise error
-
-    monkeypatch.setattr(operations, "bernstein_coefficients", fail)
-    with pytest.raises(failure, match="injected noncompletion"):
-        if restriction:
-            operations.verify_bernstein_restriction(claim, claim)
-        else:
-            operations.verify_bernstein_coefficients(claim)
-
-
-EXPANDED_CASES: tuple[tuple[str, str, str, str], ...] = (
+REPLAY_CASES: tuple[tuple[str, str, str, str], ...] = (
     (
         "algebra.affine_map.word_collision_profile.compute",
         "algebra.affine_map_word_collision.operations",
@@ -406,9 +318,6 @@ EXPANDED_CASES: tuple[tuple[str, str, str, str], ...] = (
         "verify_strict_sublevel_measure",
         "compute_strict_sublevel_measure",
     ),
-)
-
-EXPANDED_CASES += (
     (
         "polynomial.ideal.groebner_basis.compute",
         "polynomials.ideals.operations",
@@ -445,9 +354,6 @@ EXPANDED_CASES += (
         "verify_walsh_transform",
         "walsh_hadamard_transform",
     ),
-)
-
-EXPANDED_CASES += (
     (
         "polynomial.multivariate.gcd.compute",
         "polynomials.multivariate.operations",
@@ -466,77 +372,100 @@ EXPANDED_CASES += (
         "verify_plane_component_profile",
         "compute_plane_component_profile",
     ),
+    (
+        "matrix.normal_form.smith.certified.compute",
+        "matrices.certified_snf.operations",
+        "verify_smith_normal_form_certificate",
+        "matrix_determinant",
+    ),
+    (
+        "polynomial.ideal.membership_certificate.compute",
+        "polynomials.ideals.operations",
+        "verify_ideal_membership_certificate",
+        "rational_polynomial_to_sympy",
+    ),
+)
+
+BERNSTEIN_CASES = tuple(
+    (
+        "polynomial.bernstein.coefficients.compute",
+        "polynomials.bernstein.operations",
+        verifier,
+        "bernstein_coefficients",
+    )
+    for verifier in ("verify_bernstein_coefficients", "verify_bernstein_restriction")
 )
 
 
 @pytest.mark.parametrize(
-    "operation_id,module_name,verifier_name,boundary", EXPANDED_CASES
+    "operation_id,module_name,verifier_name,boundary,failures",
+    [
+        (*case, failures)
+        for cases, failures in (
+            (
+                EXECUTION_CASES,
+                (
+                    RuntimeError,
+                    ValueError,
+                    OperationExecutionTimeoutError,
+                    MemoryError,
+                    OperationResourceAdmissionError,
+                ),
+            ),
+            (REPLAY_CASES, (ValueError, TypeError, OperationResourceAdmissionError)),
+            (BERNSTEIN_CASES, (ValueError, OperationResourceAdmissionError)),
+        )
+        for case in cases
+    ],
 )
-@pytest.mark.parametrize(
-    "failure", (ValueError, TypeError, OperationResourceAdmissionError)
-)
-def test_additional_verifier_preserves_operational_noncompletion(
+def test_verifier_preserves_operational_noncompletion(
     monkeypatch: pytest.MonkeyPatch,
     operation_id: str,
     module_name: str,
     verifier_name: str,
     boundary: str,
-    failure: type[Exception],
+    failures: tuple[type[Exception], ...],
 ) -> None:
     if (
-        operation_id in _FACTOR_WORKER_OPERATION_IDS
+        operation_id == "polynomial.multivariate.factor.compute"
         and not factor_worker_containment_available()
     ):
         pytest.skip("the genuine claim needs the hard-memory-containment worker lane")
-    test_verifier_preserves_operational_noncompletion(
-        monkeypatch, operation_id, module_name, verifier_name, boundary, failure
-    )
-
-
-@pytest.mark.parametrize("kind", ("smith", "membership"))
-@pytest.mark.parametrize(
-    "failure", (ValueError, TypeError, OperationResourceAdmissionError)
-)
-def test_authored_identity_verifier_preserves_operational_noncompletion(
-    monkeypatch: pytest.MonkeyPatch, kind: str, failure: type[Exception]
-) -> None:
-    if kind == "smith":
-        operation_id = "matrix.normal_form.smith.certified.compute"
-        module_name = "jacobian.math.matrices.certified_snf.operations"
-        verifier_name, boundary = (
-            "verify_smith_normal_form_certificate",
-            "matrix_determinant",
-        )
-    else:
-        operation_id = "polynomial.ideal.membership_certificate.compute"
-        module_name = "jacobian.math.polynomials.ideals.operations"
-        verifier_name, boundary = (
-            "verify_ideal_membership_certificate",
-            "rational_polynomial_to_sympy",
-        )
-    tool = next(t for t in BUILTIN_TOOLS if t.operation_id == operation_id)
-    result = tool.run(
-        tool.request_type.model_validate_json(json.dumps(tool.examples[0].input))
-    )
-    parsed = tool.result_type.model_validate_json(result.model_dump_json())
-    claim = parsed.certificate if kind == "smith" else parsed
-    module = importlib.import_module(module_name)
+    tool = next(tool for tool in BUILTIN_TOOLS if tool.operation_id == operation_id)
+    payload = json.loads(json.dumps(tool.examples[0].input))
+    if (
+        operation_id == "formal_series.rational.reversion.compute"
+        and boundary == "_compose_coefficients"
+    ):
+        payload["coefficients"][2] = {"num": "1", "den": "1"}
+    result = tool.run(tool.request_type.model_validate_json(json.dumps(payload)))
+    claim = tool.result_type.model_validate_json(result.model_dump_json())
+    module = importlib.import_module("jacobian.math." + module_name)
     verifier = getattr(module, verifier_name)
-    assert verifier(claim)
-    error = (
-        OperationResourceAdmissionError(
-            location=(), code="test.resource", message="injected noncompletion"
-        )
-        if failure is OperationResourceAdmissionError
-        else failure("injected noncompletion")
+    if verifier_name == "verify_smith_normal_form_certificate":
+        claim = claim.certificate
+    args = (
+        (claim, claim) if verifier_name == "verify_bernstein_restriction" else (claim,)
     )
+    assert verifier(*args)
+    # Reuse the same verified claim across operational failures at this boundary.
+    for failure in failures:
+        error = (
+            OperationResourceAdmissionError(
+                location=(), code="test.resource", message="injected noncompletion"
+            )
+            if failure is OperationResourceAdmissionError
+            else failure("injected noncompletion")
+        )
 
-    def fail(*args: Any, **kwargs: Any) -> Any:
-        raise error
+        def fail(*args: Any, _error: Exception = error, **kwargs: Any) -> Any:
+            raise _error
 
-    monkeypatch.setattr(module, boundary, fail)
-    with pytest.raises(failure, match="injected noncompletion"):
-        verifier(claim)
+        with monkeypatch.context() as patch:
+            patch.setattr(module, boundary, fail)
+            with pytest.raises(failure) as caught:
+                verifier(*args)
+            assert caught.value is error
 
 
 @pytest.mark.parametrize("kind", ("inverse", "divide", "reversion"))

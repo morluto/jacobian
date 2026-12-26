@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from decimal import Decimal
 from typing import Any, cast
 
@@ -21,10 +20,6 @@ class _BindingRequest(StrictModel):
 
 class _BindingResult(StrictModel):
     doubled: int
-
-
-class _WrongBindingResult(StrictModel):
-    value: int
 
 
 class _ExtraBindingResult(_BindingResult):
@@ -138,57 +133,33 @@ def test_output_schema_describes_serialized_exact_integers() -> None:
     assert descriptor.output_schema["properties"]["power_sum"]["type"] == "string"
 
 
-def test_checked_catalog_binding_rejects_an_incorrect_declared_result() -> None:
-    def wrong_result(_request: _BindingRequest) -> _WrongBindingResult:
-        return _WrongBindingResult(value=1)
-
+def _binding_catalog(result: StrictModel) -> Catalog:
     operation = MathTool(
         operation_id="test.binding.result",
         title="Test checked result binding",
         description="Exercise the private heterogeneous catalog boundary.",
         request_type=_BindingRequest,
         result_type=_BindingResult,
-        run=cast(Callable[[_BindingRequest], _BindingResult], wrong_result),
+        run=lambda _: cast(_BindingResult, result),
     )
+    return Catalog((operation,))
 
+
+@pytest.mark.parametrize(
+    "result",
+    [_BindingRequest(value=1), _ExtraBindingResult(doubled=2, leaked="private")],
+    ids=["wrong-type", "subclass-extra-field"],
+)
+def test_checked_catalog_binding_rejects_undeclared_result(result: StrictModel) -> None:
+    catalog = _binding_catalog(result)
     with pytest.raises(TypeError, match="returned a result outside its declared type"):
-        invoke_operation("test.binding.result", {"value": 1}, Catalog((operation,)))
+        invoke_operation("test.binding.result", {"value": 1}, catalog)
 
 
 def test_checked_catalog_binding_passes_exact_declared_result_unchanged() -> None:
-    def double(_request: _BindingRequest) -> _BindingResult:
-        return _BindingResult(doubled=2)
-
-    operation = MathTool(
-        operation_id="test.binding.exact",
-        title="Test exact result binding",
-        description="Exercise the private heterogeneous catalog boundary.",
-        request_type=_BindingRequest,
-        result_type=_BindingResult,
-        run=double,
-    )
-
-    result = invoke_operation("test.binding.exact", {"value": 1}, Catalog((operation,)))
-
-    assert set(result.output) == {"doubled"}
-    assert result.output["doubled"] == 2
-
-
-def test_checked_catalog_binding_rejects_result_subclass_extra_fields() -> None:
-    def leak_extra_field(_request: _BindingRequest) -> _ExtraBindingResult:
-        return _ExtraBindingResult(doubled=2, leaked="private")
-
-    operation = MathTool(
-        operation_id="test.binding.subclass",
-        title="Test subclass result binding",
-        description="Exercise the private heterogeneous catalog boundary.",
-        request_type=_BindingRequest,
-        result_type=_BindingResult,
-        run=cast(Callable[[_BindingRequest], _BindingResult], leak_extra_field),
-    )
-
-    with pytest.raises(TypeError, match="returned a result outside its declared type"):
-        invoke_operation("test.binding.subclass", {"value": 1}, Catalog((operation,)))
+    catalog = _binding_catalog(_BindingResult(doubled=2))
+    result = invoke_operation("test.binding.result", {"value": 1}, catalog)
+    assert result.output == {"doubled": 2}
 
 
 @pytest.mark.parametrize(
@@ -225,42 +196,21 @@ def test_explicit_binary_profile_remains_the_published_code_profile() -> None:
 def test_compact_discovery_matches_full_descriptor_discovery() -> None:
     catalog = Catalog.open()
     descriptors = catalog.snapshot().operations
-    operations = tuple(
-        operation
-        for descriptor in descriptors
-        if (operation := catalog.operation(descriptor.operation_id)) is not None
-    )
     request = OperationMatchRequest(need="matrix determinant", limit=2)
+    expected = match_operations(descriptors, request)
+    assert catalog.match(request) == expected
+    assert expected.next_cursor is not None
+    next_request = request.model_copy(update={"cursor": expected.next_cursor})
+    assert catalog.match(next_request) == match_operations(descriptors, next_request)
 
-    expected_search = match_operations(descriptors, request)
-    assert match_operations(operations, request) == expected_search
-    if expected_search.next_cursor is not None:
-        next_request = request.model_copy(
-            update={"cursor": expected_search.next_cursor}
-        )
-        assert match_operations(operations, next_request) == match_operations(
-            descriptors, next_request
-        )
-
-    expected_browse = browse_operations(
-        descriptors, namespace="matrix", limit=2, cursor=None
+    first = browse_operations(descriptors, namespace="matrix", limit=2, cursor=None)
+    assert catalog.browse(namespace="matrix", limit=2, cursor=None) == first
+    assert first.next_cursor is not None
+    assert catalog.browse(
+        namespace="matrix", limit=2, cursor=first.next_cursor
+    ) == browse_operations(
+        descriptors, namespace="matrix", limit=2, cursor=first.next_cursor
     )
-    assert (
-        browse_operations(operations, namespace="matrix", limit=2, cursor=None)
-        == expected_browse
-    )
-    if expected_browse.next_cursor is not None:
-        assert browse_operations(
-            operations,
-            namespace="matrix",
-            limit=2,
-            cursor=expected_browse.next_cursor,
-        ) == browse_operations(
-            descriptors,
-            namespace="matrix",
-            limit=2,
-            cursor=expected_browse.next_cursor,
-        )
 
 
 def test_match_and_browse_do_not_materialize_descriptors(

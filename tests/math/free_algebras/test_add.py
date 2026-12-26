@@ -6,8 +6,10 @@ from fractions import Fraction
 from itertools import islice, product
 
 import pytest
+from tests.math.free_algebras._polynomials import coefficient_map as _coefficient_map
+from tests.math.free_algebras._polynomials import distinct_words as _binary_words
+from tests.math.free_algebras._polynomials import polynomial as _polynomial
 
-from jacobian._exact import CanonicalRational
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -21,41 +23,12 @@ from jacobian.math.free_algebras._models import (
     FreeAlgebraPolynomial,
     FreeAlgebraPolynomialAddRequest,
     FreeAlgebraPolynomialProductRequest,
-    FreeAlgebraTerm,
     canonical_word_key,
 )
 from jacobian.math.free_algebras._tools import TOOLS
 from jacobian.math.free_algebras.operations import add, multiply
 
 OPERATION_ID = "free_algebra.polynomial.add.compute"
-
-
-def _polynomial(
-    alphabet: tuple[str, ...],
-    coefficients: dict[tuple[str, ...], int | Fraction],
-) -> FreeAlgebraPolynomial:
-    ordered = sorted(
-        coefficients.items(),
-        key=lambda item: canonical_word_key(alphabet, item[0]),
-        reverse=True,
-    )
-    return FreeAlgebraPolynomial(
-        alphabet=alphabet,
-        terms=tuple(
-            FreeAlgebraTerm(
-                coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-                word=word,
-            )
-            for word, coefficient in ordered
-            if coefficient
-        ),
-    )
-
-
-def _coefficient_map(
-    value: FreeAlgebraPolynomial,
-) -> dict[tuple[str, ...], Fraction]:
-    return {term.word: term.coefficient.as_fraction() for term in value.terms}
 
 
 def _dict_fraction_oracle(
@@ -71,18 +44,6 @@ def _dict_fraction_oracle(
                 term.coefficient.num, term.coefficient.den
             )
     return {word: coefficient for word, coefficient in result.items() if coefficient}
-
-
-def _binary_words(alphabet: tuple[str, ...], count: int) -> tuple[tuple[str, ...], ...]:
-    words: list[tuple[str, ...]] = []
-    length = 0
-    while len(words) < count:
-        for word in product(alphabet, repeat=length):
-            words.append(word)
-            if len(words) == count:
-                return tuple(words)
-        length += 1
-    return tuple(words)
 
 
 def test_add_matches_independent_fraction_map_and_cancels_terms() -> None:

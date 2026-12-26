@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from fractions import Fraction
 from typing import Never, cast
 
 import pytest
 from pydantic import ValidationError
+from tests.math.free_algebras._matrix_oracle import RationalMatrix
+from tests.math.free_algebras._matrix_oracle import evaluate as _evaluate
+from tests.math.free_algebras._matrix_oracle import matrix_add as _matrix_add
+from tests.math.free_algebras._matrix_oracle import matrix_multiply as _matrix_multiply
+from tests.math.free_algebras._polynomials import coefficient_map as _coefficients
+from tests.math.free_algebras._polynomials import polynomial as _polynomial
 
 from jacobian._exact import CanonicalRational
 from jacobian.canonical import encode_strict_json
@@ -18,38 +23,11 @@ from jacobian.math.free_algebras._models import (
     FreeAlgebraPolynomial,
     FreeAlgebraPolynomialPowerRequest,
     FreeAlgebraTerm,
-    canonical_word_key,
 )
 from jacobian.math.free_algebras._tools import TOOLS
 from jacobian.math.free_algebras.operations import multiply, power_polynomial
 
 OPERATION_ID = "free_algebra.polynomial.power.compute"
-
-
-def _polynomial(
-    alphabet: tuple[str, ...],
-    coefficients: Mapping[tuple[str, ...], int | Fraction],
-) -> FreeAlgebraPolynomial:
-    ordered = sorted(
-        coefficients.items(),
-        key=lambda item: canonical_word_key(alphabet, item[0]),
-        reverse=True,
-    )
-    return FreeAlgebraPolynomial(
-        alphabet=alphabet,
-        terms=tuple(
-            FreeAlgebraTerm(
-                coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-                word=word,
-            )
-            for word, coefficient in ordered
-            if coefficient
-        ),
-    )
-
-
-def _coefficients(value: FreeAlgebraPolynomial) -> dict[tuple[str, ...], Fraction]:
-    return {term.word: term.coefficient.as_fraction() for term in value.terms}
 
 
 def test_zero_one_and_zero_polynomial_powers() -> None:
@@ -98,48 +76,11 @@ def test_product_allocation_admits_colliding_word_support() -> None:
     assert len(result.terms) == 65
 
 
-type RationalMatrix = tuple[tuple[Fraction, ...], ...]
-
-
-def _matrix_add(left: RationalMatrix, right: RationalMatrix) -> RationalMatrix:
-    return tuple(
-        tuple(left[row][col] + right[row][col] for col in range(2)) for row in range(2)
-    )
-
-
-def _matrix_multiply(left: RationalMatrix, right: RationalMatrix) -> RationalMatrix:
-    return tuple(
-        tuple(
-            sum((left[row][k] * right[k][col] for k in range(2)), Fraction(0))
-            for col in range(2)
-        )
-        for row in range(2)
-    )
-
-
 def _matrix_power(matrix: RationalMatrix, exponent: int) -> RationalMatrix:
     identity: RationalMatrix = ((Fraction(1), Fraction(0)), (Fraction(0), Fraction(1)))
     result = identity
     for _ in range(exponent):
         result = _matrix_multiply(result, matrix)
-    return result
-
-
-def _evaluate(
-    polynomial: FreeAlgebraPolynomial, matrices: Mapping[str, RationalMatrix]
-) -> RationalMatrix:
-    identity: RationalMatrix = ((Fraction(1), Fraction(0)), (Fraction(0), Fraction(1)))
-    zero: RationalMatrix = ((Fraction(0), Fraction(0)), (Fraction(0), Fraction(0)))
-    result = zero
-    for term in polynomial.terms:
-        value = identity
-        for letter in term.word:
-            value = _matrix_multiply(value, matrices[letter])
-        scaled = tuple(
-            tuple(entry * term.coefficient.as_fraction() for entry in row)
-            for row in value
-        )
-        result = _matrix_add(result, scaled)
     return result
 
 

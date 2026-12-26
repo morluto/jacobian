@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
 from fractions import Fraction
 from itertools import product
 
 import pytest
 import sympy
 from pydantic import ValidationError
+from tests.math.free_algebras._polynomials import coefficient_map as _coefficient_map
+from tests.math.free_algebras._polynomials import distinct_words as _distinct_words
+from tests.math.free_algebras._polynomials import polynomial as _poly
 
-from jacobian._exact import CanonicalRational
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -22,42 +23,12 @@ from jacobian.math.free_algebras._models import (
     MAX_FREE_ALGEBRA_OPERAND_TERMS,
     MAX_FREE_ALGEBRA_RESULT_TERMS,
     MAX_FREE_ALGEBRA_WORD_LENGTH,
-    FreeAlgebraPolynomial,
     FreeAlgebraPolynomialProductResult,
-    FreeAlgebraTerm,
-    canonical_word_key,
 )
 from jacobian.math.free_algebras._tools import TOOLS
 from jacobian.math.free_algebras.operations import multiply
 
 OPERATION_ID = "free_algebra.polynomial.multiply.compute"
-
-
-def _term(coefficient: int | Fraction, word: tuple[str, ...]) -> FreeAlgebraTerm:
-    return FreeAlgebraTerm(
-        coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-        word=word,
-    )
-
-
-def _poly(
-    alphabet: tuple[str, ...], coefficients: Mapping[tuple[str, ...], int | Fraction]
-) -> FreeAlgebraPolynomial:
-    ordered = sorted(
-        coefficients.items(),
-        key=lambda item: canonical_word_key(alphabet, item[0]),
-        reverse=True,
-    )
-    return FreeAlgebraPolynomial(
-        alphabet=alphabet,
-        terms=tuple(_term(value, word) for word, value in ordered if value != 0),
-    )
-
-
-def _coefficient_map(
-    polynomial: FreeAlgebraPolynomial,
-) -> dict[tuple[str, ...], Fraction]:
-    return {term.word: term.coefficient.as_fraction() for term in polynomial.terms}
 
 
 def _add_maps(
@@ -74,20 +45,6 @@ def _fixed_length_words(
     alphabet: tuple[str, ...], length: int
 ) -> tuple[tuple[str, ...], ...]:
     return tuple(product(alphabet, repeat=length))
-
-
-def _distinct_words(
-    alphabet: tuple[str, ...], count: int
-) -> tuple[tuple[str, ...], ...]:
-    words: list[tuple[str, ...]] = []
-    length = 0
-    while len(words) < count:
-        for word in product(alphabet, repeat=length):
-            words.append(word)
-            if len(words) == count:
-                return tuple(words)
-        length += 1
-    return tuple(words)
 
 
 def _sympy_expression(

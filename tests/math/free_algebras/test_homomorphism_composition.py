@@ -2,52 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from fractions import Fraction
 from typing import NoReturn
 
 import pytest
 from tests.error_assertions import error_code
+from tests.math.free_algebras._matrix_oracle import evaluate as _evaluate
+from tests.math.free_algebras._polynomials import coefficient_map as _coefficients
+from tests.math.free_algebras._polynomials import polynomial as _polynomial
 
-from jacobian._exact import CanonicalRational
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.free_algebras import operations
 from jacobian.math.free_algebras._models import (
-    FreeAlgebraPolynomial,
     FreeAlgebraPolynomialHomomorphism,
     FreeAlgebraPolynomialHomomorphismCompositionRequest,
-    FreeAlgebraTerm,
-    canonical_word_key,
 )
 from jacobian.math.free_algebras._tools import TOOLS
 from jacobian.math.free_algebras.operations import compose_polynomial_homomorphisms
 
 OPERATION_ID = "free_algebra.homomorphism.compose.compute"
-Matrix = tuple[tuple[Fraction, ...], ...]
-
-
-def _polynomial(
-    alphabet: tuple[str, ...],
-    coefficients: dict[tuple[str, ...], int | Fraction],
-) -> FreeAlgebraPolynomial:
-    terms = tuple(
-        FreeAlgebraTerm(
-            coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-            word=word,
-        )
-        for word, coefficient in sorted(
-            coefficients.items(),
-            key=lambda item: canonical_word_key(alphabet, item[0]),
-            reverse=True,
-        )
-        if coefficient
-    )
-    return FreeAlgebraPolynomial(alphabet=alphabet, terms=terms)
-
-
-def _coefficients(value: FreeAlgebraPolynomial) -> dict[tuple[str, ...], Fraction]:
-    return {term.word: term.coefficient.as_fraction() for term in value.terms}
 
 
 def _map(
@@ -147,41 +121,8 @@ def test_wrong_intermediate_alphabet_and_order_are_rejected() -> None:
     )
 
 
-def _matrix_add(left: Matrix, right: Matrix) -> Matrix:
-    return tuple(
-        tuple(left[row][col] + right[row][col] for col in range(2)) for row in range(2)
-    )
-
-
-def _matrix_multiply(left: Matrix, right: Matrix) -> Matrix:
-    return tuple(
-        tuple(
-            sum((left[row][k] * right[k][col] for k in range(2)), Fraction(0))
-            for col in range(2)
-        )
-        for row in range(2)
-    )
-
-
-def _evaluate(
-    polynomial: FreeAlgebraPolynomial, matrices: Mapping[str, Matrix]
-) -> Matrix:
-    identity: Matrix = ((Fraction(1), Fraction(0)), (Fraction(0), Fraction(1)))
-    result: Matrix = ((Fraction(0), Fraction(0)), (Fraction(0), Fraction(0)))
-    for term in polynomial.terms:
-        value: Matrix = identity
-        for letter in term.word:
-            value = _matrix_multiply(value, matrices[letter])
-        value = tuple(
-            tuple(entry * term.coefficient.as_fraction() for entry in row)
-            for row in value
-        )
-        result = _matrix_add(result, value)
-    return result
-
-
 def test_composition_agrees_with_independent_matrix_evaluation() -> None:
-    f = _map(("x",), ("u", "v"), ({("u",): 1, ("v",): 1},))
+    f = _map(("x",), ("u", "v"), ({("u", "v"): 1, ("v",): 1},))
     g = _map(("u", "v"), ("a", "b"), ({("a",): 1}, {("b",): 1}))
     composed = compose_polynomial_homomorphisms(f, g)
     matrix_values = {

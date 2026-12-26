@@ -7,8 +7,9 @@ from itertools import product
 
 import pytest
 import sympy
+from tests.math.free_algebras._polynomials import polynomial as _poly
+from tests.math.free_algebras._polynomials import two_sided_ideal as _ideal
 
-from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
@@ -16,37 +17,8 @@ from jacobian.catalog.models import (
 from jacobian.math.free_algebras._models import (
     FreeAlgebraIdeal,
     FreeAlgebraPolynomial,
-    FreeAlgebraTerm,
-    canonical_word_key,
 )
 from jacobian.math.free_algebras.operations import ideal_degree_component
-
-
-def _poly(
-    alphabet: tuple[str, ...], values: dict[tuple[str, ...], int | Fraction]
-) -> FreeAlgebraPolynomial:
-    ordered = sorted(
-        values.items(),
-        key=lambda item: canonical_word_key(alphabet, item[0]),
-        reverse=True,
-    )
-    return FreeAlgebraPolynomial(
-        alphabet=alphabet,
-        terms=tuple(
-            FreeAlgebraTerm(
-                coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-                word=word,
-            )
-            for word, coefficient in ordered
-            if coefficient
-        ),
-    )
-
-
-def _ideal(
-    alphabet: tuple[str, ...], generators: tuple[FreeAlgebraPolynomial, ...]
-) -> FreeAlgebraIdeal:
-    return FreeAlgebraIdeal(alphabet=alphabet, generators=generators, side="two-sided")
 
 
 def _matrix_basis(

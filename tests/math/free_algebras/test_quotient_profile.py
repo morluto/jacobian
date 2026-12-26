@@ -2,51 +2,20 @@
 
 from __future__ import annotations
 
-from fractions import Fraction
 from itertools import product
 
 import pytest
+from tests.math.free_algebras._polynomials import polynomial as _poly
+from tests.math.free_algebras._polynomials import two_sided_ideal as _ideal
 
-from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.free_algebras._models import (
-    FreeAlgebraIdeal,
-    FreeAlgebraPolynomial,
     FreeAlgebraQuotientProfileRequest,
-    FreeAlgebraTerm,
-    canonical_word_key,
 )
 from jacobian.math.free_algebras._tools import TOOLS
 from jacobian.math.free_algebras.operations import quotient_normal_word_profile
 
 OPERATION_ID = "free_algebra.two_sided_quotient.normal_word_profile.compute"
-
-
-def _poly(
-    alphabet: tuple[str, ...], terms: dict[tuple[str, ...], int]
-) -> FreeAlgebraPolynomial:
-    ordered = sorted(
-        terms.items(),
-        key=lambda item: canonical_word_key(alphabet, item[0]),
-        reverse=True,
-    )
-    return FreeAlgebraPolynomial(
-        alphabet=alphabet,
-        terms=tuple(
-            FreeAlgebraTerm(
-                coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-                word=word,
-            )
-            for word, coefficient in ordered
-            if coefficient
-        ),
-    )
-
-
-def _ideal(
-    alphabet: tuple[str, ...], generators: tuple[FreeAlgebraPolynomial, ...]
-) -> FreeAlgebraIdeal:
-    return FreeAlgebraIdeal(alphabet=alphabet, generators=generators, side="two-sided")
 
 
 def _words_of_degree(

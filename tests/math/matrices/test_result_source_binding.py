@@ -49,10 +49,7 @@ def _tall_relation_rows() -> tuple[tuple[int, ...], ...]:
     rows: list[tuple[int, ...]] = []
     for row in range(46):
         values = [0] * 21
-        if row < 20:
-            values[row] = 1
-        else:
-            values[row % 20] = 1
+        values[row % 20] = 1
         values[20] = values[0] + values[1]
         rows.append(tuple(values))
     return tuple(rows)
@@ -73,64 +70,39 @@ def test_flint_exact_linear_operations_support_reported_46_by_21_shape() -> None
         tuple(tuple(Fraction(value) for value in row) for row in integer_rows)
     )
 
-    rank = compute_rank(MatrixRankRequest(matrix=rational))
-    rref = compute_rref(RationalMatrixRequest(matrix=rational))
-    nullspace = compute_nullspace(MatrixRankRequest(matrix=rational))
+    request = MatrixRankRequest(matrix=rational)
+    reduction = RationalMatrixRequest(matrix=rational)
+    assert request.matrix is reduction.matrix is rational
+    rank = compute_rank(request)
+    rref = compute_rref(reduction)
+    nullspace = compute_nullspace(request)
 
     assert rank.rank == rref.rank == 20
     assert nullspace.rank == 20
     assert nullspace.nullity == 1
     vector = tuple(value.as_fraction() for value in nullspace.basis_vectors[0])
-    assert all(
-        sum(
-            Fraction(entry) * coefficient
-            for entry, coefficient in zip(row, vector, strict=True)
-        )
-        == 0
-        for row in integer_rows
-    )
-
+    assert vector == tuple(map(Fraction, (-1, -1) + (0,) * 18 + (1,)))
+    source = sympy.Matrix(integer_rows)
+    assert source * sympy.Matrix(vector) == sympy.zeros(46, 1)
     smith = compute_smith_normal_form(
-        IntegerMatrixRequest(
-            matrix=IntegerMatrix(
-                entries=tuple(tuple(value for value in row) for row in integer_rows)
-            )
-        )
+        IntegerMatrixRequest(matrix=IntegerMatrix(entries=integer_rows))
     )
     assert smith.rank == 20
     assert smith.invariant_factors == (1,) * 20
     assert len(smith.normal_form.entries) == 46
     assert len(smith.normal_form.entries[0]) == 21
 
-
-def test_native_exact_linear_operations_share_the_46_by_21_flint_path() -> None:
-    integer_rows = _tall_relation_rows()
-    source = sympy.Matrix([list(row) for row in integer_rows])
-    rational = rational_matrix_from_fractions(
-        tuple(tuple(Fraction(value) for value in row) for row in integer_rows)
-    )
-    integer = IntegerMatrix(
-        entries=tuple(tuple(value for value in row) for row in integer_rows)
-    )
-
-    native_rank, native_pivots = matrices.rank(source)
-    wire_rank = compute_rank(MatrixRankRequest(matrix=rational))
     native_reduced, native_rref_pivots = matrices.rref(source)
-    wire_rref = compute_rref(RationalMatrixRequest(matrix=rational))
-    native_smith = matrices.smith_normal_form(source)
-    wire_smith = compute_smith_normal_form(IntegerMatrixRequest(matrix=integer))
-
-    assert native_rank == wire_rank.rank == 20
-    assert native_pivots == wire_rank.pivot_columns
-    assert native_rref_pivots == wire_rref.pivot_columns
+    assert matrices.rank(source) == (rank.rank, rank.pivot_columns)
+    assert native_rref_pivots == rref.pivot_columns == tuple(range(20))
     assert native_reduced == sympy.Matrix(
         [
             [sympy.Rational(value.as_fraction()) for value in row]
-            for row in wire_rref.reduced_matrix.entries
+            for row in rref.reduced_matrix.entries
         ]
     )
-    assert native_smith == sympy.Matrix(
-        [[int(value) for value in row] for row in wire_smith.normal_form.entries]
+    assert matrices.smith_normal_form(source) == sympy.Matrix(
+        [[int(value) for value in row] for row in smith.normal_form.entries]
     )
 
 
@@ -139,18 +111,11 @@ def test_native_exact_linear_operations_reject_an_axis_above_the_flint_envelope(
 ):
     oversized = sympy.zeros(MAX_EXACT_LINEAR_MATRIX_AXIS + 1, 1)
 
-    with pytest.raises(
-        ValueError, match=f"between 1 and {MAX_EXACT_LINEAR_MATRIX_AXIS}"
-    ):
-        matrices.rank(oversized)
-    with pytest.raises(
-        ValueError, match=f"between 1 and {MAX_EXACT_LINEAR_MATRIX_AXIS}"
-    ):
-        matrices.rref(oversized)
-    with pytest.raises(
-        ValueError, match=f"between 1 and {MAX_EXACT_LINEAR_MATRIX_AXIS}"
-    ):
-        matrices.smith_normal_form(oversized)
+    for operation in (matrices.rank, matrices.rref, matrices.smith_normal_form):
+        with pytest.raises(
+            ValueError, match=f"between 1 and {MAX_EXACT_LINEAR_MATRIX_AXIS}"
+        ):
+            operation(oversized)
 
 
 def test_exact_linear_admission_rejects_unrepresentable_rref_height() -> None:
@@ -200,63 +165,39 @@ def test_rational_matrix_from_fractions_preserves_canonical_exact_entries() -> N
     }
 
 
-def test_producer_results_replay_across_shapes() -> None:
-    """Zero, rectangular, rank-deficient, and full-rank sources stay bound."""
-
-    shapes = (
-        _matrix([["0", "0"], ["0", "0"]]),
-        _matrix([["1", "2", "3"], ["4", "5", "6"]]),
-        _matrix([["1", "2"], ["2", "4"], ["3", "6"]]),
-        _matrix([["1/2", "0"], ["0", "1/3"]]),
-    )
-    for matrix in shapes:
-        request = RationalMatrixRequest(matrix=matrix)
-        rref = compute_rref(request)
-        assert rref.matrix == matrix
-
-        rank_request = MatrixRankRequest(matrix=matrix)
-        rank = compute_rank(rank_request)
-        assert rank.matrix == matrix
-        assert rank.rank == len(rank.pivot_columns)
-
-        nullspace = compute_nullspace(MatrixRankRequest(matrix=request.matrix))
-        assert nullspace.matrix == matrix
-        assert nullspace.rank + nullspace.nullity == nullspace.ambient_dimension
-        assert len(nullspace.basis_vectors) == nullspace.nullity
-
-
 @pytest.mark.parametrize(
-    "rows",
-    (
-        [["1", "2", "3"], ["4", "5", "6"]],
-        [["0", "0", "0"], ["1", "0", "0"]],
-        [["1/2", "1/3"], ["1/5", "1/7"], ["1", "1"]],
-    ),
+    "rows,pivots",
+    [
+        ([["0", "0"], ["0", "0"]], ()),
+        ([["1", "2", "3"], ["4", "5", "6"]], (0, 1)),
+        ([["1", "2"], ["2", "4"], ["3", "6"]], (0,)),
+        ([["1/2", "0"], ["0", "1/3"]], (0, 1)),
+        ([["0", "0", "0"], ["1", "0", "0"]], (0,)),
+        ([["1/2", "1/3"], ["1/5", "1/7"], ["1", "1"]], (0, 1)),
+        ([["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]], (0, 1)),
+    ],
 )
-def test_serialized_results_round_trip(rows: list[list[str]]) -> None:
+def test_serialized_results_retain_the_same_linear_map(
+    rows: list[list[str]], pivots: tuple[int, ...]
+) -> None:
     matrix = _matrix(rows)
+    request = MatrixRankRequest(matrix=matrix)
+    rank = compute_rank(request)
     rref = compute_rref(RationalMatrixRequest(matrix=matrix))
-    assert RrefResult.model_validate_json(rref.model_dump_json()) == rref
-
-    rank = compute_rank(MatrixRankRequest(matrix=matrix))
-    assert MatrixRankResult.model_validate_json(rank.model_dump_json()) == rank
-
-    nullspace = compute_nullspace(MatrixRankRequest(matrix=matrix))
-    assert NullspaceResult.model_validate_json(nullspace.model_dump_json()) == nullspace
-
-
-def test_producer_to_serialized_interoperability() -> None:
-    """Serialized RREF agrees with independently produced rank and nullspace."""
-
-    matrix = _matrix([["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]])
-    rref = RrefResult.model_validate_json(
-        compute_rref(RationalMatrixRequest(matrix=matrix)).model_dump_json()
+    nullspace = compute_nullspace(request)
+    assert rank.matrix == rref.matrix == nullspace.matrix == matrix
+    assert rank.pivot_columns == rref.pivot_columns == pivots
+    assert rank.rank == rref.rank == nullspace.rank == len(pivots)
+    assert rref.free_columns == nullspace.free_columns
+    assert nullspace.ambient_dimension == matrix.column_count
+    assert (
+        len(nullspace.basis_vectors)
+        == nullspace.nullity
+        == matrix.column_count - len(pivots)
     )
-    rank = compute_rank(MatrixRankRequest(matrix=matrix))
-    nullspace = compute_nullspace(MatrixRankRequest(matrix=matrix))
-    assert rref.rank == rank.rank == nullspace.rank == 2
-    assert list(rref.pivot_columns) == list(rank.pivot_columns)
-    assert list(rref.free_columns) == list(nullspace.free_columns)
+    assert RrefResult.model_validate_json(rref.model_dump_json()) == rref
+    assert MatrixRankResult.model_validate_json(rank.model_dump_json()) == rank
+    assert NullspaceResult.model_validate_json(nullspace.model_dump_json()) == nullspace
 
 
 def test_product_value_feeds_determinant_without_reencoding() -> None:
@@ -384,28 +325,11 @@ def test_product_admits_cancelling_order_32_dot_product_terms() -> None:
 def test_product_admits_cancelling_swapped_denominator_pairs() -> None:
     denominator_a = 10**255 + 1
     denominator_b = 10**255 + 3
-    left = RationalMatrix(
-        entries=(
-            tuple(
-                CanonicalRational(
-                    num=1 if index % 2 == 0 else -1,
-                    den=denominator_a if index % 2 == 0 else denominator_b,
-                )
-                for index in range(128)
-            ),
-        )
-    )
-    right = RationalMatrix(
-        entries=tuple(
-            (
-                CanonicalRational(
-                    num=1,
-                    den=denominator_b if index % 2 == 0 else denominator_a,
-                ),
-            )
-            for index in range(128)
-        )
-    )
+    a = CanonicalRational(num=1, den=denominator_a)
+    b = CanonicalRational(num=1, den=denominator_b)
+    negative_b = CanonicalRational(num=-1, den=denominator_b)
+    left = RationalMatrix(entries=((a, negative_b) * 64,))
+    right = RationalMatrix(entries=((b,), (a,)) * 64)
 
     result = compute_product(RationalMatrixProductRequest(left=left, right=right))
 
@@ -427,15 +351,10 @@ def test_product_admits_sparse_order_32_with_one_large_entry() -> None:
 
     result = compute_product(RationalMatrixProductRequest(left=left, right=right))
 
-    assert result.product.entries[0][0] == huge
-    assert result.product.entries[1][1] == one
+    assert result.product == left
 
 
 def test_native_multiply_shares_widened_flint_product_kernel() -> None:
-    import sympy
-
-    from jacobian.math import matrices
-
     left_rows = 40
     right_columns = 33
     left = sympy.Matrix([[row + 1, 1, -1] for row in range(left_rows)])
@@ -450,37 +369,17 @@ def test_native_multiply_shares_widened_flint_product_kernel() -> None:
     native = matrices.multiply(left, right)
     wire = compute_product(
         RationalMatrixProductRequest(
-            left=RationalMatrix(
-                entries=tuple(
-                    tuple(
-                        CanonicalRational.from_integer_ratio(int(left[row, column]), 1)
-                        for column in range(3)
-                    )
-                    for row in range(left_rows)
-                )
-            ),
-            right=RationalMatrix(
-                entries=tuple(
-                    tuple(
-                        CanonicalRational.from_integer_ratio(int(right[row, column]), 1)
-                        for column in range(right_columns)
-                    )
-                    for row in range(3)
-                )
-            ),
+            left=_matrix([[str(value) for value in row] for row in left.tolist()]),
+            right=_matrix([[str(value) for value in row] for row in right.tolist()]),
         )
     )
-
+    assert native == left * right
     assert native == sympy.Matrix(
         [[value.as_fraction() for value in row] for row in wire.product.entries]
     )
 
 
 def test_native_matrix_operations_keep_large_exact_scalar_fallbacks() -> None:
-    import sympy
-
-    from jacobian.math import matrices
-
     huge = 10**256
     source = sympy.Matrix([[huge]])
 
@@ -491,10 +390,6 @@ def test_native_matrix_operations_keep_large_exact_scalar_fallbacks() -> None:
 
 
 def test_native_matrix_operations_admit_exact_256_digit_scalars() -> None:
-    import sympy
-
-    from jacobian.math import matrices
-
     boundary = 10**256 - 1
     source = sympy.diag(boundary, *([1] * 32))
 
@@ -523,19 +418,6 @@ def test_request_admission_rejects_matrices_above_the_computation_dimension() ->
         compute_rank(rank_request)
 
     assert exc_info.value.errors()[0]["type"] == "matrix.budget_exceeded"
-
-
-def test_exact_linear_requests_admit_tall_matrices_above_the_square_dimension() -> None:
-    tall = RationalMatrix(
-        entries=tuple(
-            tuple(
-                CanonicalRational(num=int(row == column), den=1) for column in range(21)
-            )
-            for row in range(46)
-        )
-    )
-    assert RationalMatrixRequest(matrix=tall).matrix is tall
-    assert MatrixRankRequest(matrix=tall).matrix is tall
 
 
 def test_exact_linear_requests_reject_an_axis_above_the_operation_envelope() -> None:

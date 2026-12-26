@@ -787,6 +787,14 @@ def test_oversized_wire_shard_is_measured_before_it_is_canonicalized() -> None:
     assert error.value.errors()[0]["type"] == "too_long"
 
 
+class _UnvisitedTuple(tuple[Any, ...]):
+    def __len__(self) -> int:
+        return 1
+
+    def __iter__(self) -> Iterator[Any]:
+        pytest.fail("rejected sequence was traversed")
+
+
 def test_wire_shard_rejects_sequence_subclasses_before_canonicalization() -> None:
     """A sequence subclass cannot understate its length and force a traversal.
 
@@ -795,14 +803,7 @@ def test_wire_shard_rejects_sequence_subclasses_before_canonicalization() -> Non
     family before the field's ``max_length`` could reject it.
     """
 
-    class _LyingFamily(tuple):  # type: ignore[type-arg]
-        def __len__(self) -> int:
-            return 1
-
-        def __iter__(self) -> Iterator[Any]:
-            raise AssertionError("a rejected family must not be traversed")
-
-    family = _LyingFamily(((0, 1, 2),))
+    family = _UnvisitedTuple(((0, 1, 2),))
     with pytest.raises(ValidationError) as error:
         SteinerTripleSystemShard.model_validate({"order": 7, "fixed_triples": family})
     assert error.value.errors()[0]["type"] == (
@@ -941,20 +942,13 @@ def test_wire_frontier_shards_are_canonicalized_after_decoding() -> None:
 def test_wire_frontier_shard_rejects_fixed_triple_subclasses() -> None:
     """A shard dict whose fixed_triples is a lying subclass is rejected."""
 
-    class LyingTriples(tuple):  # type: ignore[type-arg]
-        def __len__(self) -> int:
-            return 1
-
-        def __iter__(self) -> Iterator[Any]:
-            raise AssertionError("a rejected family must not be traversed")
-
     payload = {
         "order": 7,
         "outcome": {
             "status": "UNKNOWN",
             "states_explored": 1,
             "unresolved_frontier": [
-                {"order": 7, "fixed_triples": LyingTriples(((0, 1, 2),))}
+                {"order": 7, "fixed_triples": _UnvisitedTuple(((0, 1, 2),))}
             ],
         },
     }
@@ -974,19 +968,12 @@ def test_wire_shard_bounds_each_triple_before_copying() -> None:
 def test_wire_frontier_rejects_sequence_subclasses() -> None:
     """A frontier sequence subclass is rejected before it is traversed."""
 
-    class LyingFrontier(tuple):  # type: ignore[type-arg]
-        def __len__(self) -> int:
-            return 1
-
-        def __iter__(self) -> Iterator[Any]:
-            raise AssertionError("a rejected frontier must not be traversed")
-
     payload = {
         "order": 7,
         "outcome": {
             "status": "UNKNOWN",
             "states_explored": 1,
-            "unresolved_frontier": LyingFrontier(
+            "unresolved_frontier": _UnvisitedTuple(
                 ({"order": 7, "fixed_triples": [[0, 1, 2]]},)
             ),
         },

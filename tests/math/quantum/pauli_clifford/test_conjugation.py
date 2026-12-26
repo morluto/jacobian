@@ -3,7 +3,8 @@
 from itertools import product
 
 import pytest
-import sympy as sp
+from pydantic import ValidationError
+from tests.math.quantum._clifford_oracle import dense, gate_matrix
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -18,39 +19,6 @@ from jacobian.math.quantum.pauli_clifford._models import (
 )
 from jacobian.math.quantum.pauli_clifford.operations import conjugate_pauli
 
-_I = sp.eye(2)
-_X = sp.Matrix([[0, 1], [1, 0]])
-_Z = sp.Matrix([[1, 0], [0, -1]])
-_H = sp.Matrix([[1, 1], [1, -1]]) / sp.sqrt(2)
-_S = sp.diag(1, sp.I)
-
-
-def _dense(pauli: ExactQubitPauli) -> sp.Matrix:
-    result = sp.Matrix([[sp.I**pauli.phase]])
-    for x, z in zip(pauli.phase_free.x_bits, pauli.phase_free.z_bits, strict=True):
-        result = sp.kronecker_product(result, (_X if x else _I) * (_Z if z else _I))
-    return result
-
-
-def _gate_matrix(gate: str, qubits: tuple[str, ...], ids: tuple[str, ...]) -> sp.Matrix:
-    dimension = 1 << len(ids)
-    if gate in ("H", "S"):
-        local = _H if gate == "H" else _S
-        factors = [local if q == qubits[0] else _I for q in ids]
-        result = factors[0]
-        for factor in factors[1:]:
-            result = sp.kronecker_product(result, factor)
-        return result
-    control = ids.index(qubits[0])
-    target = ids.index(qubits[1])
-    result = sp.zeros(dimension)
-    for source in range(dimension):
-        control_bit = (source >> (len(ids) - 1 - control)) & 1
-        target_mask = 1 << (len(ids) - 1 - target)
-        destination = source ^ target_mask if control_bit else source
-        result[destination, source] = 1
-    return result
-
 
 def test_elementary_gates_match_exact_dense_conjugation() -> None:
     ids = ("a", "b")
@@ -63,6 +31,9 @@ def test_elementary_gates_match_exact_dense_conjugation() -> None:
         ("CNOT", ("a", "b")),
         ("CNOT", ("b", "a")),
     )
+    unitaries = [
+        (gate, axes, gate_matrix(gate, axes, ids)) for gate, axes in gate_specs
+    ]
     for bits in product((0, 1), repeat=4):
         x, z = bits[:2], bits[2:]
         for phase in range(4):
@@ -70,13 +41,16 @@ def test_elementary_gates_match_exact_dense_conjugation() -> None:
                 phase_free=PhaseFreeQubitPauli(register=register, x_bits=x, z_bits=z),
                 phase=phase,
             )
-            for gate, qubits in gate_specs:
+            source = dense(pauli)
+            for gate, qubits, unitary in unitaries:
                 actual = conjugate_pauli(pauli, gate, qubits)
-                unitary = _gate_matrix(gate, qubits, ids)
-                expected = unitary * _dense(pauli) * unitary.conjugate().T
-                assert (expected - _dense(actual)).applyfunc(sp.simplify) == sp.zeros(
-                    4
-                ), (bits, phase, gate, qubits, actual)
+                assert actual.register == register
+                assert unitary * source * unitary.H == dense(actual), (
+                    bits,
+                    phase,
+                    gate,
+                    qubits,
+                )
 
 
 def test_gate_roles_must_bind_to_distinct_register_qubits() -> None:
@@ -85,35 +59,30 @@ def test_gate_roles_must_bind_to_distinct_register_qubits() -> None:
         phase_free=PhaseFreeQubitPauli(register=register, x_bits=(0,), z_bits=(0,)),
         phase=0,
     )
-    try:
+    with pytest.raises(ValidationError) as error:
         PauliCliffordConjugationRequest(pauli=pauli, gate="CNOT", qubits=("q0", "q0"))
-    except Exception as exc:
-        assert "distinct" in str(exc)
-    else:
-        raise AssertionError("CNOT control and target cannot be the same qubit")
+    assert error.value.errors()[0]["type"] == "quantum.pauli_clifford.distinct_qubits"
 
 
-def test_register_boundary_is_accepted_and_work_overflow_is_refused() -> None:
-    ids = tuple(f"q{index}" for index in range(32))
+@pytest.mark.parametrize(
+    "ids",
+    [
+        tuple(f"q{i}" for i in range(32)),
+        tuple(f"{i:02d}" + "x" * 62 for i in range(32)),
+    ],
+)
+def test_hadamard_reaches_last_axis_at_register_limit(ids: tuple[str, ...]) -> None:
     register = QubitRegister(qubit_ids=ids)
+    last, zero = (0,) * 31 + (1,), (0,) * 32
     pauli = ExactQubitPauli(
-        phase_free=PhaseFreeQubitPauli(
-            register=register, x_bits=(0,) * 32, z_bits=(0,) * 32
-        ),
+        phase_free=PhaseFreeQubitPauli(register=register, x_bits=last, z_bits=zero),
         phase=0,
     )
-    result = conjugate_pauli(pauli, "H", (ids[-1],))
-    assert result == pauli
-
-    long_ids = tuple(f"{index:02d}" + "x" * 62 for index in range(32))
-    long_register = QubitRegister(qubit_ids=long_ids)
-    long_pauli = ExactQubitPauli(
-        phase_free=PhaseFreeQubitPauli(
-            register=long_register, x_bits=(0,) * 32, z_bits=(0,) * 32
-        ),
+    expected = ExactQubitPauli(
+        phase_free=PhaseFreeQubitPauli(register=register, x_bits=zero, z_bits=last),
         phase=0,
     )
-    assert conjugate_pauli(long_pauli, "H", (long_ids[-1],)) == long_pauli
+    assert conjugate_pauli(pauli, "H", (ids[-1],)) == expected
 
 
 def test_elementary_clifford_generators_compose_with_exact_inverses() -> None:

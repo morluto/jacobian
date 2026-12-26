@@ -3,6 +3,8 @@ from fractions import Fraction
 
 import pytest
 from pydantic import ValidationError
+from tests.math.lie_algebras._examples import HEISENBERG
+from tests.math.lie_algebras._examples import algebra as _algebra
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.lie_algebras._models import (
@@ -19,15 +21,6 @@ from jacobian.math.lie_algebras.operations import (
     check_subalgebra,
     lie_generated_ideal,
     lie_quotient,
-)
-
-HEISENBERG = FiniteDimensionalLieAlgebra.model_validate(
-    {
-        "basis": ["x", "y", "z"],
-        "structure_constants": [
-            {"i": 0, "j": 1, "k": 2, "coefficient": {"num": 1, "den": 1}}
-        ],
-    }
 )
 
 
@@ -61,9 +54,8 @@ def test_heisenberg_ideal_closure_and_existing_consumers() -> None:
     assert quotient.ideal.basis == ideal.basis
     assert quotient.ideal.generators == ideal.generators
     assert quotient.quotient.structure_constants == ()
-    assert LieIdeal.model_validate(ideal.model_dump()) == ideal
-
     wire_value = ideal.model_dump()
+    assert LieIdeal.model_validate(wire_value) == ideal
     assert LieIdealRequest.model_validate(
         {"algebra": HEISENBERG.model_dump(), "candidate": wire_value}
     )
@@ -134,20 +126,11 @@ def test_empty_generators_on_a_six_dimensional_algebra_return_zero_ideal() -> No
 
 
 def test_six_dimensional_single_generator_ideal_closes_exactly() -> None:
-    algebra = FiniteDimensionalLieAlgebra.model_validate(
-        {
-            "basis": [f"e{i}" for i in range(6)],
-            "structure_constants": [
-                {"i": 0, "j": 1, "k": 1, "coefficient": {"num": 1, "den": 1}}
-            ],
-        }
-    )
+    algebra = _algebra(tuple(f"e{i}" for i in range(6)), [(0, 1, 1, 1)])
     generator = LieAlgebraElement.model_validate(
         {
-            "basis": [f"e{i}" for i in range(6)],
-            "coordinates": [
-                {"num": 1 if position == 0 else 0, "den": 1} for position in range(6)
-            ],
+            "basis": algebra.basis,
+            "coordinates": [{"num": v, "den": 1} for v in (1, 0, 0, 0, 0, 0)],
         }
     )
 
@@ -166,10 +149,6 @@ def test_operation_rejects_generators_on_a_different_axis() -> None:
     )
     with pytest.raises(OperationDomainValidationError) as exc_info:
         lie_generated_ideal(HEISENBERG, [alien])
-    assert (
-        exc_info.value.errors()[0]["type"]
-        == "lie_algebra.generated_ideal_generator_basis"
-    )
     assert (
         exc_info.value.errors()[0]["type"]
         == "lie_algebra.generated_ideal_generator_basis"
@@ -214,8 +193,6 @@ def test_catalog_declares_generated_ideal_value() -> None:
     request = operation.request_type.model_validate_json(
         json.dumps(operation.examples[0].input)
     )
-    ideal = operation.run(request)
-    assert _rows(ideal) == (
-        (Fraction(1), Fraction(0), Fraction(0)),
-        (Fraction(0), Fraction(0), Fraction(1)),
+    assert operation.run(request) == lie_generated_ideal(
+        HEISENBERG, (_element(1, 0, 0),)
     )

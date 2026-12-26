@@ -188,8 +188,8 @@ def _canonical_weight_function(
             message="weight_function must be a canonical ground-axis table",
         )
     try:
-        weight_function = MatroidWeightFunction.model_validate(
-            weight_function.model_dump(mode="python")
+        weight_function = MatroidWeightFunction(
+            ground_axis=weight_function.ground_axis, values=weight_function.values
         )
     except Exception as exc:
         raise OperationDomainValidationError(

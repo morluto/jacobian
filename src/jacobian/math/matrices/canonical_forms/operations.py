@@ -1140,15 +1140,20 @@ def _centralizer_matrix_units(
 ) -> tuple[RationalMatrix, ...]:
     """Return matrix units in the stable row-major centralizer order."""
 
-    units: list[RationalMatrix] = []
-    for row in range(dimension):
-        for column in range(dimension):
-            if allowed is not None and (row, column) not in allowed:
-                continue
-            unit = [[Fraction(0) for _ in range(dimension)] for _ in range(dimension)]
-            unit[row][column] = Fraction(1)
-            units.append(rational_matrix_from_fractions(unit))
-    return tuple(units)
+    # Scalars are frozen. Share them within this basis while keeping the
+    # normal RationalMatrix shape and scalar checks for every unit.
+    zero = CanonicalRational(num=0, den=1)
+    one = CanonicalRational(num=1, den=1)
+    empty = (zero,) * dimension
+    rows = tuple((*empty[:j], one, *empty[j + 1 :]) for j in range(dimension))
+    return tuple(
+        RationalMatrix(
+            entries=(empty,) * i + (rows[j],) + (empty,) * (dimension - i - 1)
+        )
+        for i in range(dimension)
+        for j in range(dimension)
+        if allowed is None or (i, j) in allowed
+    )
 
 
 def _admit_centralizer_source(matrix: RationalMatrix) -> None:

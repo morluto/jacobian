@@ -117,38 +117,34 @@ def test_larger_diagonal_basis_is_exactly_equal_eigenvalue_matrix_units(
     assert supports == expected
 
 
-@pytest.mark.parametrize(("size", "scalar"), [(22, True), (64, False)])
-def test_direct_basis_near_allocation_bound(size: int, scalar: bool) -> None:
+@pytest.mark.parametrize(
+    ("size", "scalar", "admitted"),
+    [
+        (22, True, True),
+        (23, True, False),
+        (64, True, False),
+        (64, False, True),
+        (65, False, False),
+    ],
+)
+def test_dense_output_boundary(size: int, scalar: bool, admitted: bool) -> None:
+    diagonal = [1] * size if scalar else list(range(size))
     source = _matrix(
-        [
-            [
-                int(scalar) if scalar and i == j else i if i == j else 0
-                for j in range(size)
-            ]
-            for i in range(size)
-        ]
+        [[diagonal[i] if i == j else 0 for j in range(size)] for i in range(size)]
     )
+    if not admitted:
+        with pytest.raises(OperationResourceAdmissionError) as exc:
+            centralizer_basis(source)
+        assert exc.value.errors()[0]["type"] == "matrix.centralizer.output"
+        return
+
     result = centralizer_basis(source)
-    assert result.dimension == (size * size if scalar else size)
-    assert sum(len(row) for matrix in result.basis for row in matrix.entries) <= 262_144
-
-
-@pytest.mark.parametrize(("size", "scalar"), [(23, True), (64, True), (65, False)])
-def test_genuinely_oversized_direct_basis_is_resource_refused(
-    size: int, scalar: bool
-) -> None:
-    source = _matrix(
-        [
-            [
-                int(scalar) if scalar and i == j else i if i == j else 0
-                for j in range(size)
-            ]
-            for i in range(size)
-        ]
+    count = size**2 if scalar else size
+    assert result.dimension == len(result.basis) == count
+    assert (
+        sum(len(row) for matrix in result.basis for row in matrix.entries)
+        == count * size**2
     )
-    with pytest.raises(OperationResourceAdmissionError) as exc:
-        centralizer_basis(source)
-    assert exc.value.errors()[0]["type"] == "matrix.centralizer.output"
 
 
 def test_general_system_order_bound_remains_resource_refusal() -> None:

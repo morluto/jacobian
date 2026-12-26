@@ -10,7 +10,18 @@ from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.dispatch import invoke_operation
 from jacobian.math.matrices.canonical_forms import centralizer_basis
 from jacobian.math.matrices.canonical_forms._models import CentralizerResult
-from jacobian.math.matrices.values import rational_matrix_from_fractions
+from jacobian.math.matrices.values import RationalMatrix, rational_matrix_from_fractions
+
+
+def _source(size: int, regime: str, scale: int) -> RationalMatrix:
+    def entry(i: int, j: int) -> Fraction:
+        if regime == "jordan":
+            return Fraction(scale if j == i + 1 else 0)
+        return Fraction((i if regime == "diagonal" else scale) if i == j else 0)
+
+    return rational_matrix_from_fractions(
+        tuple(tuple(entry(i, j) for j in range(size)) for i in range(size))
+    )
 
 
 @pytest.mark.parametrize(
@@ -20,23 +31,7 @@ from jacobian.math.matrices.values import rational_matrix_from_fractions
 def test_new_centralizer_regimes_roundtrip_and_consume_basis(
     size: int, regime: str
 ) -> None:
-    source = rational_matrix_from_fractions(
-        tuple(
-            tuple(
-                Fraction(
-                    10**255
-                    if regime == "jordan" and j == i + 1
-                    else i
-                    if regime == "diagonal" and i == j
-                    else 7
-                    if regime == "scalar" and i == j
-                    else 0
-                )
-                for j in range(size)
-            )
-            for i in range(size)
-        )
-    )
+    source = _source(size, regime, 10**255 if regime == "jordan" else 7)
     native = centralizer_basis(source)
     catalog = Catalog.open()
     output = invoke_operation(
@@ -69,21 +64,7 @@ def test_new_centralizer_regimes_roundtrip_and_consume_basis(
 def test_native_and_dispatch_keep_resource_refusals(
     size: int, regime: str, code: str
 ) -> None:
-    source = rational_matrix_from_fractions(
-        tuple(
-            tuple(
-                Fraction(
-                    10**256
-                    if regime == "height" and i == j
-                    else int(i == j)
-                    if regime == "scalar"
-                    else int(j == i + 1)
-                )
-                for j in range(size)
-            )
-            for i in range(size)
-        )
-    )
+    source = _source(size, regime, 10**256 if regime == "height" else 1)
     for run in (
         lambda: centralizer_basis(source),
         lambda: invoke_operation(

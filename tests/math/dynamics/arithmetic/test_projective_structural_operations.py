@@ -48,8 +48,17 @@ def test_homogeneous_application_transports_infinity_exactly() -> None:
 
 def test_homogeneous_composition_reconstructs_application() -> None:
     composed = compose_projective_maps(_square_map(), _square_map())
+    shift = HomogeneousProjectiveMap(
+        degree=1, numerator=(_r(0), _r(1)), denominator=(_r(1), _r(1))
+    )
     point = ProjectivePoint.from_fraction(Fraction(2))
     assert apply_projective_map(composed, point).affine() == Fraction(16)
+    assert (
+        apply_projective_map(
+            compose_projective_maps(_square_map(), shift), point
+        ).affine()
+        == 9
+    )
 
 
 def test_composition_base_locus_uses_owner_error() -> None:
@@ -87,7 +96,7 @@ def test_critical_derivative_admission_precedes_large_fraction_arithmetic() -> N
         degree=2,
         numerator=(_r(1), _r(0), _r(0)),
         denominator=(
-            CanonicalRational.from_integer_ratio(2 * height, 1),
+            _r(2 * height),
             _r(-2),
             CanonicalRational.from_integer_ratio(1, height),
         ),
@@ -101,15 +110,12 @@ def test_critical_orbit_admits_the_aggregate_result_before_rows() -> None:
     map_value = HomogeneousProjectiveMap(
         degree=2,
         numerator=(_r(1), _r(0), _r(0)),
-        denominator=(CanonicalRational.from_integer_ratio(height, 1), _r(0), _r(0)),
-    )
-    request = ProjectiveOrbitRequest(
-        map=map_value, start=ProjectivePoint.from_fraction(Fraction(0)), max_steps=256
+        denominator=(_r(height), _r(0), _r(0)),
     )
     critical_request = CriticalOrbitRequest(
-        map=request.map,
-        critical_points=(request.start,) * 64,
-        max_steps=request.max_steps,
+        map=map_value,
+        critical_points=(ProjectivePoint.from_fraction(Fraction(0)),) * 64,
+        max_steps=256,
     )
     with pytest.raises(OperationResourceAdmissionError):
         compute_critical_orbit(critical_request)

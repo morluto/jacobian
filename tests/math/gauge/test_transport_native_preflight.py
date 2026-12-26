@@ -76,6 +76,10 @@ def _decode(value: object, wrapped: bool) -> FiniteGroupGaugeBasepointTransportR
     return type(value).model_validate(value if wrapped else dict(value.__dict__))
 
 
+def unexpected_dump(*_args: object, **_kwargs: object) -> object:
+    pytest.fail("invalid transport must be rejected before serialization")
+
+
 @pytest.mark.parametrize("wrapped", (False, True))
 @pytest.mark.parametrize(
     "path",
@@ -128,9 +132,6 @@ def test_transport_rejects_malformed_leaves_before_copying(
 ) -> None:
     forged = _replace(_result(), path, ["invalid"])
 
-    def unexpected_dump(*_args: object, **_kwargs: object) -> object:
-        pytest.fail("malformed retained leaves must be rejected before serialization")
-
     monkeypatch.setattr(StrictModel, "model_dump", unexpected_dump)
     with pytest.raises(ValidationError):
         _decode(forged, wrapped)
@@ -140,10 +141,10 @@ def test_transport_rejects_malformed_leaves_before_copying(
 def test_transport_does_not_iterate_noncanonical_lattice_axes(wrapped: bool) -> None:
     class UnvisitedEdges(tuple[GaugeEdge, ...]):
         def __len__(self) -> int:
-            raise AssertionError("axis subclass must not be measured")
+            pytest.fail("axis subclass must not be measured")
 
         def __iter__(self) -> Iterator[GaugeEdge]:
-            raise AssertionError("axis subclass must not be traversed")
+            pytest.fail("axis subclass must not be traversed")
 
     forged = _replace(_result(), ("field", "lattice", "edges"), UnvisitedEdges())
     with pytest.raises(ValidationError):
@@ -179,9 +180,6 @@ def test_transport_rejects_oversized_axes_before_copying(
     axis = _at(result, path)
     assert isinstance(axis, tuple)
     forged = _replace(result, path, (axis[0],) * length)
-
-    def unexpected_dump(*_args: object, **_kwargs: object) -> object:
-        pytest.fail("oversized retained axes must be rejected before serialization")
 
     monkeypatch.setattr(StrictModel, "model_dump", unexpected_dump)
     with pytest.raises(ValidationError):

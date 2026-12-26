@@ -28,6 +28,11 @@ def _payload() -> dict[str, Any]:
     }
 
 
+def unexpected_copy(value: object) -> object:
+    # Pydantic converts AssertionError into the ValidationError under test.
+    pytest.fail("invalid containers must be rejected before copying")
+
+
 @pytest.mark.parametrize(
     "model", (FiniteGroupGaugeComplex, FiniteGroupGaugeComplexRequest)
 )
@@ -74,9 +79,6 @@ def test_malformed_raw_fields_are_rejected_before_copy(
     else:
         payload = bad
 
-    def unexpected_copy(value: object) -> object:
-        raise AssertionError("malformed containers must be rejected before copying")
-
     monkeypatch.setattr(_models, "canonicalize_json_containers", unexpected_copy)
     with pytest.raises(ValidationError) as error:
         model.model_validate(payload)
@@ -118,20 +120,17 @@ def test_raw_container_subclasses_are_refused_before_hooks(
 ) -> None:
     class UnvisitedList(list[object]):
         def __len__(self) -> int:
-            raise AssertionError("custom container length must not run")
+            pytest.fail("custom container length must not run")
 
     class UnvisitedDict(dict[str, object]):
         def __len__(self) -> int:
-            raise AssertionError("custom container length must not run")
+            pytest.fail("custom container length must not run")
 
     payload = _payload()
     if kind == "sequence":
         payload["faces"] = UnvisitedList(payload["faces"])
     else:
         payload["faces"][0] = UnvisitedDict(payload["faces"][0])
-
-    def unexpected_copy(value: object) -> object:
-        raise AssertionError("noncanonical containers must not be copied")
 
     monkeypatch.setattr(_models, "canonicalize_json_containers", unexpected_copy)
     with pytest.raises(ValidationError):

@@ -44,6 +44,10 @@ def _payload(
     return {"field": family.field, "loops": family.loops, **updates}
 
 
+def unexpected_dump(*_args: object, **_kwargs: object) -> object:
+    pytest.fail("invalid loop families must be rejected before serialization")
+
+
 @pytest.mark.parametrize("wrapped", (False, True))
 @pytest.mark.parametrize(
     "defect",
@@ -80,12 +84,10 @@ def test_loop_family_rejects_malformed_entries_before_step_counting(
 def test_loop_family_does_not_invoke_noncanonical_step_container_hooks(
     wrapped: bool,
 ) -> None:
-    visits: list[str] = []
 
     class UnvisitedSteps(tuple[GaugePathStep, ...]):
         def __len__(self) -> int:
-            visits.append("length")
-            raise AssertionError("noncanonical steps must be rejected before len")
+            pytest.fail("noncanonical steps must be rejected before len")
 
     family = _family()
     forged = family.loops[0].model_copy(
@@ -99,7 +101,6 @@ def test_loop_family_does_not_invoke_noncanonical_step_container_hooks(
         GaugeLoopFamilyHolonomies.model_validate(
             _payload(family, wrapped, loops=(forged,))
         )
-    assert visits == []
 
 
 @pytest.mark.parametrize("wrapped", (False, True))
@@ -147,16 +148,9 @@ def test_loop_family_bounds_source_before_recursive_dump(
             update={"edge_labels": (label.model_copy(update={"label": permutation}),)}
         )
 
-    copies: list[str] = []
-
-    def unexpected_dump(*args: object, **kwargs: object) -> object:
-        copies.append("source")
-        raise AssertionError("invalid source must be rejected before recursive dump")
-
     monkeypatch.setattr(GaugeField, "model_dump", unexpected_dump)
     with pytest.raises(ValidationError):
         GaugeLoopFamilyHolonomies.model_validate(_payload(family, wrapped, field=field))
-    assert copies == []
 
 
 @pytest.mark.parametrize("wrapped", (False, True))
@@ -192,18 +186,11 @@ def test_loop_family_bounds_entries_before_recursive_dump(
             update={"path": entry.path.model_copy(update={"basepoint": ["a"]})}
         )
 
-    copies: list[str] = []
-
-    def unexpected_dump(*args: object, **kwargs: object) -> object:
-        copies.append("entry")
-        raise AssertionError("invalid entry must be rejected before recursive dump")
-
     monkeypatch.setattr(GaugeLoopHolonomy, "model_dump", unexpected_dump)
     with pytest.raises(ValidationError):
         GaugeLoopFamilyHolonomies.model_validate(
             _payload(family, wrapped, loops=(entry,))
         )
-    assert copies == []
 
 
 @pytest.mark.parametrize("wrapped", (False, True))

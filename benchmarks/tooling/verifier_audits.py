@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import ast
 import json
+from collections.abc import Callable
+from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -61,21 +63,53 @@ def _coprimality_message(node: ast.Compare) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class _Verifier:
+    relative: str
+    source: str
+    nodes: tuple[ast.AST, ...]
+
+
+def _audit(path: Path, *checks: Callable[[_Verifier], list[str]]) -> list[str]:
+    if not path.is_file():
+        return []
+    relative = _relative(path)
+    try:
+        source = path.read_text(encoding="utf-8")
+        nodes = tuple(ast.walk(ast.parse(source)))
+    except OSError as exc:
+        return [f"{relative}: cannot parse verifier: {exc}"]
+    except SyntaxError as exc:
+        # Source-only checks still apply when there is no usable syntax tree.
+        verifier = _Verifier(relative, source, ())
+        failures = [failure for check in checks for failure in check(verifier)]
+        return [*failures, f"{relative}: cannot parse verifier: {exc}"]
+    verifier = _Verifier(relative, source, nodes)
+    return [failure for check in checks for failure in check(verifier)]
+
+
+def verifier_audit_failures(path: Path) -> list[str]:
+    """Check one snapshot of a task verifier without caching across tasks."""
+    return _audit(
+        path,
+        _fraction_coprimality,
+        _mirror_witness,
+        _unread_hash_witness,
+        _hidden_expected_scoring,
+        _prose_witness,
+    )
+
+
 def fraction_coprimality_failures(verifier_path: Path) -> list[str]:
     """Return failures when a verifier re-imposes lowest terms after ``Fraction``."""
 
-    if not verifier_path.is_file():
-        return []
-    try:
-        relative = verifier_path.resolve().relative_to(ROOT).as_posix()
-    except ValueError:
-        relative = verifier_path.as_posix()
-    try:
-        tree = ast.parse(verifier_path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError) as exc:
-        return [f"{relative}: cannot parse verifier: {exc}"]
+    return _audit(verifier_path, _fraction_coprimality)
+
+
+def _fraction_coprimality(verifier: _Verifier) -> list[str]:
+    relative, nodes = verifier.relative, verifier.nodes
     failures: list[str] = []
-    for node in ast.walk(tree):
+    for node in nodes:
         if not isinstance(node, ast.Compare):
             continue
         message = _coprimality_message(node)
@@ -241,25 +275,16 @@ def _relative(path: Path) -> str:
         return path.as_posix()
 
 
-def _parse(path: Path) -> ast.AST | list[str]:
-    relative = _relative(path)
-    if not path.is_file():
-        return []
-    try:
-        return ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, SyntaxError) as exc:
-        return [f"{relative}: cannot parse verifier: {exc}"]
-
-
 def mirror_witness_failures(verifier_path: Path) -> list[str]:
     """Return failures when evidence is only an equality copy of ``result``."""
 
-    parsed = _parse(verifier_path)
-    if isinstance(parsed, list):
-        return parsed
-    relative = _relative(verifier_path)
+    return _audit(verifier_path, _mirror_witness)
+
+
+def _mirror_witness(verifier: _Verifier) -> list[str]:
+    relative, nodes = verifier.relative, verifier.nodes
     failures: list[str] = []
-    for node in ast.walk(parsed):
+    for node in nodes:
         keys: set[str] = set()
         if isinstance(node, (ast.Set, ast.List, ast.Tuple)):
             for elt in node.elts:
@@ -291,12 +316,13 @@ _SEMANTIC_READERS = frozenset(
 def unread_hash_witness_failures(verifier_path: Path) -> list[str]:
     """Return failures when a bound witness file is never semantically read."""
 
-    parsed = _parse(verifier_path)
-    if isinstance(parsed, list):
-        return parsed
-    relative = _relative(verifier_path)
-    names = {node.id for node in ast.walk(parsed) if isinstance(node, ast.Name)}
-    attrs = {node.attr for node in ast.walk(parsed) if isinstance(node, ast.Attribute)}
+    return _audit(verifier_path, _unread_hash_witness)
+
+
+def _unread_hash_witness(verifier: _Verifier) -> list[str]:
+    relative, nodes = verifier.relative, verifier.nodes
+    names = {node.id for node in nodes if isinstance(node, ast.Name)}
+    attrs = {node.attr for node in nodes if isinstance(node, ast.Attribute)}
     called = names | attrs
     if "witness_list_is_bound" not in called:
         return []
@@ -312,34 +338,35 @@ def _function_uses(node: ast.FunctionDef) -> set[str]:
     return {child.id for child in ast.walk(node) if isinstance(child, ast.Name)}
 
 
-def _math_functions(tree: ast.AST) -> list[ast.FunctionDef]:
+def _math_functions(nodes: tuple[ast.AST, ...]) -> list[ast.FunctionDef]:
     return [
         node
-        for node in ast.walk(tree)
+        for node in nodes
         if isinstance(node, ast.FunctionDef) and node.name == "_math"
     ]
 
 
-def _scores_hidden_expected_without_input(tree: ast.AST, verifier_path: Path) -> bool:
-    source = (
-        verifier_path.read_text(encoding="utf-8") if verifier_path.is_file() else ""
-    )
+def _scores_hidden_expected_without_input(
+    nodes: tuple[ast.AST, ...], source: str
+) -> bool:
     if "expected.json" not in source:
         return False
     if "e['expected_" not in source.replace('"', "'"):
         return False
-    return not any("x" in _function_uses(node) for node in _math_functions(tree))
+    return not any("x" in _function_uses(node) for node in _math_functions(nodes))
 
 
 def hidden_expected_scoring_failures(verifier_path: Path) -> list[str]:
     """Return failures when correctness is hidden-expected equality without input."""
 
-    parsed = _parse(verifier_path)
-    if isinstance(parsed, list):
-        return parsed
-    relative = _relative(verifier_path)
+    return _audit(verifier_path, _hidden_expected_scoring)
+
+
+def _hidden_expected_scoring(verifier: _Verifier) -> list[str]:
+    relative, nodes = verifier.relative, verifier.nodes
+    source = verifier.source
     failures: list[str] = []
-    for node in _math_functions(parsed):
+    for node in _math_functions(nodes):
         arg_names = [arg.arg for arg in node.args.args]
         if "e" not in arg_names or "x" not in arg_names:
             continue
@@ -348,7 +375,7 @@ def hidden_expected_scoring_failures(verifier_path: Path) -> list[str]:
             failures.append(
                 f"{relative}:{node.lineno}: derive the scored predicate from frozen input, not expected.json"
             )
-    if _scores_hidden_expected_without_input(parsed, verifier_path):
+    if _scores_hidden_expected_without_input(nodes, source):
         failures.append(
             f"{relative}: do not score equality with hidden expected.json while ignoring frozen input"
         )
@@ -361,10 +388,12 @@ _PROSE_KEYWORDS = ("RESULT_JSON:", "result_sha256", "BOUNDARY_FAMILY_JSON:")
 def prose_witness_failures(verifier_path: Path) -> list[str]:
     """Return failures when evidence is a digest, result copy, or keyword gate."""
 
-    if not verifier_path.is_file():
-        return []
-    relative = _relative(verifier_path)
-    source = verifier_path.read_text(encoding="utf-8")
+    return _audit(verifier_path, _prose_witness)
+
+
+def _prose_witness(verifier: _Verifier) -> list[str]:
+    relative, nodes = verifier.relative, verifier.nodes
+    source = verifier.source
     failures: list[str] = []
     for marker in _PROSE_KEYWORDS:
         if marker in source:
@@ -372,10 +401,7 @@ def prose_witness_failures(verifier_path: Path) -> list[str]:
                 f"{relative}: do not score result hashes, RESULT_JSON copies, or keyword prose as witnesses"
             )
             break
-    parsed = _parse(verifier_path)
-    if isinstance(parsed, list):
-        return [*failures, *parsed]
-    for node in ast.walk(parsed):
+    for node in nodes:
         if not isinstance(node, ast.Call):
             continue
         func = node.func
@@ -402,4 +428,5 @@ __all__ = [
     "mirror_witness_failures",
     "prose_witness_failures",
     "unread_hash_witness_failures",
+    "verifier_audit_failures",
 ]

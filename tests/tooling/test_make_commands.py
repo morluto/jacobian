@@ -55,12 +55,6 @@ def test_exhaustive_local_reproduction_includes_exhaustive_marker_lane() -> None
     assert output.index("test-math") < output.index("_test-exhaustive")
 
 
-def test_full_reproduction_uses_validation_lock() -> None:
-    output = _make_dry_run("test-full")
-
-    assert "tools/with_validation_lock.py run --target test-full" in output
-
-
 def test_full_catalog_examples_split_singular_backend_ownership() -> None:
     output = _make_dry_run("test-catalog-examples")
 
@@ -78,17 +72,6 @@ def test_focused_math_lane_skips_validation_lock() -> None:
     assert "tools/with_validation_lock.py" not in output
     assert "pytest -n 0" in output
     assert "tests/math/logic/test_tools.py" in output
-
-
-def test_exhaustive_and_harbor_broad_commands_use_validation_lock() -> None:
-    for target in (
-        "test-exhaustive",
-        "harbor-check-all",
-        "harbor-host-validation",
-        "harbor-oracle-all",
-    ):
-        output = _make_dry_run(target)
-        assert f"tools/with_validation_lock.py run --target {target}" in output
 
 
 def test_scoped_handoff_requires_explicit_static_paths() -> None:
@@ -120,10 +103,22 @@ def test_timing_report_is_a_public_read_only_diagnostic() -> None:
     assert '--timing "timing.json"' in output
 
 
-def test_broad_commands_share_the_nonblocking_validation_lease() -> None:
-    for target in ("check", "check-all"):
-        output = _make_dry_run(target)
-        assert f"tools/with_validation_lock.py run --target {target}" in output
+@pytest.mark.parametrize(
+    "target",
+    [
+        "check",
+        "check-all",
+        "test-full",
+        "test-scale",
+        "test-exhaustive",
+        "harbor-check-all",
+        "harbor-host-validation",
+        "harbor-oracle-all",
+    ],
+)
+def test_broad_commands_share_the_nonblocking_validation_lease(target: str) -> None:
+    output = _make_dry_run(target)
+    assert f"tools/with_validation_lock.py run --target {target} -- " in output
 
 
 @pytest.mark.parametrize(
@@ -200,16 +195,8 @@ def test_scale_lane_is_marker_selected_and_validation_locked() -> None:
     assert "-m scale" in output
 
 
-def test_scale_public_command_uses_validation_lock() -> None:
-    output = _make_dry_run("test-scale")
-
-    assert "tools/with_validation_lock.py run --target test-scale" in output
-
-
 def test_harbor_plan_forwards_explicit_changed_paths(tmp_path: Path) -> None:
     import sys
-
-    from tools.command_runner import ToolCommandStatus, run_operator_command
 
     shim = tmp_path / "harbor-plan-shim.py"
     shim.write_text(

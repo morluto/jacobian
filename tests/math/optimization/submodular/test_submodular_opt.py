@@ -1,6 +1,7 @@
 """Tests for submodular optimization operations."""
 
 import json
+from itertools import combinations
 
 import pytest
 from pydantic import ValidationError
@@ -93,12 +94,24 @@ class TestSetFunctionEval:
         )
 
 
-class TestMonotonicity:
-    def test_monotone(self) -> None:
-        fn = _make_uniform_function(2)
-        result = check_monotonicity(fn)
-        assert result.is_monotone is True
-        assert verify_monotonicity(result.model_validate_json(result.model_dump_json()))
+class TestSetFunctionDecisions:
+    @pytest.mark.parametrize("cap", [1, 2])
+    def test_capped_cardinality(self, cap: int) -> None:
+        # cap=1 gives strict diminishing returns, cap=2 gives equality.
+        fn = SetFunction(
+            ground_set_size=2,
+            entries=(
+                _entry((), 0),
+                _entry((0,), 1),
+                _entry((1,), 1),
+                _entry((0, 1), cap),
+            ),
+        )
+        mono = check_monotonicity(fn)
+        sub = check_submodularity(fn)
+        assert mono.is_monotone and sub.is_submodular
+        assert verify_monotonicity(mono.model_validate_json(mono.model_dump_json()))
+        assert verify_submodularity(sub.model_validate_json(sub.model_dump_json()))
 
     def test_rejects_incomplete_table(self) -> None:
         with pytest.raises(ValidationError) as error:
@@ -112,17 +125,6 @@ class TestMonotonicity:
         assert (
             error.value.errors()[0]["type"]
             == "submodular_opt.table_entry_count_mismatch"
-        )
-
-
-class TestSubmodularity:
-    def test_modular_is_submodular(self) -> None:
-        """f(S) = |S| is modular (hence submodular)."""
-        fn = _make_uniform_function(2)
-        result = check_submodularity(fn)
-        assert result.is_submodular is True
-        assert verify_submodularity(
-            result.model_validate_json(result.model_dump_json())
         )
 
 
@@ -145,72 +147,39 @@ class TestKernelEquivalence:
             entries.append(
                 SetFunctionEntry(
                     subset=subset,
-                    value=CanonicalRational(
-                        num=fraction.numerator, den=fraction.denominator
-                    ),
+                    value=CanonicalRational.from_fraction(fraction),
                 )
             )
         return SetFunction(ground_set_size=n, entries=tuple(entries))
 
-    @staticmethod
-    def _bruteforce_monotone(function: SetFunction) -> bool:
-        table = {
-            frozenset(entry.subset): entry.value.as_fraction()
-            for entry in function.entries
-        }
-        return all(
-            low_value <= high_value
-            for lower, low_value in table.items()
-            for upper, high_value in table.items()
-            if lower <= upper
-        )
-
-    @staticmethod
-    def _bruteforce_submodular(function: SetFunction) -> bool:
-        table = {
-            tuple(sorted(entry.subset)): entry.value.as_fraction()
-            for entry in function.entries
-        }
-        keys = list(table)
-        for left in range(len(keys)):
-            s_set = set(keys[left])
-            for right in range(left + 1, len(keys)):
-                t_key = keys[right]
-                t_set = set(t_key)
-                union = tuple(sorted(s_set | t_set))
-                inter = tuple(sorted(s_set & t_set))
-                if table[keys[left]] + table[t_key] < table[union] + table[inter]:
-                    return False
-        return True
-
-    def test_local_matches_bruteforce_integer_tables(self) -> None:
-        for seed in range(6):
-            function = self._random_function(6, seed=seed)
-            assert check_monotonicity(
-                function
-            ).is_monotone == self._bruteforce_monotone(function)
-            assert check_submodularity(
-                function
-            ).is_submodular == self._bruteforce_submodular(function)
-
-    def test_local_matches_bruteforce_fractional_tables(self) -> None:
-        for seed in range(4):
-            function = self._random_function(5, seed=100 + seed, fractional=True)
-            assert check_submodularity(
-                function
-            ).is_submodular == self._bruteforce_submodular(function)
+    @pytest.mark.parametrize(
+        ("n", "seeds", "fractional"), [(6, range(6), False), (5, range(100, 104), True)]
+    )
+    def test_local_matches_all_pairs(
+        self, n: int, seeds: range, fractional: bool
+    ) -> None:
+        for seed in seeds:
+            function = self._random_function(n, seed, fractional)
+            table = {
+                frozenset(entry.subset): entry.value.as_fraction()
+                for entry in function.entries
+            }
+            monotone = all(table[a] <= table[b] for a in table for b in table if a < b)
+            submodular = all(
+                table[a] + table[b] >= table[a | b] + table[a & b]
+                for a, b in combinations(table, 2)
+            )
+            assert check_monotonicity(function).is_monotone == monotone, seed
+            assert check_submodularity(function).is_submodular == submodular, seed
 
     def test_violation_retains_a_structured_witness(self) -> None:
         # f({}) = 0 but f({0}) = -1 violates monotonicity at a covering edge.
-        entries = [
-            _entry((), 0),
-            _entry((0,), -1),
-        ]
-        result = check_monotonicity(
-            SetFunction(ground_set_size=1, entries=tuple(entries))
+        function = SetFunction(
+            ground_set_size=1, entries=(_entry((), 0), _entry((0,), -1))
         )
+        result = check_monotonicity(function)
         assert result.is_monotone is False
-        assert result.function == SetFunction(ground_set_size=1, entries=tuple(entries))
+        assert result.function == function
         assert result.violation is not None
         assert result.violation.subset == ()
         assert result.violation.added_element == 0
@@ -227,16 +196,15 @@ class TestKernelEquivalence:
 
     def test_complete_table_admission_is_structural(self) -> None:
         n = 16
-        entries = []
-        for mask in range(1 << n):
-            subset = tuple(i for i in range(n) if mask & (1 << i))
-            entries.append(
-                SetFunctionEntry(
-                    subset=subset,
-                    value=CanonicalRational(num=10**90 - 1, den=1),
-                )
-            )
-        function = SetFunction(ground_set_size=16, entries=tuple(entries))
+        value = CanonicalRational(num=10**90 - 1, den=1)
+        function = SetFunction(
+            ground_set_size=n,
+            entries=tuple(
+                SetFunctionEntry(subset=subset, value=value)
+                for size in range(n + 1)
+                for subset in combinations(range(n), size)
+            ),
+        )
         assert len(function.entries) == 1 << n
 
 
@@ -244,15 +212,16 @@ def test_value_height_bound_keeps_scan_work_small() -> None:
     """Scan requests reject 129-digit values so the ~8M-inequality scan stays
     on small big-ints; the shared entry type keeps admitting them so the
     single-lookup evaluator can return any exact representable height."""
-    wide_empty = SetFunctionEntry(
-        subset=(), value=CanonicalRational(num=10**129 - 1, den=1)
+    wide = CanonicalRational(num=10**129 - 1, den=1)
+    function = SetFunction(
+        ground_set_size=1,
+        entries=(
+            SetFunctionEntry(subset=(), value=wide),
+            SetFunctionEntry(subset=(0,), value=wide),
+        ),
     )
-    wide_full = SetFunctionEntry(
-        subset=(0,), value=CanonicalRational(num=10**129 - 1, den=1)
-    )
-    monotonicity_request = MonotonicityCheckRequest(
-        function=SetFunction(ground_set_size=1, entries=(wide_empty, wide_full))
-    )
+    assert evaluate_set_function(function, (0,)).value == wide
+    monotonicity_request = MonotonicityCheckRequest(function=function)
     with pytest.raises(OperationDomainValidationError) as error:
         check_monotonicity(monotonicity_request.function)
     assert (
@@ -268,9 +237,7 @@ def test_value_height_bound_keeps_scan_work_small() -> None:
     )
     assert not verify_monotonicity(monotonicity_claim)
     assert not verify_submodularity(submodularity_claim)
-    submodularity_request = SubmodularityCheckRequest(
-        function=SetFunction(ground_set_size=1, entries=(wide_empty, wide_full))
-    )
+    submodularity_request = SubmodularityCheckRequest(function=function)
     with pytest.raises(OperationDomainValidationError) as error:
         check_submodularity(submodularity_request.function)
     assert (

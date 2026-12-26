@@ -1,29 +1,22 @@
+import json
 from fractions import Fraction
 
 import pytest
 from pydantic import ValidationError
+from tests.math.lie_algebras._examples import HEISENBERG, SL2
+from tests.math.lie_algebras._examples import algebra as _algebra
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
 from jacobian.math.lie_algebras._models import (
-    FiniteDimensionalLieAlgebra,
     LieAlgebraElement,
     LieSubalgebra,
 )
 from jacobian.math.lie_algebras.operations import (
     check_subalgebra,
     lie_generated_subalgebra,
-)
-
-HEISENBERG = FiniteDimensionalLieAlgebra.model_validate(
-    {
-        "basis": ["x", "y", "z"],
-        "structure_constants": [
-            {"i": 0, "j": 1, "k": 2, "coefficient": {"num": 1, "den": 1}}
-        ],
-    }
 )
 
 
@@ -96,41 +89,8 @@ def test_subalgebra_model_rejects_forged_ambient_axis() -> None:
 
 def test_large_input_height_is_rejected_by_iterated_growth_preflight() -> None:
     large = 10**63
-    algebra = FiniteDimensionalLieAlgebra.model_validate(
-        {
-            "basis": ["x", "y", "z"],
-            "structure_constants": [
-                {
-                    "i": 0,
-                    "j": 1,
-                    "k": 2,
-                    "coefficient": {"num": large, "den": 1},
-                }
-            ],
-        }
-    )
-    generators = [
-        LieAlgebraElement.model_validate(
-            {
-                "basis": ["x", "y", "z"],
-                "coordinates": [
-                    {"num": large, "den": 1},
-                    {"num": 1, "den": 1},
-                    {"num": 0, "den": 1},
-                ],
-            }
-        ),
-        LieAlgebraElement.model_validate(
-            {
-                "basis": ["x", "y", "z"],
-                "coordinates": [
-                    {"num": 1, "den": 1},
-                    {"num": large, "den": 1},
-                    {"num": 0, "den": 1},
-                ],
-            }
-        ),
-    ]
+    algebra = _algebra(HEISENBERG.basis, [(0, 1, 2, large)])
+    generators = [_v(large, 1, 0), _v(1, large, 0)]
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         lie_generated_subalgebra(algebra, generators)
     assert (
@@ -139,71 +99,25 @@ def test_large_input_height_is_rejected_by_iterated_growth_preflight() -> None:
     )
 
 
-def test_moderate_height_full_rank_generators_are_admitted() -> None:
-    coefficient = 10**7
-    algebra = FiniteDimensionalLieAlgebra.model_validate(
-        {
-            "basis": ["a", "b"],
-            "structure_constants": [
-                {
-                    "i": 0,
-                    "j": 1,
-                    "k": 1,
-                    "coefficient": {"num": coefficient, "den": 1},
-                }
-            ],
-        }
-    )
-    result = lie_generated_subalgebra(
-        algebra,
-        [
-            LieAlgebraElement.model_validate(
-                {
-                    "basis": ["a", "b"],
-                    "coordinates": [{"num": 1, "den": 1}, {"num": 0, "den": 1}],
-                }
-            ),
-            LieAlgebraElement.model_validate(
-                {
-                    "basis": ["a", "b"],
-                    "coordinates": [{"num": 0, "den": 1}, {"num": 1, "den": 1}],
-                }
-            ),
-        ],
-    )
-    assert result.generators.row_count == 2
-
-
-def test_full_rank_basis_generators_admit_without_iterated_blowup() -> None:
-    algebra = FiniteDimensionalLieAlgebra.model_validate(
-        {
-            "basis": ["a", "b", "c", "d"],
-            "structure_constants": [
-                {"i": 0, "j": 1, "k": 1, "coefficient": {"num": 1, "den": 1}}
-            ],
-        }
+@pytest.mark.parametrize(("dimension", "coefficient"), [(2, 10**7), (4, 1)])
+def test_full_rank_basis_generators_admit_without_iterated_blowup(
+    dimension: int, coefficient: int
+) -> None:
+    algebra = _algebra(tuple("abcd"[:dimension]), [(0, 1, 1, coefficient)])
+    identity = tuple(
+        tuple(Fraction(i == j) for i in range(dimension)) for j in range(dimension)
     )
     generators = [
         LieAlgebraElement.model_validate(
             {
-                "basis": ["a", "b", "c", "d"],
-                "coordinates": [
-                    {"num": 1 if position == index else 0, "den": 1}
-                    for position in range(4)
-                ],
+                "basis": algebra.basis,
+                "coordinates": [{"num": int(value), "den": 1} for value in row],
             }
         )
-        for index in range(4)
+        for row in identity
     ]
-
     generated = lie_generated_subalgebra(algebra, generators)
-
-    assert _rows(generated) == (
-        (Fraction(1), Fraction(0), Fraction(0), Fraction(0)),
-        (Fraction(0), Fraction(1), Fraction(0), Fraction(0)),
-        (Fraction(0), Fraction(0), Fraction(1), Fraction(0)),
-        (Fraction(0), Fraction(0), Fraction(0), Fraction(1)),
-    )
+    assert _rows(generated) == identity
     assert check_subalgebra(algebra, generated).is_subalgebra
 
 
@@ -213,10 +127,6 @@ def test_operation_rejects_generators_on_a_different_axis() -> None:
     )
     with pytest.raises(OperationDomainValidationError) as exc_info:
         lie_generated_subalgebra(HEISENBERG, [alien])
-    assert (
-        exc_info.value.errors()[0]["type"]
-        == "lie_algebra.generated_subalgebra_generator_basis"
-    )
     assert (
         exc_info.value.errors()[0]["type"]
         == "lie_algebra.generated_subalgebra_generator_basis"
@@ -232,3 +142,11 @@ def test_catalog_declares_constructive_subalgebra_operation() -> None:
         if tool.operation_id == "lie_algebra.subalgebra.generated.compute"
     )
     assert operation.result_type is LieSubalgebra
+    request = operation.request_type.model_validate_json(
+        json.dumps(operation.examples[0].input)
+    )
+    result = operation.run(request)
+    assert result.algebra == SL2
+    assert _rows(result) == tuple(
+        tuple(Fraction(i == j) for i in range(3)) for j in range(3)
+    )

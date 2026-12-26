@@ -41,7 +41,7 @@ def _triangle() -> LinearMatroid:
 def _solve(
     matroid: LinearMatroid, weights: tuple[int, ...]
 ) -> MaximumWeightBasisResult:
-    weight_function = MatroidWeightFunction.model_construct(
+    weight_function = MatroidWeightFunction(
         ground_axis=matroid.ground_axis, values=weights
     )
     return maximum_weight_basis_result(matroid, weight_function)
@@ -158,16 +158,15 @@ def test_degenerate_rank_zero_matroid() -> None:
     assert result.exchange_ledger[0].circuit == (0,)
 
 
-def test_weight_length_mismatch_rejected() -> None:
-    """Weights must cover the ground set exactly once."""
-    with pytest.raises(OperationDomainValidationError):
-        _solve(_triangle(), (1, 2))
-
-
-def test_non_integer_weight_rejected() -> None:
-    """Weights must be exact integers."""
-    with pytest.raises(OperationDomainValidationError):
-        _solve(_triangle(), (1.5, 2, 3))  # type: ignore[arg-type]
+@pytest.mark.parametrize("values", [(1, 2), (1.5, 2, 3), (True, 2, 3)])
+def test_native_rejects_malformed_weights(values: tuple[object, ...]) -> None:
+    matroid = _triangle()
+    forged = MatroidWeightFunction.model_construct(
+        ground_axis=matroid.ground_axis, values=values
+    )
+    with pytest.raises(OperationDomainValidationError) as error:
+        maximum_weight_basis_result(matroid, forged)
+    assert error.value.errors()[0]["type"] == "matroid.weights.carrier"
 
 
 def test_greedy_order_replay_invariant() -> None:
@@ -191,6 +190,15 @@ def test_greedy_order_replay_invariant() -> None:
             replay.append(element)
     assert tuple(sorted(replay)) == result.basis
     assert sum(weights[e] for e in replay) == result.total_weight
+    basis_set = set(result.basis)
+    for row in result.exchange_ledger:
+        assert row.outside not in basis_set
+        assert row.outside in row.circuit
+        for member in row.circuit:
+            if member == row.outside:
+                continue
+            assert member in basis_set
+            assert weights[row.outside] - weights[member] <= 0
 
 
 def test_brute_force_optimality_small_cases() -> None:
@@ -207,56 +215,17 @@ def test_brute_force_optimality_small_cases() -> None:
             assert row.best_delta <= 0
 
 
-def test_no_valid_exchange_improves_total() -> None:
-    """Every ledger row certifies local nonimprovement across the exchange graph."""
-    matroid = _matroid(5, ((1, 0, 1, 1), (0, 1, 1, 2)))
-    weights = (5, 1, 4, 4)
-    result = _solve(matroid, weights)
-    basis_set = set(result.basis)
-    for row in result.exchange_ledger:
-        assert row.outside not in basis_set
-        assert row.outside in row.circuit
-        for member in row.circuit:
-            if member == row.outside:
-                continue
-            assert member in basis_set
-            assert weights[row.outside] - weights[member] <= 0
-
-
-def test_adversarial_mutated_basis_fails_verify() -> None:
-    """Dropping a basis element breaks cardinality and fails verification."""
+def test_verify_checks_cardinality_optimality_total_and_exchanges() -> None:
     result = _solve(_triangle(), (3, 2, 5))
-    mutated = MaximumWeightBasisResult.model_construct(
-        matroid=result.matroid,
-        weight_function=result.weight_function,
-        basis=(0,),
-        total_weight=3,
-        rank=result.rank,
-        greedy_order=result.greedy_order,
-        exchange_ledger=result.exchange_ledger,
-    )
-    assert not verify_maximum_weight_basis(mutated)
-
-
-def test_adversarial_suboptimal_claim_fails_verify() -> None:
-    """A feasible but suboptimal basis is rejected by the greedy replay."""
-    result = _solve(_triangle(), (3, 2, 5))
-    mutated = MaximumWeightBasisResult.model_construct(
-        matroid=result.matroid,
-        weight_function=result.weight_function,
-        basis=(0, 1),
-        total_weight=5,
-        rank=result.rank,
-        greedy_order=result.greedy_order,
-        exchange_ledger=result.exchange_ledger,
-    )
-    assert not verify_maximum_weight_basis(mutated)
-
-
-def test_verify_accepts_true_claim() -> None:
-    """The kernel output verifies against itself."""
-    result = _solve(_triangle(), (3, 2, 5))
-    assert verify_maximum_weight_basis(result)
+    claim = MaximumWeightBasisResult.model_validate_json(result.model_dump_json())
+    assert verify_maximum_weight_basis(claim)
+    for change in (
+        {"basis": (0,), "total_weight": 3},
+        {"basis": (0, 1), "total_weight": 5},
+        {"total_weight": 9},
+        {"exchange_ledger": ()},
+    ):
+        assert not verify_maximum_weight_basis(claim.model_copy(update=change)), change
 
 
 def test_native_vs_catalog_parity() -> None:

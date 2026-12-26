@@ -15,46 +15,22 @@ from benchmarks.validation.public_reproductions_v1._verifier import _run_verifie
 
 
 @pytest.mark.parametrize(
-    ("task_name", "field", "invalid"),
+    ("task_name", "path"),
     (
-        ("smith-rank-deficient", "rank", "1"),
-        ("lean-transition", "goal_count", "2"),
+        ("smith-rank-deficient", ("rank",)),
+        ("lean-transition", ("goal_count",)),
+        ("reliability-series-path", ("probability", "num")),
+        ("reliability-single-edge", ("probability", "num")),
+        ("reliability-triangle-fair", ("probability", "num")),
+        ("smith-rank-deficient", ("invariant_factors", 0)),
+        ("smith-rectangular", ("invariant_factors", 1)),
     ),
-)
-def test_public_reproductions_reject_schema_invalid_integer_coercion(
-    tmp_path: Path, task_name: str, field: str, invalid: str
-) -> None:
-    task, app, logs = _prepare_case(tmp_path, task_name, "integer-coercion")
-    submission_path = app / "submission.json"
-    submission = json.loads(submission_path.read_text())
-    submission["result"][field] = invalid
-    _write_json(submission_path, submission)
-
-    assert _run_verifier(task, app, logs).reward == 0.0
-
-
-@pytest.mark.parametrize(
-    ("task_name", "path", "invalid"),
-    (
-        ("reliability-series-path", ("probability", "num"), "1"),
-        ("reliability-single-edge", ("probability", "num"), "1"),
-        ("reliability-triangle-fair", ("probability", "num"), "5"),
-        ("smith-rank-deficient", ("invariant_factors", 0), "2"),
-        ("smith-rectangular", ("invariant_factors", 1), "6"),
-    ),
-    ids=(
-        "reliability-series-path-numerator",
-        "reliability-single-edge-numerator",
-        "reliability-triangle-fair-numerator",
-        "smith-rank-deficient-path3-2",
-        "smith-rectangular-path4-6",
-    ),
+    ids=lambda arg: ".".join(map(str, arg)) if isinstance(arg, tuple) else arg,
 )
 def test_exact_numeric_results_reject_string_coercion(
     tmp_path: Path,
     task_name: str,
     path: tuple[str | int, ...],
-    invalid: object,
 ) -> None:
     task, app, logs = _prepare_case(tmp_path, task_name, "numeric-coercion")
     assert _run_verifier(task, app, logs).reward == pytest.approx(1.0)
@@ -64,7 +40,9 @@ def test_exact_numeric_results_reject_string_coercion(
     parent = submission["result"]
     for part in path[:-1]:
         parent = parent[part]
-    parent[path[-1]] = invalid
+    value = parent[path[-1]]
+    assert type(value) is int
+    parent[path[-1]] = str(value)
     _write_json(submission_path, submission)
 
     rejected = _run_verifier(task, app, logs)

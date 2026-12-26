@@ -658,42 +658,25 @@ def test_generate_publication_remains_stable_after_tree_drift(
 
 
 def test_load_all_locks_discovers_committed_locks_and_filters_invalid(
-    paths: dict[str, Path], tmp_path: Path
+    paths: dict[str, Path],
 ) -> None:
     lock = _build_from(paths)
-    # Committed locks live under benchmarks/snapshots/<suite>/<digest>.lock.json.
-    snapshots_dir = paths["root"] / "benchmarks" / "snapshots" / "snap-test"
-    snapshots_dir.mkdir(parents=True, exist_ok=True)
-    sid = snapshot_id(lock)
-    (snapshots_dir / f"{sid}.lock.json").write_text(
-        json.dumps(lock, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-        encoding="utf-8",
+    snapshots = paths["root"] / "benchmarks" / "snapshots" / "snap-test"
+    snapshots.mkdir(parents=True)
+    (snapshots / f"{snapshot_id(lock)}.lock.json").write_text(json.dumps(lock))
+    (snapshots / "deadbeef.lock.json").write_text(
+        json.dumps({"schema_version": "1", "lock_digest": "sha256:" + "0" * 64})
     )
-    # Corrupt a sibling lock file: it should be skipped, not raise.
-    (snapshots_dir / "deadbeef.lock.json").write_text(
-        json.dumps({"schema_version": "1", "lock_digest": "sha256:" + "0" * 64}),
-        encoding="utf-8",
-    )
-    discovered = load_all_locks(paths["root"] / "benchmarks" / "snapshots")
-    assert len(discovered) == 1
-    assert discovered[0]["snapshot_id"] == lock["snapshot_id"]
+    assert load_all_locks() == (lock,)
+    assert load_all_locks(snapshots.parent) == (lock,)
 
 
-def test_load_all_locks_ignores_dist_harbor_copies(
-    paths: dict[str, Path], tmp_path: Path
-) -> None:
-    lock = _build_from(paths)
-    # Publish into dist/harbor — the snapshot-lock.json copy there must NOT be
-    # discovered by load_all_locks, which reads only committed benchmarks/snapshots.
-    dest = tmp_path / "dist" / "harbor"
-    generate_publication(lock, dest_root=dest)
-    # No committed locks under benchmarks/snapshots.
-    discovered = load_all_locks(paths["root"] / "benchmarks" / "snapshots")
-    assert discovered == ()
-    # Even if we point load_all_locks at the dist dir, it must not pick up
-    # snapshot-lock.json (it only scans *.lock.json, not snapshot-lock.json).
-    dist_discovered = load_all_locks(dest)
-    assert dist_discovered == ()
+def test_load_all_locks_ignores_dist_harbor_copies(paths: dict[str, Path]) -> None:
+    dest = paths["root"] / "dist" / "harbor"
+    generate_publication(_build_from(paths), dest_root=dest)
+    assert list(dest.rglob("snapshot-lock.json"))
+    assert load_all_locks() == ()
+    assert load_all_locks(dest) == ()
 
 
 # ---------------------------------------------------------------------------

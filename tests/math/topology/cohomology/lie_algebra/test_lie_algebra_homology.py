@@ -15,20 +15,14 @@ from jacobian.math.topology.cohomology.lie_algebra._models import (
     LieHomologyRequest,
     LieHomologyResult,
 )
+from jacobian.math.topology.cohomology.lie_algebra._tools import (
+    _run_chevalley_eilenberg_complex,
+    _run_lie_homology,
+)
 from jacobian.math.topology.cohomology.lie_algebra.operations import (
     chevalley_eilenberg_complex,
     lie_homology,
 )
-
-
-def compute_chevalley_eilenberg_complex(
-    request: ChevalleyEilenbergComplexRequest,
-) -> ChevalleyEilenbergComplexResult:
-    return chevalley_eilenberg_complex(request.lie_algebra)
-
-
-def compute_lie_homology(request: LieHomologyRequest) -> LieHomologyResult:
-    return lie_homology(request.lie_algebra)
 
 
 def _assert_error_type(
@@ -67,19 +61,6 @@ def _compose(d1: list[list[int]], d2: list[list[int]], prime: int) -> list[list[
 class TestChevalleyEilenbergComplex:
     """Test Chevalley-Eilenberg complex computation."""
 
-    def test_abelian_2d(self) -> None:
-        """CE complex of a 2D abelian Lie algebra has zero differentials."""
-        g = LieAlgebra(
-            prime=2,
-            dimension=2,
-            structure_constants=(((0, 0), (0, 0)), ((0, 0), (0, 0))),
-        )
-        result = compute_chevalley_eilenberg_complex(
-            ChevalleyEilenbergComplexRequest(lie_algebra=g)
-        )
-        assert result.dimension == 2
-        assert result.group_dimensions == (1, 2, 1)
-
     def test_native_surface_accepts_canonical_lie_algebra_value(self) -> None:
         g = LieAlgebra(
             prime=2,
@@ -89,25 +70,9 @@ class TestChevalleyEilenbergComplex:
         assert chevalley_eilenberg_complex(g).lie_algebra is g
         assert tuple(group.betti for group in lie_homology(g).groups) == (1, 1)
 
-    def test_3d_abelian(self) -> None:
-        """CE complex of a 3D abelian Lie algebra."""
-        g = LieAlgebra(
-            prime=5,
-            dimension=3,
-            structure_constants=(
-                ((0, 0, 0), (0, 0, 0), (0, 0, 0)),
-                ((0, 0, 0), (0, 0, 0), (0, 0, 0)),
-                ((0, 0, 0), (0, 0, 0), (0, 0, 0)),
-            ),
-        )
-        result = compute_chevalley_eilenberg_complex(
-            ChevalleyEilenbergComplexRequest(lie_algebra=g)
-        )
-        assert result.group_dimensions == (1, 3, 3, 1)
-
     def test_sl2_differentials_square_to_zero(self) -> None:
         """Consecutive CE differentials of sl(2)/GF(5) compose to exactly zero."""
-        result = compute_chevalley_eilenberg_complex(
+        result = _run_chevalley_eilenberg_complex(
             ChevalleyEilenbergComplexRequest(lie_algebra=_sl2_gf5())
         )
         matrices = {
@@ -121,9 +86,9 @@ class TestChevalleyEilenbergComplex:
             composed = _compose(matrices[degree], matrices[degree + 1], result.prime)
             assert all(value == 0 for row in composed for value in row)
 
-    def test_sl2_d2_matrix_entries(self) -> None:
+    def test_sl2_d2_matrix_and_serialized_rank(self) -> None:
         """The d_2 matrix of sl(2) encodes the bracket columns exactly."""
-        result = compute_chevalley_eilenberg_complex(
+        result = _run_chevalley_eilenberg_complex(
             ChevalleyEilenbergComplexRequest(lie_algebra=_sl2_gf5())
         )
         d2 = next(d for d in result.differentials if d.degree == 2)
@@ -132,23 +97,12 @@ class TestChevalleyEilenbergComplex:
         # d(E^F) = -H, d(E^H) = -(-2E) = 2E... encoded as exact GF(5) residues.
         assert d2.matrix.entries == ((0, 2, 0), (0, 0, 3), (4, 0, 0))
 
-    def test_differential_serializes_canonical_matrix(self) -> None:
-        """The CE differential serializes as one reusable GF(p) matrix value."""
-        result = compute_chevalley_eilenberg_complex(
-            ChevalleyEilenbergComplexRequest(lie_algebra=_sl2_gf5())
-        )
-        d2 = next(d for d in result.differentials if d.degree == 2)
         payload = d2.model_dump()
         assert payload["matrix"]["prime"] == 5
         assert payload["matrix"]["columns"] == 3
-        assert payload["matrix"]["entries"] == (
-            (0, 2, 0),
-            (0, 0, 3),
-            (4, 0, 0),
-        )
+        assert payload["matrix"]["entries"] == d2.matrix.entries
         # The serialized matrix composes unchanged with the matrix operations;
         # the cross-owner public seam lives in tests/integration/algebra.
-        from jacobian.math.matrices.finite_fields.linear_algebra import rank
 
         assert rank(PrimeFieldMatrix(**payload["matrix"])) == 3
 
@@ -237,46 +191,24 @@ class TestLieAlgebraValidation:
 class TestLieHomology:
     """Test Lie algebra homology computation."""
 
-    def test_abelian_2d(self) -> None:
-        """Homology of a 2D abelian Lie algebra over GF(2)."""
-        g = LieAlgebra(
-            prime=2,
-            dimension=2,
-            structure_constants=(((0, 0), (0, 0)), ((0, 0), (0, 0))),
+    @pytest.mark.parametrize(
+        ("prime", "dimensions"), [(7, (1, 1)), (2, (1, 2, 1)), (5, (1, 3, 3, 1))]
+    )
+    def test_abelian_zero_differentials(
+        self, prime: int, dimensions: tuple[int, ...]
+    ) -> None:
+        n = len(dimensions) - 1
+        g = LieAlgebra(prime=prime, dimension=n, structure_constants=_abelian(n))
+        chain = _run_chevalley_eilenberg_complex(
+            ChevalleyEilenbergComplexRequest(lie_algebra=g)
         )
-        result = compute_lie_homology(LieHomologyRequest(lie_algebra=g))
-        assert result.groups[0].betti == 1
-        assert result.groups[1].betti == 2
-        assert result.groups[2].betti == 1
-
-    def test_abelian_1d(self) -> None:
-        """Homology of a 1D abelian Lie algebra."""
-        g = LieAlgebra(
-            prime=7,
-            dimension=1,
-            structure_constants=(((0,),),),
+        result = _run_lie_homology(LieHomologyRequest(lie_algebra=g))
+        assert chain.dimension == n
+        assert chain.group_dimensions == dimensions
+        assert all(
+            not any(row) for d in chain.differentials for row in d.matrix.entries
         )
-        result = compute_lie_homology(LieHomologyRequest(lie_algebra=g))
-        assert result.groups[0].betti == 1
-        assert result.groups[1].betti == 1
-
-    def test_abelian_3d(self) -> None:
-        """Homology of a 3D abelian Lie algebra over GF(5)."""
-        g = LieAlgebra(
-            prime=5,
-            dimension=3,
-            structure_constants=(
-                ((0, 0, 0), (0, 0, 0), (0, 0, 0)),
-                ((0, 0, 0), (0, 0, 0), (0, 0, 0)),
-                ((0, 0, 0), (0, 0, 0), (0, 0, 0)),
-            ),
-        )
-        result = compute_lie_homology(LieHomologyRequest(lie_algebra=g))
-        # H_0 = 1, H_1 = 3, H_2 = 3, H_3 = 1
-        assert result.groups[0].betti == 1
-        assert result.groups[1].betti == 3
-        assert result.groups[2].betti == 3
-        assert result.groups[3].betti == 1
+        assert tuple(group.betti for group in result.groups) == dimensions
 
     def test_chain_dimension_names_the_chain_group(self) -> None:
         """The chain-group dimension field is explicit about what it counts.
@@ -285,13 +217,12 @@ class TestLieHomology:
         group C_1 has dimension 3; the serialized field must not read as
         dim(H_k).
         """
-        from pydantic import ValidationError
 
         from jacobian.math.topology.cohomology.lie_algebra._models import (
             LieHomologyGroup,
         )
 
-        result = compute_lie_homology(LieHomologyRequest(lie_algebra=_sl2_gf5()))
+        result = _run_lie_homology(LieHomologyRequest(lie_algebra=_sl2_gf5()))
         assert tuple(group.chain_dimension for group in result.groups) == (1, 3, 3, 1)
         assert result.groups[1].betti == 0
         payload = result.model_dump()["groups"][1]
@@ -309,7 +240,7 @@ class TestLieHomology:
                 ((4, 0), (0, 0)),
             ),
         )
-        result = compute_lie_homology(LieHomologyRequest(lie_algebra=g))
+        result = _run_lie_homology(LieHomologyRequest(lie_algebra=g))
         # d_2: e0 ^ e1 -> e0 has rank 1; Betti numbers are (1, 1, 0).
         assert tuple(group.betti for group in result.groups) == (1, 1, 0)
 
@@ -328,11 +259,8 @@ class TestComplexResultBinding:
     """The returned complex is validated against its retained source algebra."""
 
     def test_computed_complex_round_trips_against_source(self) -> None:
-        from jacobian.math.topology.cohomology.lie_algebra._models import (
-            ChevalleyEilenbergComplexResult,
-        )
 
-        result = compute_chevalley_eilenberg_complex(
+        result = _run_chevalley_eilenberg_complex(
             ChevalleyEilenbergComplexRequest(lie_algebra=_sl2_gf5())
         )
         replayed = ChevalleyEilenbergComplexResult(
@@ -358,7 +286,7 @@ class TestComplexResultBinding:
 
     def test_missing_differential_degree_rejected(self) -> None:
         g = _sl2_gf5()
-        full = compute_chevalley_eilenberg_complex(
+        full = _run_chevalley_eilenberg_complex(
             ChevalleyEilenbergComplexRequest(lie_algebra=g)
         )
         with pytest.raises(ValidationError) as exc_info:
@@ -373,7 +301,7 @@ class TestComplexResultBinding:
 
     def test_wrong_matrix_shape_rejected(self) -> None:
         g = _sl2_gf5()
-        full = compute_chevalley_eilenberg_complex(
+        full = _run_chevalley_eilenberg_complex(
             ChevalleyEilenbergComplexRequest(lie_algebra=g)
         )
         d2 = next(d for d in full.differentials if d.degree == 2)
@@ -416,7 +344,7 @@ class TestComplexResultBinding:
         bracket does.
         """
         g = _sl2_gf5()
-        full = compute_chevalley_eilenberg_complex(
+        full = _run_chevalley_eilenberg_complex(
             ChevalleyEilenbergComplexRequest(lie_algebra=g)
         )
         d2 = next(d for d in full.differentials if d.degree == 2)
@@ -442,7 +370,7 @@ class TestComplexResultBinding:
 
     def test_non_residue_entries_rejected(self) -> None:
         g = _sl2_gf5()
-        full = compute_chevalley_eilenberg_complex(
+        full = _run_chevalley_eilenberg_complex(
             ChevalleyEilenbergComplexRequest(lie_algebra=g)
         )
         d1 = next(d for d in full.differentials if d.degree == 1)
@@ -463,11 +391,11 @@ class TestComplexResultBinding:
 
 class TestHomologySourceBinding:
     def test_kernel_homology_has_expected_groups(self) -> None:
-        result = compute_lie_homology(LieHomologyRequest(lie_algebra=_sl2_gf5()))
+        result = _run_lie_homology(LieHomologyRequest(lie_algebra=_sl2_gf5()))
         assert tuple(group.betti for group in result.groups) == (1, 0, 0, 1)
 
     def test_forged_groups_remain_structural_values(self) -> None:
-        genuine = compute_lie_homology(LieHomologyRequest(lie_algebra=_sl2_gf5()))
+        genuine = _run_lie_homology(LieHomologyRequest(lie_algebra=_sl2_gf5()))
         payload = genuine.model_dump()
         payload["groups"] = [
             {"degree": 0, "betti": 0, "chain_dimension": 1},
@@ -479,9 +407,8 @@ class TestHomologySourceBinding:
         assert claimed.groups != genuine.groups
 
     def test_dimension_mismatch_with_source_rejected(self) -> None:
-        from pydantic import ValidationError
 
-        genuine = compute_lie_homology(LieHomologyRequest(lie_algebra=_sl2_gf5()))
+        genuine = _run_lie_homology(LieHomologyRequest(lie_algebra=_sl2_gf5()))
         payload = genuine.model_dump()
         payload["prime"] = 7
         with pytest.raises(ValidationError) as exc_info:
@@ -542,13 +469,13 @@ class TestDimensionEnvelope:
 
         n = 9
         g = LieAlgebra(prime=2, dimension=n, structure_constants=_abelian(n))
-        complex_result = compute_chevalley_eilenberg_complex(
+        complex_result = _run_chevalley_eilenberg_complex(
             ChevalleyEilenbergComplexRequest(lie_algebra=g)
         )
         assert complex_result.group_dimensions == tuple(
             comb(n, k) for k in range(n + 1)
         )
-        homology = compute_lie_homology(LieHomologyRequest(lie_algebra=g))
+        homology = _run_lie_homology(LieHomologyRequest(lie_algebra=g))
         assert [group.betti for group in homology.groups] == list(
             complex_result.group_dimensions
         )
@@ -556,14 +483,14 @@ class TestDimensionEnvelope:
     def test_ten_dimensional_nonabelian_algebra_executes(self) -> None:
         """The envelope boundary admits non-abelian brackets at dimension 10."""
         g = _ut5_gf2()
-        complex_result = compute_chevalley_eilenberg_complex(
+        complex_result = _run_chevalley_eilenberg_complex(
             ChevalleyEilenbergComplexRequest(lie_algebra=g)
         )
         degrees = sorted(
             differential.degree for differential in complex_result.differentials
         )
         assert degrees == list(range(1, 11))
-        homology = compute_lie_homology(LieHomologyRequest(lie_algebra=g))
+        homology = _run_lie_homology(LieHomologyRequest(lie_algebra=g))
         assert [group.betti for group in homology.groups][:2] == [1, 4]
 
     def test_eleven_dimensional_algebra_rejected_at_boundary(self) -> None:
@@ -587,9 +514,9 @@ class TestCharacteristicEnvelope:
     def test_large_characteristic_trivial_algebra_executes(self) -> None:
         """A 1-dim abelian algebra over GF(10007) must not be rejected."""
         g = LieAlgebra(prime=10007, dimension=1, structure_constants=(((0,),),))
-        homology = compute_lie_homology(LieHomologyRequest(lie_algebra=g))
+        homology = _run_lie_homology(LieHomologyRequest(lie_algebra=g))
         assert [group.betti for group in homology.groups] == [1, 1]
-        complex_result = compute_chevalley_eilenberg_complex(
+        complex_result = _run_chevalley_eilenberg_complex(
             ChevalleyEilenbergComplexRequest(lie_algebra=g)
         )
         assert complex_result.prime == 10007
@@ -603,7 +530,7 @@ class TestCharacteristicEnvelope:
         g = LieAlgebra(
             prime=MAX_LIE_ALGEBRA_PRIME, dimension=1, structure_constants=(((0,),),)
         )
-        homology = compute_lie_homology(LieHomologyRequest(lie_algebra=g))
+        homology = _run_lie_homology(LieHomologyRequest(lie_algebra=g))
         assert [group.betti for group in homology.groups] == [1, 1]
 
     def test_characteristic_above_shared_envelope_rejected(self) -> None:

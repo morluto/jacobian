@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import json
-import sys
 from fractions import Fraction
-from types import FrameType
 from typing import TypeVar
+from unittest.mock import patch
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -61,144 +60,65 @@ def test_serialized_stationary_claim_is_checked_by_consumer() -> None:
     assert not verify_stationary_distribution_result(claim)
 
 
-def test_markov_matrix_round_trips_through_shared_rational_matrix_wire() -> None:
+def _matrix_payload(*rows: tuple[int | Fraction, ...]) -> dict[str, object]:
+    entries = [
+        [{"num": str(x.numerator), "den": str(x.denominator)} for x in row]
+        for row in rows
+    ]
+    return {"matrix": {"domain": "QQ", "entries": entries}}
+
+
+def test_markov_matrix_and_matrix_product_round_trip_through_shared_wire() -> None:
+    half = Fraction(1, 2)
     request = _wire(
         TransitionMatrixRequest,
-        {
-            "matrix": {
-                "domain": "QQ",
-                "entries": [
-                    [{"num": "1", "den": "2"}, {"num": "1", "den": "2"}],
-                    [{"num": "1", "den": "4"}, {"num": "3", "den": "4"}],
-                ],
-            }
-        },
+        _matrix_payload((half, half), (Fraction(1, 4), Fraction(3, 4))),
     )
-    result = stationary_distribution_result(
-        rational_matrix_from_fractions(
-            tuple(
-                tuple(value.as_fraction() for value in row)
-                for row in request.matrix.entries
-            )
-        )
-    )
-    restored = _wire(
-        TransitionMatrixRequest,
-        {"matrix": result.model_dump(mode="json")["transition_matrix"]},
-    )
-    assert restored.matrix == request.matrix
-
-
-def test_matrix_producer_composes_into_markov_and_back_through_wire() -> None:
-    request = _wire(
-        TransitionMatrixRequest,
-        {
-            "matrix": {
-                "domain": "QQ",
-                "entries": [
-                    [{"num": "1", "den": "2"}, {"num": "1", "den": "2"}],
-                    [{"num": "1", "den": "4"}, {"num": "3", "den": "4"}],
-                ],
-            }
-        },
-    )
-    produced = product_result(request.matrix, request.matrix).product
-    markov_result = stationary_distribution_result(produced)
-    restored = _wire(
-        TransitionMatrixRequest,
-        {"matrix": markov_result.model_dump(mode="json")["transition_matrix"]},
-    )
-    assert restored.matrix == produced
-
-
-def test_ergodicity_uses_irreducibility_and_period_not_square_positivity() -> None:
-    result = compute_ergodic_decision(
-        _wire(
+    for matrix in (
+        request.matrix,
+        product_result(request.matrix, request.matrix).product,
+    ):
+        result = stationary_distribution_result(matrix)
+        restored = _wire(
             TransitionMatrixRequest,
-            {
-                "matrix": {
-                    "domain": "QQ",
-                    "entries": [
-                        [
-                            {"num": "0", "den": "1"},
-                            {"num": "1", "den": "1"},
-                            {"num": "0", "den": "1"},
-                        ],
-                        [
-                            {"num": "0", "den": "1"},
-                            {"num": "0", "den": "1"},
-                            {"num": "1", "den": "1"},
-                        ],
-                        [
-                            {"num": "1", "den": "2"},
-                            {"num": "0", "den": "1"},
-                            {"num": "1", "den": "2"},
-                        ],
-                    ],
-                }
-            },
+            {"matrix": result.model_dump(mode="json")["transition_matrix"]},
         )
-    )
-
-    assert result.is_irreducible is True
-    assert result.is_aperiodic is True
-    assert result.is_ergodic is True
-
-
-def test_aperiodicity_is_checked_for_each_communicating_class() -> None:
-    result = compute_ergodic_decision(
-        _wire(
-            TransitionMatrixRequest,
-            {
-                "matrix": {
-                    "domain": "QQ",
-                    "entries": [
-                        [
-                            {"num": "1", "den": "1"},
-                            {"num": "0", "den": "1"},
-                        ],
-                        [
-                            {"num": "0", "den": "1"},
-                            {"num": "1", "den": "1"},
-                        ],
-                    ],
-                }
-            },
+        assert restored.matrix == matrix
+        (extreme,) = result.extreme_distributions
+        assert tuple(v.as_fraction() for v in extreme.distribution) == (
+            Fraction(1, 3),
+            Fraction(2, 3),
         )
-    )
 
-    assert result.is_irreducible is False
-    assert result.is_aperiodic is True
-    assert result.is_ergodic is False
+
+@pytest.mark.parametrize(
+    ("payload", "irreducible", "aperiodic"),
+    [
+        # A positive square is unnecessary. This chain has a self-loop and a 3-cycle.
+        (
+            _matrix_payload((0, 1, 0), (0, 0, 1), (Fraction(1, 2), 0, Fraction(1, 2))),
+            True,
+            True,
+        ),
+        (_matrix_payload((1, 0), (0, 1)), False, True),
+        (_matrix_payload((1, 0, 0), (0, 0, 1), (0, 1, 0)), False, False),
+    ],
+)
+def test_ergodicity_accounts_for_period_in_every_class(
+    payload: dict[str, object], irreducible: bool, aperiodic: bool
+) -> None:
+    result = compute_ergodic_decision(_wire(TransitionMatrixRequest, payload))
+    assert result.is_irreducible is irreducible
+    assert result.is_aperiodic is aperiodic
+    assert result.is_ergodic is (irreducible and aperiodic)
 
 
 def test_stationary_family_exposes_every_closed_class() -> None:
+    half = Fraction(1, 2)
     request = _wire(
         StationaryDistributionRequest,
-        {
-            "matrix": {
-                "domain": "QQ",
-                "entries": [
-                    [
-                        {"num": "0", "den": "1"},
-                        {"num": "1", "den": "2"},
-                        {"num": "1", "den": "2"},
-                    ],
-                    [
-                        {"num": "0", "den": "1"},
-                        {"num": "1", "den": "1"},
-                        {"num": "0", "den": "1"},
-                    ],
-                    [
-                        {"num": "0", "den": "1"},
-                        {"num": "0", "den": "1"},
-                        {"num": "1", "den": "1"},
-                    ],
-                ],
-            }
-        },
+        _matrix_payload((0, half, half), (0, 1, 0), (0, 0, 1)),
     )
-
     result = compute_stationary_distribution(request)
 
     assert result.transition_matrix == request.matrix
@@ -212,50 +132,15 @@ def test_stationary_family_exposes_every_closed_class() -> None:
 
 
 def test_native_singular_stationary_helper_rejects_nonunique_chain() -> None:
-    request = _wire(
-        StationaryDistributionRequest,
-        {
-            "matrix": {
-                "domain": "QQ",
-                "entries": [
-                    [{"num": "1", "den": "1"}, {"num": "0", "den": "1"}],
-                    [{"num": "0", "den": "1"}, {"num": "1", "den": "1"}],
-                ],
-            }
-        },
-    )
-
+    zero, one = Fraction(), Fraction(1)
     with pytest.raises(ValueError, match="does not have a unique"):
         stationary_distribution(
-            rational_matrix_from_fractions(
-                tuple(
-                    tuple(value.as_fraction() for value in row)
-                    for row in request.matrix.entries
-                )
-            )
+            rational_matrix_from_fractions(((one, zero), (zero, one)))
         )
 
 
 def test_native_markov_api_accepts_canonical_fraction_matrices() -> None:
-    request = _wire(
-        StationaryDistributionRequest,
-        {
-            "matrix": {
-                "domain": "QQ",
-                "entries": [
-                    [{"num": "1", "den": "2"}, {"num": "1", "den": "2"}],
-                    [{"num": "1", "den": "2"}, {"num": "1", "den": "2"}],
-                ],
-            }
-        },
-    )
-
-    matrix = rational_matrix_from_fractions(
-        tuple(
-            tuple(value.as_fraction() for value in row)
-            for row in request.matrix.entries
-        )
-    )
+    matrix = rational_matrix_from_fractions(((Fraction(1, 2),) * 2,) * 2)
     assert stationary_distribution(matrix) == (Fraction(1, 2), Fraction(1, 2))
     assert ergodic_properties(matrix) == (True, True)
 
@@ -321,52 +206,17 @@ def test_generic_markov_requests_keep_the_32_state_carrier() -> None:
 
 
 def test_stationary_family_solves_each_nonsingleton_closed_class_exactly() -> None:
+    half = Fraction(1, 2)
     request = _wire(
         StationaryDistributionRequest,
-        {
-            "matrix": {
-                "domain": "QQ",
-                "entries": [
-                    [
-                        {"num": "0", "den": "1"},
-                        {"num": "1", "den": "1"},
-                        {"num": "0", "den": "1"},
-                        {"num": "0", "den": "1"},
-                        {"num": "0", "den": "1"},
-                    ],
-                    [
-                        {"num": "1", "den": "1"},
-                        {"num": "0", "den": "1"},
-                        {"num": "0", "den": "1"},
-                        {"num": "0", "den": "1"},
-                        {"num": "0", "den": "1"},
-                    ],
-                    [
-                        {"num": "0", "den": "1"},
-                        {"num": "0", "den": "1"},
-                        {"num": "1", "den": "2"},
-                        {"num": "1", "den": "2"},
-                        {"num": "0", "den": "1"},
-                    ],
-                    [
-                        {"num": "0", "den": "1"},
-                        {"num": "0", "den": "1"},
-                        {"num": "1", "den": "4"},
-                        {"num": "3", "den": "4"},
-                        {"num": "0", "den": "1"},
-                    ],
-                    [
-                        {"num": "1", "den": "3"},
-                        {"num": "0", "den": "1"},
-                        {"num": "0", "den": "1"},
-                        {"num": "2", "den": "3"},
-                        {"num": "0", "den": "1"},
-                    ],
-                ],
-            }
-        },
+        _matrix_payload(
+            (0, 1, 0, 0, 0),
+            (1, 0, 0, 0, 0),
+            (0, 0, half, half, 0),
+            (0, 0, Fraction(1, 4), Fraction(3, 4), 0),
+            (Fraction(1, 3), 0, 0, Fraction(2, 3), 0),
+        ),
     )
-
     result = compute_stationary_distribution(request)
 
     assert [item.closed_class for item in result.extreme_distributions] == [
@@ -414,8 +264,8 @@ def test_transition_contract_rejects_non_stochastic_matrices(
         assert domain_error.value.errors()[0]["type"] == error_code
 
 
-@pytest.mark.parametrize("class_size", [1, 2])
-def test_stationary_family_admits_many_small_closed_classes(class_size: int) -> None:
+def test_stationary_family_admits_many_two_state_classes() -> None:
+    class_size = 2
     from jacobian.math.probability.markov_chains.values import MAX_STATIONARY_STATES
 
     size = MAX_STATIONARY_STATES
@@ -453,36 +303,35 @@ def test_stationary_admission_does_not_charge_transient_states_as_solve_rows() -
 def test_stationary_class_decomposition_and_solve_work_are_not_repeated() -> None:
     from tests.fixtures.accounting import assert_charged_work_parity
 
-    from jacobian.math.probability.markov_chains import operations
-    from jacobian.math.probability.markov_chains._flint import solve_stationary_class
+    from jacobian.math.probability.markov_chains import _flint, operations
     from jacobian.math.probability.markov_chains.values import MAX_STATIONARY_STATES
 
     size = MAX_STATIONARY_STATES
     matrix = tuple(
         tuple(Fraction(int(i == j)) for j in range(size)) for i in range(size)
     )
-    executed = {"support_cells": 0, "solve_cubes": 0}
-
-    def observe(frame: FrameType, event: str, _arg: object) -> None:
-        if event != "call":
-            return
-        if frame.f_code is operations._closed_communicating_classes.__code__:
-            executed["support_cells"] += len(frame.f_locals["matrix"]) ** 2
-        elif frame.f_code is solve_stationary_class.__code__:
-            executed["solve_cubes"] += len(frame.f_locals["closed_class"]) ** 3
-
-    previous = sys.getprofile()
-    sys.setprofile(observe)
-    try:
+    with (
+        patch.object(
+            operations,
+            "_closed_communicating_classes",
+            wraps=operations._closed_communicating_classes,
+        ) as partition,
+        patch.object(
+            _flint, "solve_stationary_class", wraps=_flint.solve_stationary_class
+        ) as solve,
+    ):
         result = stationary_distribution_result(rational_matrix_from_fractions(matrix))
-        serialized = result.model_dump_json()
-        type(result).model_validate_json(serialized)
-    finally:
-        sys.setprofile(previous)
-
+        assert type(result).model_validate_json(result.model_dump_json()) == result
+    executed = {
+        "support_cells": sum(len(c.args[0]) ** 2 for c in partition.call_args_list),
+        "solve_cubes": sum(len(c.args[1]) ** 3 for c in solve.call_args_list),
+    }
     charged = {"support_cells": size**2, "solve_cubes": size}
     assert executed == charged
     assert_charged_work_parity(charged=charged, executed=executed)
+    for i, extreme in enumerate(result.extreme_distributions):
+        assert extreme.closed_class == (i,)
+        assert tuple(v.as_fraction() for v in extreme.distribution) == matrix[i]
     assert len(result.extreme_distributions) == size
 
 

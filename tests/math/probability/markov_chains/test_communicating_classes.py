@@ -31,65 +31,36 @@ def test_operation_in_catalog() -> None:
     assert "probability.markov_chain.communicating_classes.compute" in ids
 
 
-def test_absorbing_chain_has_transient_and_closed_classes() -> None:
-    # 0 -> 1 -> 1 (absorbing)
-    result = compute_communicating_classes(
-        _matrix([[Fraction(0), Fraction(1)], [Fraction(0), Fraction(1)]])
-    )
-    assert len(result.classes) == 2
-    assert result.classes[0] == ((0,), False)  # transient
-    assert result.classes[1] == ((1,), True)  # closed
-
-
-def test_irreducible_chain_has_single_closed_class() -> None:
-    # Self-loops on both states
-    result = compute_communicating_classes(
-        _matrix([[Fraction(1, 2), Fraction(1, 2)], [Fraction(1, 2), Fraction(1, 2)]])
-    )
-    assert len(result.classes) == 1
-    assert result.classes[0][1] is True  # closed
-
-
-def test_single_state_absorbing() -> None:
-    result = compute_communicating_classes(_matrix([[Fraction(1)]]))
-    assert len(result.classes) == 1
-    assert result.classes[0] == ((0,), True)
-
-
-def test_three_state_chain_with_transient_state() -> None:
-    # 0 -> 1 -> 2 -> 2 (chain with absorbing state 2)
-    result = compute_communicating_classes(
-        _matrix(
-            [
-                [Fraction(0), Fraction(1), Fraction(0)],
-                [Fraction(0), Fraction(0), Fraction(1)],
-                [Fraction(0), Fraction(0), Fraction(1)],
-            ]
-        )
-    )
-    assert len(result.classes) == 3
-    # All singletons, first two transient, last closed
-    assert all(len(cls[0]) == 1 for cls in result.classes)
-    assert result.classes[0][1] is False  # transient
-    assert result.classes[1][1] is False  # transient
-    assert result.classes[2][1] is True  # closed
-
-
-def test_state_class_indices() -> None:
-    result = compute_communicating_classes(
-        _matrix([[Fraction(0), Fraction(1)], [Fraction(0), Fraction(1)]])
-    )
-    assert result.state_class == (0, 1)
-    assert len(result.state_class) == 2
-
-
-def test_two_closed_classes() -> None:
-    # Identity matrix - two absorbing states
-    result = compute_communicating_classes(
-        _matrix([[Fraction(1), Fraction(0)], [Fraction(0), Fraction(1)]])
-    )
-    assert len(result.classes) == 2
-    assert all(cls[1] for cls in result.classes)  # both closed
+@pytest.mark.parametrize(
+    ("rows", "classes", "indices"),
+    [
+        ([[1]], (((0,), True),), (0,)),
+        ([[1, 0], [0, 1]], (((0,), True), ((1,), True)), None),
+        ([[Fraction(1, 2)] * 2] * 2, (((0, 1), True),), (0, 0)),
+        # 1 -> 2 -> 0. Topological order differs from the original state axis.
+        (
+            [[1, 0, 0], [0, 0, 1], [1, 0, 0]],
+            (((1,), False), ((2,), False), ((0,), True)),
+            (2, 0, 1),
+        ),
+    ],
+)
+def test_communicating_classes_and_state_map(
+    rows: list[list[int | Fraction]],
+    classes: tuple[tuple[tuple[int, ...], bool], ...],
+    indices: tuple[int, ...] | None,
+) -> None:
+    request = _matrix([[Fraction(x) for x in row] for row in rows])
+    result = compute_communicating_classes(request)
+    assert result.transition_matrix == request.matrix
+    if indices is None:  # Two absorbing states have no relative topological order.
+        assert set(result.classes) == set(classes)
+        assert result.classes[result.state_class[0]][0] == (0,)
+        assert result.classes[result.state_class[1]][0] == (1,)
+    else:
+        assert result.classes == classes
+        assert result.state_class == indices
+    assert type(result).model_validate_json(result.model_dump_json()) == result
 
 
 def test_producer_derives_scc_partition_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -106,4 +77,5 @@ def test_producer_derives_scc_partition_once(monkeypatch: pytest.MonkeyPatch) ->
     result = compute_communicating_classes(request)
 
     assert result.classes == (((0,), False), ((1,), True))
+    assert result.state_class == (0, 1)
     assert calls == 1

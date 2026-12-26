@@ -241,12 +241,9 @@ def test_reordered_frames_are_canonicalized_and_compose_through_the_request() ->
     )
     assert restored.vertex_values == result.vertex_values
     again = su2_gauge_transform(restored.field, restored.vertex_values)
-    assert again.transformed == result.transformed
-    assert again.vertex_values == result.vertex_values
+    assert again == result
     reordered = SU2GaugeTransformRequest(field=field, vertex_values=frames)
-    moved = su2_gauge_transform(reordered.field, reordered.vertex_values)
-    assert moved.transformed == result.transformed
-    assert moved.vertex_values == result.vertex_values
+    assert su2_gauge_transform(reordered.field, reordered.vertex_values) == result
 
 
 def test_duplicate_frames_do_not_claim_full_vertex_coverage() -> None:
@@ -264,14 +261,18 @@ def test_duplicate_frames_do_not_claim_full_vertex_coverage() -> None:
     assert error_code(exc_info.value) == "lattice_gauge.su2.transform_vertices"
 
 
-def test_path_work_charges_inverse_product_before_resetting_growth() -> None:
+def _wide_unit() -> RationalUnitQuaternion:
     m = 4 * 10**255
-    value = q(
+    return q(
         Fraction(m * m - 1, m * m + 1),
         Fraction(2 * m, m * m + 1),
         Fraction(0),
         Fraction(0),
     )
+
+
+def test_path_work_charges_inverse_product_before_resetting_growth() -> None:
+    value = _wide_unit()
     lattice = GaugeLattice(
         vertices=("v",), edges=(GaugeEdge(edge_id="loop", tail="v", head="v"),)
     )
@@ -279,30 +280,19 @@ def test_path_work_charges_inverse_product_before_resetting_growth() -> None:
         lattice=lattice,
         edge_values=(SU2GaugeEdgeValue(edge_id="loop", value=value),),
     )
-    small_path = OrientedGaugePath(
-        steps=tuple(
-            GaugePathStep(edge_id="loop", forward=forward)
-            for forward in (True, False, True, False)
-        )
+    pair = tuple(
+        GaugePathStep(edge_id="loop", forward=forward) for forward in (True, False)
     )
-    assert su2_path_holonomy(field, small_path).holonomy == q(*IDENTITY)
-    steps = tuple(
-        GaugePathStep(edge_id="loop", forward=forward)
-        for _ in range(128)
-        for forward in (True, False)
+    assert su2_path_holonomy(field, OrientedGaugePath(steps=pair * 2)).holonomy == q(
+        *IDENTITY
     )
-    with pytest.raises(OperationResourceAdmissionError):
-        su2_path_holonomy(field, OrientedGaugePath(steps=steps))
+    with pytest.raises(OperationResourceAdmissionError) as error:
+        su2_path_holonomy(field, OrientedGaugePath(steps=pair * 128))
+    assert error.value.errors()[0]["type"] == "lattice_gauge.su2.aggregate_work_bound"
 
 
 def test_transform_admission_accounts_for_first_product_cancellation() -> None:
-    m = 4 * 10**255
-    value = q(
-        Fraction(m * m - 1, m * m + 1),
-        Fraction(2 * m, m * m + 1),
-        Fraction(0),
-        Fraction(0),
-    )
+    value = _wide_unit()
     inverse = q(*exact_inverse(coordinates_of(value)))
     lattice = GaugeLattice(
         vertices=("v",), edges=(GaugeEdge(edge_id="loop", tail="v", head="v"),)
@@ -318,13 +308,7 @@ def test_transform_admission_accounts_for_first_product_cancellation() -> None:
 
 
 def test_path_admission_recognizes_inverse_labels_on_distinct_edges() -> None:
-    m = 4 * 10**255
-    value = q(
-        Fraction(m * m - 1, m * m + 1),
-        Fraction(2 * m, m * m + 1),
-        Fraction(0),
-        Fraction(0),
-    )
+    value = _wide_unit()
     inverse = q(*exact_inverse(coordinates_of(value)))
     lattice = GaugeLattice(
         vertices=("v",),
@@ -350,13 +334,7 @@ def test_path_admission_recognizes_inverse_labels_on_distinct_edges() -> None:
 
 
 def test_path_admission_reduces_nested_inverse_factor_pairs() -> None:
-    m = 4 * 10**255
-    value = q(
-        Fraction(m * m - 1, m * m + 1),
-        Fraction(2 * m, m * m + 1),
-        Fraction(0),
-        Fraction(0),
-    )
+    value = _wide_unit()
     inverse = q(*exact_inverse(coordinates_of(value)))
     imaginary_unit = q(Fraction(0), Fraction(1), Fraction(0), Fraction(0))
     inverse_imaginary_unit = q(*exact_inverse(coordinates_of(imaginary_unit)))

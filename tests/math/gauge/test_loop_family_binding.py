@@ -64,16 +64,18 @@ def test_loop_family_rejects_inconsistent_or_foreign_basepoints(
     assert exc_info.value.errors()[0]["type"] == "lattice_gauge.loop_family_path"
 
 
-@pytest.mark.parametrize("empty", (False, True))
-def test_loop_family_round_trip_preserves_based_identity_paths(empty: bool) -> None:
-    result = loop_family_holonomies(_field(), (_loop(empty),))
+def test_loop_family_round_trip_preserves_based_identity_paths() -> None:
+    paths = (_loop(True), _loop(False))
+    result = loop_family_holonomies(_field(), paths)
     restored = type(result).model_validate_json(result.model_dump_json())
     assert restored == result
-    entry = restored.loops[0]
-    assert entry.basepoint == entry.path.basepoint == "a"
-    assert path_holonomy(restored.field, entry.path).holonomy == entry.holonomy
+    for entry, path in zip(restored.loops, paths, strict=True):
+        assert entry.path == path
+        assert entry.basepoint == path.basepoint == "a"
+        assert path_holonomy(restored.field, path).holonomy == entry.holonomy
 
 
 def test_empty_loop_family_round_trips() -> None:
     result = loop_family_holonomies(_field(), ())
+    assert result.loops == ()
     assert type(result).model_validate_json(result.model_dump_json()) == result

@@ -1,8 +1,4 @@
-"""Trust-boundary regressions for the finite-group gauge owner.
-
-Each test fails against the corresponding defect and passes on the repair; the
-negative control is this file run against unmodified `main`.
-"""
+"""Source binding and validation order for finite-group gauge values."""
 
 from __future__ import annotations
 
@@ -46,7 +42,7 @@ def _table(order: int = 3) -> FiniteGroupTable:
     ).group
 
 
-def _square_lattice() -> GaugeLattice:
+def _triangle_lattice() -> GaugeLattice:
     return GaugeLattice(
         vertices=("a", "b", "c"),
         edges=(
@@ -57,10 +53,10 @@ def _square_lattice() -> GaugeLattice:
     )
 
 
-def _square_field() -> FiniteGroupGaugeField:
+def _triangle_field() -> FiniteGroupGaugeField:
     group = _table()
     return FiniteGroupGaugeField(
-        lattice=_square_lattice(),
+        lattice=_triangle_lattice(),
         group=group,
         edge_values=tuple(
             FiniteGroupGaugeEdgeLabel(
@@ -72,7 +68,7 @@ def _square_field() -> FiniteGroupGaugeField:
 
 
 def _complex() -> FiniteGroupGaugeComplex:
-    lattice = _square_lattice()
+    lattice = _triangle_lattice()
     group = _table()
     return construct_finite_group_gauge_complex(
         lattice,
@@ -94,7 +90,7 @@ def _complex() -> FiniteGroupGaugeComplex:
 
 
 def _path(*edges: str, basepoint: str | None = None) -> OrientedGaugePath:
-    """An oriented walk over the square lattice, based at its first vertex."""
+    """An oriented walk over the triangle lattice, based at its first vertex."""
     return OrientedGaugePath(
         steps=tuple(GaugePathStep(edge_id=edge, forward=True) for edge in edges),
         basepoint=basepoint or "a",
@@ -103,7 +99,7 @@ def _path(*edges: str, basepoint: str | None = None) -> OrientedGaugePath:
 
 def test_basepoint_transport_rejects_a_bypass_constructed_field() -> None:
     """A missing parent must not leak AttributeError from the guard itself."""
-    field = _square_field()
+    field = _triangle_field()
     without_group = FiniteGroupGaugeField.model_construct(
         lattice=field.lattice, group=None, edge_values=()
     )
@@ -120,7 +116,7 @@ def test_basepoint_transport_rejects_a_bypass_constructed_field() -> None:
 
 def test_curvature_rejects_bypass_constructed_parents() -> None:
     """Every parent read must be guarded, including the lattice comparison."""
-    field = _square_field()
+    field = _triangle_field()
     complex_value = _complex()
 
     without_group = FiniteGroupGaugeComplex.model_construct(
@@ -167,7 +163,7 @@ def test_curvature_result_binds_rows_to_its_complex_and_flatness() -> None:
     """A decoded curvature result must describe its own retained parents."""
     group = _table()
     complex_value = _complex()
-    field = _square_field()
+    field = _triangle_field()
     identity = FiniteGroupTableElement(group=group, index=group.identity)
     base = {
         "complex": complex_value.model_dump(),
@@ -199,17 +195,17 @@ def test_curvature_result_binds_rows_to_its_complex_and_flatness() -> None:
             FiniteGroupGaugeCurvatureResult.model_validate(
                 {**base, "face_values": [{**row, **mutation}]}
             )
-        assert reason in str(error.value), reason
+        assert error.value.errors()[0]["type"] == f"lattice_gauge.{reason}"
 
     with pytest.raises(ValidationError) as error:
         FiniteGroupGaugeCurvatureResult.model_validate(
             {**base, "face_values": [row, row]}
         )
-    assert "curvature_face_binding" in str(error.value)
+    assert error.value.errors()[0]["type"] == "lattice_gauge.curvature_face_binding"
 
 
 def test_curvature_result_accepts_a_genuine_computed_result() -> None:
-    result = finite_group_gauge_curvature(_complex(), _square_field())
+    result = finite_group_gauge_curvature(_complex(), _triangle_field())
 
     revived = FiniteGroupGaugeCurvatureResult.model_validate(result.model_dump())
 
@@ -219,7 +215,7 @@ def test_curvature_result_accepts_a_genuine_computed_result() -> None:
 
 def test_basepoint_transport_result_binds_the_conjugated_walk() -> None:
     """A decoded transport must retain its parent-bound conjugated walk."""
-    field = _square_field()
+    field = _triangle_field()
     loop = _path("ab", "bc", "ca")
     connector = _path("ab")
     genuine = finite_group_gauge_basepoint_transport(field, loop, connector)
@@ -232,7 +228,7 @@ def test_basepoint_transport_result_binds_the_conjugated_walk() -> None:
         FiniteGroupGaugeBasepointTransportResult.model_validate(
             {**payload, "loop": open_loop.model_dump()}
         )
-    assert "basepoint_transport_loop" in str(error.value)
+    assert error.value.errors()[0]["type"] == "lattice_gauge.basepoint_transport_loop"
 
     with pytest.raises(ValidationError) as error:
         FiniteGroupGaugeBasepointTransportResult.model_validate(
@@ -241,12 +237,12 @@ def test_basepoint_transport_result_binds_the_conjugated_walk() -> None:
                 "transported_loop": _path("bc", "ca", "ab", basepoint="b").model_dump(),
             }
         )
-    assert "basepoint_transport_walk" in str(error.value)
+    assert error.value.errors()[0]["type"] == "lattice_gauge.basepoint_transport_walk"
 
 
 def test_basepoint_transport_result_accepts_the_degenerate_identity_case() -> None:
-    """An empty loop and empty connector stay exactly the identity."""
-    field = _square_field()
+    """An empty connector leaves the nonempty loop unchanged."""
+    field = _triangle_field()
     genuine = finite_group_gauge_basepoint_transport(
         field, _path("ab", "bc", "ca"), _path()
     )
@@ -256,73 +252,36 @@ def test_basepoint_transport_result_accepts_the_degenerate_identity_case() -> No
     )
 
     assert revived == genuine
+    assert revived.transported_loop == revived.loop
+    assert revived.transported_holonomy == revived.source_holonomy
 
 
-def test_malformed_nested_arrays_are_refused_before_canonicalization() -> None:
-    """One malformed label must not carry an unbounded inner array.
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        (("lattice", "vertices", 0), "complex_vertex_shape"),
+        (("lattice", "edges", 0, "edge_id"), "complex_edge_shape"),
+        (("lattice", "edges", 0, "tail"), "complex_edge_shape"),
+        (("faces", 0, "face_id"), "complex_face_shape"),
+        (("faces", 0, "boundary", "steps", 0, "forward"), "complex_step_shape"),
+    ],
+)
+def test_malformed_nested_arrays_are_refused_before_canonicalization(
+    path: tuple[str | int, ...], reason: str
+) -> None:
+    from typing import Any
 
-    ``canonicalize_json_containers`` copies the whole container tree before
-    Pydantic rejects a non-string label, so an outer count alone leaves
-    unbounded parsing and allocation.
-    """
-    request = {
-        "lattice": {"vertices": [["x"] * 1_000_000], "edges": []},
-        "group": _table().model_dump(),
-        "faces": [],
-    }
-
+    payload = _complex().model_dump(mode="json")
+    parent: Any = payload
+    for key in path[:-1]:
+        parent = parent[key]
+    # Traversal would raise a cycle error before the specific shape diagnostic.
+    nested: list[object] = []
+    nested.append(nested)
+    parent[path[-1]] = nested
     with pytest.raises(ValidationError) as error:
-        FiniteGroupGaugeComplex.model_validate(request)
-    assert "complex_vertex_shape" in str(error.value)
-
-    for lattice in (
-        {
-            "vertices": [],
-            "edges": [{"edge_id": ["x"] * 1_000_000, "tail": "a", "head": "b"}],
-        },
-        {
-            "vertices": [],
-            "edges": [{"edge_id": "ab", "tail": ["x"] * 1_000_000, "head": "b"}],
-        },
-    ):
-        with pytest.raises(ValidationError) as error:
-            FiniteGroupGaugeComplex.model_validate(
-                {"lattice": lattice, "group": _table().model_dump(), "faces": []}
-            )
-        assert "complex_edge_shape" in str(error.value)
-
-    with pytest.raises(ValidationError) as error:
-        FiniteGroupGaugeComplex.model_validate(
-            {
-                "lattice": _square_lattice().model_dump(),
-                "group": _table().model_dump(),
-                "faces": [
-                    {
-                        "face_id": ["x"] * 1_000_000,
-                        "boundary": {"steps": [], "basepoint": "a"},
-                    }
-                ],
-            }
-        )
-    assert "complex_face_shape" in str(error.value)
-
-    with pytest.raises(ValidationError) as error:
-        FiniteGroupGaugeComplex.model_validate(
-            {
-                "lattice": _square_lattice().model_dump(),
-                "group": _table().model_dump(),
-                "faces": [
-                    {
-                        "face_id": "f",
-                        "boundary": {
-                            "steps": [{"edge_id": "ab", "forward": ["x"] * 1_000_000}],
-                            "basepoint": "a",
-                        },
-                    }
-                ],
-            }
-        )
-    assert "complex_step_shape" in str(error.value)
+        FiniteGroupGaugeComplex.model_validate(payload)
+    assert error.value.errors()[0]["type"] == f"lattice_gauge.{reason}"
 
 
 def test_maximum_length_labels_are_still_accepted() -> None:
@@ -402,7 +361,7 @@ def test_complex_rejects_non_mapping_steps_before_canonicalization(
 @pytest.mark.parametrize("path_name", ("loop", "connector"))
 def test_transport_rejects_forged_authored_path_basepoints(path_name: str) -> None:
     result = finite_group_gauge_basepoint_transport(
-        _square_field(), _path("ab", "bc", "ca"), _path("ab")
+        _triangle_field(), _path("ab", "bc", "ca"), _path("ab")
     )
     payload = result.model_dump()
     payload[path_name]["basepoint"] = "b"
@@ -414,7 +373,7 @@ def test_transport_rejects_forged_authored_path_basepoints(path_name: str) -> No
 
 
 def test_empty_transport_cannot_change_its_basepoint() -> None:
-    result = finite_group_gauge_basepoint_transport(_square_field(), _path(), _path())
+    result = finite_group_gauge_basepoint_transport(_triangle_field(), _path(), _path())
     assert type(result).model_validate_json(result.model_dump_json()) == result
     payload = result.model_dump()
     payload["target_basepoint"] = "b"
@@ -428,7 +387,7 @@ def test_empty_transport_cannot_change_its_basepoint() -> None:
 
 
 def test_curvature_rejects_a_field_on_a_different_lattice() -> None:
-    result = finite_group_gauge_curvature(_complex(), _square_field())
+    result = finite_group_gauge_curvature(_complex(), _triangle_field())
     other_field = FiniteGroupGaugeField(
         lattice=GaugeLattice(
             vertices=("a", "b", "c", "d"), edges=result.field.lattice.edges
@@ -445,7 +404,7 @@ def test_curvature_rejects_a_field_on_a_different_lattice() -> None:
 
 def test_transport_decode_retains_values_without_replaying_holonomy() -> None:
     result = finite_group_gauge_basepoint_transport(
-        _square_field(), _path("ab", "bc", "ca"), _path("ab")
+        _triangle_field(), _path("ab", "bc", "ca"), _path("ab")
     )
     assert result.transported_holonomy.index == 0
     payload = result.model_dump()
@@ -475,7 +434,7 @@ def test_transport_rejects_forged_native_path_shapes(
     path_name: str, wrapped: bool, defect: str
 ) -> None:
     result = finite_group_gauge_basepoint_transport(
-        _square_field(), _path("ab", "bc", "ca"), _path("ab")
+        _triangle_field(), _path("ab", "bc", "ca"), _path("ab")
     )
     path = getattr(result, path_name)
     update: dict[str, object]

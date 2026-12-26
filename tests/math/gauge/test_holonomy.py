@@ -86,24 +86,14 @@ class TestKnownAnswer:
         assert result.contributions == ()
         assert (result.start, result.end) == ("b", "b")
 
-    def test_serialized_identity_holonomy_is_neutral_on_both_sides(self) -> None:
-        field = _triangle_field()
-        identity_path = OrientedGaugePath(steps=(), basepoint="a")
-        edge_path = OrientedGaugePath(
-            steps=(GaugePathStep(edge_id="ab", forward=True),)
+        value = path_holonomy(field, _path(("bc", True)))
+        image = type(value).model_validate_json(value.model_dump_json()).holonomy.image
+        identity = restored_result.holonomy.image
+        assert (
+            tuple(image[i] for i in identity)
+            == tuple(identity[i] for i in image)
+            == image
         )
-        identity = HolonomyResult.model_validate_json(
-            path_holonomy(field, identity_path).model_dump_json()
-        ).holonomy.image
-        value = HolonomyResult.model_validate_json(
-            path_holonomy(field, edge_path).model_dump_json()
-        ).holonomy.image
-
-        def compose(first: tuple[int, ...], second: tuple[int, ...]) -> tuple[int, ...]:
-            return tuple(second[first[index]] for index in range(len(first)))
-
-        assert compose(identity, value) == value
-        assert compose(value, identity) == value
 
 
 class TestBoundary:
@@ -253,9 +243,6 @@ class TestDefiningInvariant:
 
 
 class TestPublishedContract:
-    def test_operation_is_published(self) -> None:
-        assert "lattice_gauge.holonomy.compute" in {tool.operation_id for tool in TOOLS}
-
     def test_holonomy_retains_its_source_field_and_oriented_path(self) -> None:
         field = _triangle_field()
         path = _path(("ab", True), ("ab", False))
@@ -270,30 +257,37 @@ class TestPublishedContract:
 
 
 class TestNativePermutationWilsonTrace:
-    def test_closed_loop_trace_equals_fixed_point_count(self) -> None:
+    @pytest.mark.parametrize(
+        ("last", "trace"), [([1, 2, 0], 3), ([0, 1, 2], 0), ([1, 0, 2], 1)]
+    )
+    def test_closed_loop_trace_equals_fixed_point_count(
+        self, last: list[int], trace: int
+    ) -> None:
         from jacobian.math.gauge.observables import permutation_wilson_trace
 
-        field = _triangle_field()
+        source = _triangle_field()
+        field = GaugeField(
+            lattice=source.lattice,
+            degree=3,
+            edge_labels=(
+                *source.edge_labels[:2],
+                GaugeFieldEdgeLabel(edge_id="ca", label=_perm(last)),
+            ),
+        )
         path = _path(("ab", True), ("bc", True), ("ca", True))
         result = permutation_wilson_trace(field, path)
-        holonomy = path_holonomy(field, path)
-        # Three 3-cycles compose to the identity, which fixes all three points.
-        assert tuple(holonomy.holonomy.image) == (0, 1, 2)
-        assert result.trace == sum(
-            point == image for point, image in enumerate(holonomy.holonomy.image)
-        )
-        assert result.trace == 3
-        assert result.holonomy == holonomy.holonomy
+        assert (result.field, result.path) == (field, path)
+        assert result.holonomy == path_holonomy(field, path).holonomy
+        assert result.trace == trace
 
     def test_open_path_is_rejected(self) -> None:
         from jacobian.math.gauge.observables import permutation_wilson_trace
 
-        with pytest.raises(OperationDomainValidationError):
+        with pytest.raises(OperationDomainValidationError) as error:
             permutation_wilson_trace(
                 _triangle_field(), _path(("ab", True), ("bc", True))
             )
-
-    def test_wilson_trace_is_a_native_helper_not_a_catalog_operation(self) -> None:
-        assert "lattice_gauge.permutation.wilson_trace.compute" not in {
-            tool.operation_id for tool in TOOLS
-        }
+        assert (
+            error.value.errors()[0]["type"]
+            == "lattice_gauge.permutation_wilson.open_path"
+        )

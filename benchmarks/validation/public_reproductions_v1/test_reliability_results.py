@@ -7,7 +7,6 @@ import shutil
 from pathlib import Path
 
 import pytest
-from benchmarks.validation._verifier_child import run_verifier_in_child
 from benchmarks.validation.public_reproductions_v1._fixtures import (
     _prepare_case,
     _write_json,
@@ -71,37 +70,7 @@ def test_reliability_rejects_oversized_fraction_without_crashing(
     submission["result"]["probability"] = {"num": 10**4000, "den": 1}
     _write_json(submission_path, submission)
 
-    rejected = run_verifier_in_child(task=task, app=app, logs=logs)
+    rejected = _run_verifier(task, app, logs)
     assert rejected.details["correctness"] == 0.0
     assert rejected.reward == 0.0
     assert (logs / "reward.json").is_file()
-
-
-@pytest.mark.parametrize(
-    ("task_name", "path", "invalid"),
-    (
-        ("reliability-series-path", ("probability", "num"), "1"),
-        ("reliability-single-edge", ("probability", "num"), "1"),
-        ("reliability-triangle-fair", ("probability", "num"), "5"),
-    ),
-)
-def test_exact_numeric_results_reject_string_coercion(
-    tmp_path: Path,
-    task_name: str,
-    path: tuple[str | int, ...],
-    invalid: object,
-) -> None:
-    task, app, logs = _prepare_case(tmp_path, task_name, "numeric-coercion")
-    assert _run_verifier(task, app, logs).reward == pytest.approx(1.0)
-
-    submission_path = app / "submission.json"
-    submission = json.loads(submission_path.read_text())
-    parent = submission["result"]
-    for part in path[:-1]:
-        parent = parent[part]
-    parent[path[-1]] = invalid
-    _write_json(submission_path, submission)
-
-    rejected = _run_verifier(task, app, logs)
-    assert rejected.details["correctness"] == pytest.approx(0.0)
-    assert rejected.reward == pytest.approx(0.0)

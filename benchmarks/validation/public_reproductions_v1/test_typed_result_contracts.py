@@ -36,10 +36,16 @@ def test_public_reproductions_reject_schema_invalid_integer_coercion(
 @pytest.mark.parametrize(
     ("task_name", "path", "invalid"),
     (
+        ("reliability-series-path", ("probability", "num"), "1"),
+        ("reliability-single-edge", ("probability", "num"), "1"),
+        ("reliability-triangle-fair", ("probability", "num"), "5"),
         ("smith-rank-deficient", ("invariant_factors", 0), "2"),
         ("smith-rectangular", ("invariant_factors", 1), "6"),
     ),
     ids=(
+        "reliability-series-path-numerator",
+        "reliability-single-edge-numerator",
+        "reliability-triangle-fair-numerator",
         "smith-rank-deficient-path3-2",
         "smith-rectangular-path4-6",
     ),

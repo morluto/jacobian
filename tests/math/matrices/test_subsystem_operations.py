@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from fractions import Fraction
 from itertools import product
-from typing import Any
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
@@ -24,7 +22,6 @@ from jacobian.math.matrices.subsystems._models import (
     SubsystemKroneckerProductResult,
     SubsystemPartialTraceRequest,
     SubsystemPartialTraceResult,
-    _entry_fractions,
     _fraction_component_digits,
 )
 from jacobian.math.matrices.subsystems._tools import (
@@ -297,16 +294,12 @@ def test_kronecker_product_rejects_structural_bounds_before_operand_conversion(
             (factor,),
         )
 
-    converted: list[object] = []
-    real_entry_fractions = _entry_fractions
-
-    def counted(matrix: object) -> object:
-        converted.append(matrix)
-        return real_entry_fractions(matrix)  # type: ignore[arg-type]
+    def forbidden(matrix: FactorizedHermitianMatrix) -> None:
+        pytest.fail("structural rejection must precede rational conversion")
 
     from jacobian.math.matrices.subsystems import operations
 
-    monkeypatch.setattr(operations, "_entry_fractions", counted)
+    monkeypatch.setattr(operations, "_entry_fractions", forbidden)
 
     wide_left = MatrixSubsystem(label="wide-left", dimension=5)
     wide_right = MatrixSubsystem(label="wide-right", dimension=4)
@@ -334,7 +327,6 @@ def test_kronecker_product_rejects_structural_bounds_before_operand_conversion(
                 right=_matrix([[heavy]], (third, fourth, fifth)),
             )
         )
-    assert converted == []
 
 
 def test_kronecker_product_stops_the_digit_scan_after_the_first_excess_product(
@@ -570,8 +562,11 @@ def test_traced_label_arrays_are_bounded_during_parsing() -> None:
         "traced_factor_labels": ["q", "r", "s", "t", "u"],
     }
 
-    with pytest.raises(ValidationError):
-        SubsystemPartialTraceRequest.model_validate(oversized)
+    with pytest.raises(ValidationError) as exc:
+        SubsystemPartialTraceRequest.model_validate_json(
+            json.dumps(oversized), strict=True
+        )
+    assert exc.value.errors()[0]["type"] == "too_long"
 
     request_schema = SubsystemPartialTraceRequest.model_json_schema()
     assert request_schema["properties"]["traced_factor_labels"]["maxItems"] == 4
@@ -587,6 +582,7 @@ def test_psd_order_is_source_bound() -> None:
     assert accepted.is_less_or_equal is True
     assert accepted.inertia.n_negative == 0
     assert accepted.negative_witness is None
+    assert PsdOrderResult.model_validate_json(accepted.model_dump_json()) == accepted
 
     indefinite = _matrix([[-1, 0], [0, 2]], (q,))
     rejected = decide_psd_order(PsdOrderRequest(left=zero, right=indefinite))
@@ -621,11 +617,21 @@ def test_psd_order_agrees_with_the_two_by_two_principal_minor_criterion() -> Non
             and diagonal_left * diagonal_right - off_diagonal**2 >= 0
         )
         assert result.is_less_or_equal is expected
-        if result.negative_witness is not None:
-            assert result.negative_witness.quadratic_value.as_fraction() < 0
+        if expected:
+            assert result.negative_witness is None
+        else:
+            witness = result.negative_witness
+            assert witness is not None
+            x, y = (entry.as_fraction() for entry in witness.vector)
+            value = (
+                diagonal_left * x * x
+                + 2 * off_diagonal * x * y
+                + diagonal_right * y * y
+            )
+            assert value == witness.quadratic_value.as_fraction() < 0
 
 
-def test_operation_input_digits_are_checked_before_exact_backend_work() -> None:
+def test_psd_order_wire_parsing_does_not_repeat_arithmetic_admission() -> None:
     q = MatrixSubsystem(label="q", dimension=2)
     first = Fraction(1, 10**257)
     second = Fraction(1, 10**257 + 21)
@@ -637,8 +643,30 @@ def test_operation_input_digits_are_checked_before_exact_backend_work() -> None:
         [[second, 0], [0, second]],
         (q,),
     )
-    with pytest.raises(OperationDomainValidationError):
+    with pytest.raises(OperationDomainValidationError, match="difference growth"):
         decide_psd_order(PsdOrderRequest(left=source, right=other))
+
+    # The reversed pair has a positive scalar difference outside the compute limit.
+    delta = first - second
+    claim = psd_order(
+        _matrix([[0, 0], [0, 0]], (q,)), _matrix([[1, 0], [0, 1]], (q,))
+    ).model_copy(
+        update={
+            "left": other,
+            "right": source,
+            "difference": _matrix([[delta, 0], [0, delta]], (q,)),
+        }
+    )
+    assert (
+        PsdOrderResult.model_validate_json(claim.model_dump_json(), strict=True)
+        == claim
+    )
+
+
+def _scaled_four(value: Fraction, factor: MatrixSubsystem) -> FactorizedHermitianMatrix:
+    return _matrix(
+        [[value if i == j else 0 for j in range(4)] for i in range(4)], (factor,)
+    )
 
 
 def test_psd_order_admits_identical_operands_before_witness_growth() -> None:
@@ -647,19 +675,10 @@ def test_psd_order_admits_identical_operands_before_witness_growth() -> None:
     left_value = Fraction(1, 10**127 + 159)
     right_value = Fraction(1, 10**127 + 197)
 
-    def scaled(value: Fraction, factor: MatrixSubsystem) -> FactorizedHermitianMatrix:
-        return _matrix(
-            [
-                [value if row == column else 0 for column in range(4)]
-                for row in range(4)
-            ],
-            (factor,),
-        )
-
     operand = compute_kronecker_product(
         SubsystemKroneckerProductRequest(
-            left=scaled(left_value, q),
-            right=scaled(right_value, r),
+            left=_scaled_four(left_value, q),
+            right=_scaled_four(right_value, r),
         )
     ).product
     assert len(str(operand.matrix.entries[0][0].den)) == 255
@@ -766,6 +785,7 @@ def test_partial_trace_accepts_structurally_bounded_large_components() -> None:
     )
 
     assert result.source_matrix == source
+    assert _entries(result.reduced_matrix) == ((Fraction(0),) * 8,) * 8
 
 
 def test_kronecker_product_schema_describes_the_exact_product_component_envelope() -> (
@@ -795,26 +815,6 @@ def test_kronecker_product_admits_asymmetric_operand_digit_growth() -> None:
                 right=wide,
             )
         )
-
-
-def test_psd_order_result_round_trip_does_not_replay_source_admission() -> None:
-    q = MatrixSubsystem(label="q", dimension=2)
-    zero = _matrix([[0, 0], [0, 0]], (q,))
-    positive = _matrix([[1, 0], [0, 2]], (q,))
-    accepted = psd_order(zero, positive)
-    assert PsdOrderResult.model_validate_json(accepted.model_dump_json()) == accepted
-
-    large_first = Fraction(1, 10**257)
-    large_second = Fraction(1, 10**257 + 21)
-    wide_left = _matrix(
-        [[large_first, 0], [0, large_first]],
-        (q,),
-    )
-    wide_right = _matrix(
-        [[large_second, 0], [0, large_second]],
-        (q,),
-    )
-    assert wide_left != wide_right
 
 
 def test_kronecker_product_replays_through_trace_and_psd_order_at_derived_bound() -> (
@@ -855,25 +855,16 @@ def test_psd_order_rejects_a_large_product_before_witness_expansion() -> None:
     right_value = Fraction(1, 10**127 + 197)
     third_value = Fraction(1, 10**127 + 211)
 
-    def scaled(value: Fraction, factor: MatrixSubsystem) -> FactorizedHermitianMatrix:
-        return _matrix(
-            [
-                [value if row == column else 0 for column in range(4)]
-                for row in range(4)
-            ],
-            (factor,),
-        )
-
     left_product = compute_kronecker_product(
         SubsystemKroneckerProductRequest(
-            left=scaled(left_value, q),
-            right=scaled(right_value, r),
+            left=_scaled_four(left_value, q),
+            right=_scaled_four(right_value, r),
         )
     ).product
     right_product = compute_kronecker_product(
         SubsystemKroneckerProductRequest(
-            left=scaled(left_value, q),
-            right=scaled(third_value, r),
+            left=_scaled_four(left_value, q),
+            right=_scaled_four(third_value, r),
         )
     ).product
     assert len(str(left_product.matrix.entries[0][0].den)) == 255
@@ -882,11 +873,14 @@ def test_psd_order_rejects_a_large_product_before_witness_expansion() -> None:
         decide_psd_order(PsdOrderRequest(left=left_product, right=right_product))
 
 
-def test_partial_trace_readmits_its_emitted_values_across_sequential_traces() -> None:
+@pytest.mark.parametrize("exponent,digits", [(255, 511), (2047, 4095)])
+def test_partial_trace_readmits_sequential_boundary_traces_of_one_coordinate(
+    exponent: int, digits: int
+) -> None:
     y = MatrixSubsystem(label="y", dimension=2)
     z = MatrixSubsystem(label="z", dimension=2)
-    first = Fraction(1, 10**255 + 19)
-    second = Fraction(1, 10**255 + 21)
+    first = Fraction(1, 10**exponent + 19)
+    second = Fraction(1, 10**exponent + 21)
     source = _matrix(
         [
             [first, 0, 0, 0],
@@ -898,31 +892,7 @@ def test_partial_trace_readmits_its_emitted_values_across_sequential_traces() ->
     )
 
     reduced = partial_trace(source, ("y",))
-    assert len(str(reduced.matrix.entries[0][0].den)) == 511
-    stepwise = partial_trace(reduced, ("z",))
-    combined = partial_trace(source, ("y", "z"))
-    assert stepwise == combined
-    assert stepwise.factors == ()
-    assert _entries(stepwise) == ((first + second + 2,),)
-
-
-def test_partial_trace_readmits_sequential_boundary_traces_of_one_coordinate() -> None:
-    y = MatrixSubsystem(label="y", dimension=2)
-    z = MatrixSubsystem(label="z", dimension=2)
-    first = Fraction(1, 10**2047 + 19)
-    second = Fraction(1, 10**2047 + 21)
-    source = _matrix(
-        [
-            [first, 0, 0, 0],
-            [0, 1, 0, 0],
-            [0, 0, second, 0],
-            [0, 0, 0, 1],
-        ],
-        (y, z),
-    )
-
-    reduced = partial_trace(source, ("y",))
-    assert len(str(reduced.matrix.entries[0][0].den)) == 4095
+    assert len(str(reduced.matrix.entries[0][0].den)) == digits
     stepwise = partial_trace(reduced, ("z",))
     combined = partial_trace(source, ("y", "z"))
     assert stepwise == combined
@@ -973,7 +943,7 @@ def test_kronecker_product_composes_boundary_products_with_identity_operands() -
     assert _entries(prefixed) == ((left_value * right_value,),)
 
 
-def test_native_functions_admit_through_one_typed_request_parse() -> None:
+def test_native_functions_reject_incompatible_labels() -> None:
     q = MatrixSubsystem(label="q", dimension=2)
     r = MatrixSubsystem(label="r", dimension=2)
     left = _matrix([[1, 0], [0, 2]], (q,))
@@ -994,46 +964,20 @@ def test_catalog_wrappers_run_the_single_parsed_request_without_revalidation(
     r = MatrixSubsystem(label="r", dimension=2)
     left = _matrix([[1, 0], [0, 2]], (q,))
     right = _matrix([[3, 0], [0, 4]], (r,))
-    cases: tuple[
-        tuple[type[BaseModel], Callable[[], Any], Callable[[Any], Any]], ...
-    ] = (
-        (
-            SubsystemKroneckerProductRequest,
-            lambda: SubsystemKroneckerProductRequest(left=left, right=right),
-            compute_kronecker_product,
-        ),
-        (
-            SubsystemPartialTraceRequest,
-            lambda: SubsystemPartialTraceRequest(
-                matrix=left,
-                traced_factor_labels=("q",),
-            ),
-            compute_partial_trace,
-        ),
-        (
-            PsdOrderRequest,
-            lambda: PsdOrderRequest(left=left, right=left),
-            decide_psd_order,
-        ),
+    product_request = SubsystemKroneckerProductRequest(left=left, right=right)
+    trace_request = SubsystemPartialTraceRequest(
+        matrix=left, traced_factor_labels=("q",)
     )
-    for model, build, compute in cases:
-        parsed: list[BaseModel] = []
-        inner = model.__init__
+    order_request = PsdOrderRequest(left=left, right=left)
 
-        def counted(
-            self: BaseModel,
-            *args: object,
-            __inner: Callable[..., None] = inner,
-            __parsed: list[BaseModel] = parsed,
-            **kwargs: object,
-        ) -> None:
-            __parsed.append(self)
-            __inner(self, *args, **kwargs)
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("wrapper reconstructed an already parsed request")
 
-        monkeypatch.setattr(model, "__init__", counted)
-        compute(build())
-        monkeypatch.undo()
-        assert len(parsed) == 1
+    for request in (product_request, trace_request, order_request):
+        monkeypatch.setattr(type(request), "__init__", forbidden)
+    assert compute_kronecker_product(product_request).left is left
+    assert compute_partial_trace(trace_request).source_matrix is left
+    assert decide_psd_order(order_request).left is left
 
 
 def test_partial_trace_reuses_admitted_contraction(

@@ -8,6 +8,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -15,6 +16,7 @@ from pydantic import ValidationError
 from tests.error_assertions import error_code
 
 from jacobian._execution import (
+    BackendFailureReason,
     OperationBackendError,
     OperationExecutionCancelledError,
     OperationExecutionTimeoutError,
@@ -88,27 +90,6 @@ def _worker_result(
     *,
     returncode: int | None = 0,
     stdout: bytes = b'{"outcome":"UNSAT","model_smtlib":null,"exhausted":null,"detail":null}',
-    stderr: bytes = b"",
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-    timed_out: bool = False,
-    cancelled: bool = False,
-) -> BoundedProcessResult:
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-        cancelled=cancelled,
-    )
-
-
-def _sat_worker_result(
-    *,
-    returncode: int | None = 0,
-    stdout: bytes = b'{"outcome":"SAT","assignment":[true]}',
     stderr: bytes = b"",
     stdout_exceeded: bool = False,
     stderr_exceeded: bool = False,
@@ -235,7 +216,7 @@ def test_sat_solver_does_not_promote_a_malformed_backend_model(
     monkeypatch.setattr(
         sat,
         "run_bounded_process",
-        lambda *_args, **_kwargs: _sat_worker_result(
+        lambda *_args, **_kwargs: _worker_result(
             stdout=b'{"outcome":"SAT","assignment":[false]}'
         ),
     )
@@ -253,7 +234,7 @@ def test_sat_solver_invalid_model_cannot_outlive_request_deadline(
     monkeypatch.setattr(
         sat,
         "run_bounded_process",
-        lambda *_args, **_kwargs: _sat_worker_result(
+        lambda *_args, **_kwargs: _worker_result(
             stdout=b'{"outcome":"SAT","assignment":[false]}'
         ),
     )
@@ -800,7 +781,7 @@ def test_sat_worker_envelope_covers_encoding_and_solver_work(
     def complete_worker(*args: object, **kwargs: object) -> BoundedProcessResult:
         recorded["args"] = args
         recorded.update(kwargs)
-        return _sat_worker_result()
+        return _worker_result(stdout=b'{"outcome":"SAT","assignment":[true]}')
 
     monkeypatch.setattr(sat, "run_bounded_process", complete_worker)
     request = SatSolveRequest(
@@ -839,7 +820,7 @@ def test_sat_worker_envelope_covers_encoding_and_solver_work(
             SatSolveRequest(
                 cnf=CanonicalCnf(variables=("x",), clauses=((1,),)), timeout_ms=2_500
             ),
-            _sat_worker_result(),
+            _worker_result(stdout=b'{"outcome":"SAT","assignment":[true]}'),
         ),
     ],
 )
@@ -868,112 +849,71 @@ def test_worker_response_conversion_cannot_outlive_request_deadline(
 
 
 @pytest.mark.parametrize(
-    ("completed", "detail"),
-    (
-        (_sat_worker_result(cancelled=True, returncode=None), "was cancelled"),
-        (_sat_worker_result(stdout_exceeded=True, returncode=None), "output limit"),
-        (_sat_worker_result(stdout=b"not JSON"), "malformed output"),
+    ("owner", "solve", "invalid_frame"),
+    [
         (
-            _sat_worker_result(
-                stdout=b'{"source":{},"outcome":"UNSAT","assignment":null,"exhausted":null,"detail":null}'
+            sat,
+            lambda: solve_sat(
+                SatSolveRequest(cnf=CanonicalCnf(variables=("x",), clauses=((1,),)))
             ),
-            "malformed output",
+            b'{"source":{},"outcome":"UNSAT","assignment":null,"exhausted":null,"detail":null}',
         ),
-    ),
+        (
+            smt,
+            lambda: solve_smt(
+                SmtSolveRequest(
+                    logic=SmtLogic.QF_LIA,
+                    smtlib="(set-logic QF_LIA)\n(declare-const x Int)\n(check-sat)",
+                )
+            ),
+            b'{"source":{},"outcome":"UNSAT","model_smtlib":null,"exhausted":null,"detail":null}',
+        ),
+    ],
+    ids=["sat", "smt"],
 )
-def test_sat_worker_never_projects_transport_failure_as_a_math_verdict(
-    monkeypatch: pytest.MonkeyPatch,
-    completed: BoundedProcessResult,
-    detail: str,
-) -> None:
-    monkeypatch.setattr(sat, "run_bounded_process", lambda *_args, **_kwargs: completed)
-
-    if completed.cancelled:
-        with pytest.raises(OperationExecutionCancelledError, match="cancelled"):
-            solve_sat(
-                SatSolveRequest(cnf=CanonicalCnf(variables=("x",), clauses=((1,),)))
-            )
-    else:
-        with pytest.raises(
-            OperationResourceExhaustedError
-            if completed.stdout_exceeded
-            else OperationBackendError
-        ):
-            solve_sat(
-                SatSolveRequest(cnf=CanonicalCnf(variables=("x",), clauses=((1,),)))
-            )
-
-
-def test_sat_worker_start_failure_is_an_execution_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def unavailable(*_args: object, **_kwargs: object) -> BoundedProcessResult:
-        raise OSError("worker unavailable")
-
-    monkeypatch.setattr(sat, "run_bounded_process", unavailable)
-
-    with pytest.raises(OperationBackendError):
-        solve_sat(SatSolveRequest(cnf=CanonicalCnf(variables=("x",), clauses=((1,),))))
-
-
 @pytest.mark.parametrize(
-    ("completed", "detail"),
-    (
-        (_worker_result(cancelled=True, returncode=None), "was cancelled"),
-        (_worker_result(stdout_exceeded=True, returncode=None), "output limit"),
-        (_worker_result(stdout=b"not JSON"), "malformed output"),
-        (
-            _worker_result(
-                stdout=b'{"source":{},"outcome":"UNSAT","model_smtlib":null,"exhausted":null,"detail":null}'
-            ),
-            "malformed output",
-        ),
-    ),
+    ("failure", "expected"),
+    [
+        ("cancel", OperationExecutionCancelledError),
+        ("output", OperationResourceExhaustedError),
+        ("json", OperationBackendError),
+        ("envelope", OperationBackendError),
+        ("startup", OperationBackendError),
+    ],
 )
-def test_smt_worker_never_projects_transport_failure_as_a_math_verdict(
+def test_solver_worker_failure_is_not_a_math_verdict(
     monkeypatch: pytest.MonkeyPatch,
-    completed: BoundedProcessResult,
-    detail: str,
+    owner: ModuleType,
+    solve: Callable[[], object],
+    invalid_frame: bytes,
+    failure: str,
+    expected: type[Exception],
 ) -> None:
-    monkeypatch.setattr(smt, "run_bounded_process", lambda *_args, **_kwargs: completed)
-
-    if completed.cancelled:
-        with pytest.raises(OperationExecutionCancelledError, match="cancelled"):
-            solve_smt(
-                SmtSolveRequest(
-                    logic=SmtLogic.QF_LIA,
-                    smtlib="(set-logic QF_LIA)\n(declare-const x Int)\n(check-sat)",
-                )
-            )
-    else:
-        with pytest.raises(
-            OperationResourceExhaustedError
-            if completed.stdout_exceeded
-            else OperationBackendError
-        ):
-            solve_smt(
-                SmtSolveRequest(
-                    logic=SmtLogic.QF_LIA,
-                    smtlib="(set-logic QF_LIA)\n(declare-const x Int)\n(check-sat)",
-                )
-            )
-
-
-def test_smt_worker_start_failure_is_an_execution_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def unavailable(*_args: object, **_kwargs: object) -> BoundedProcessResult:
-        raise OSError("worker unavailable")
-
-    monkeypatch.setattr(smt, "run_bounded_process", unavailable)
-
-    with pytest.raises(OperationBackendError):
-        solve_smt(
-            SmtSolveRequest(
-                logic=SmtLogic.QF_LIA,
-                smtlib="(set-logic QF_LIA)\n(declare-const x Int)\n(check-sat)",
-            )
+    def fail(*_args: object, **_kwargs: object) -> BoundedProcessResult:
+        if failure == "startup":
+            raise OSError("worker unavailable")
+        if failure == "cancel":
+            return _worker_result(cancelled=True, returncode=None)
+        if failure == "output":
+            return _worker_result(stdout_exceeded=True, returncode=None)
+        return _worker_result(
+            stdout=invalid_frame if failure == "envelope" else b"not JSON"
         )
+
+    monkeypatch.setattr(owner, "run_bounded_process", fail)
+    with pytest.raises(expected) as caught:
+        solve()
+    error = caught.value
+    if isinstance(error, OperationBackendError):
+        assert error.reason == (
+            BackendFailureReason.STARTUP
+            if failure == "startup"
+            else BackendFailureReason.MALFORMED_RESPONSE
+        )
+    elif isinstance(error, OperationResourceExhaustedError):
+        assert error.resource == "output"
+    else:
+        assert "cancelled" in str(error)
 
 
 def test_smt_parse_stage_expiry_is_an_execution_failure(

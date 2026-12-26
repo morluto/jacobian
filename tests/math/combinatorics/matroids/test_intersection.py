@@ -173,9 +173,7 @@ def test_intersection_rejects_large_retained_axis_before_rank(
     assert error.value.errors()[0]["type"] == "matroid.intersection.ground_axis_bound"
 
 
-def test_intersection_admits_the_last_axis_codepoint_boundary(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_intersection_admits_the_last_axis_codepoint_boundary() -> None:
     from jacobian.math.combinatorics.matroids._models import (
         MAX_GROUND_AXIS_CODEPOINTS,
     )

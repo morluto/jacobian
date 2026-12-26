@@ -139,9 +139,9 @@ def test_cross_domain_preimage_requires_same_explicit_alphabet_parent() -> None:
     )
 
 
-def test_preimage_accepts_tiny_reachable_product_with_large_unreachable_carriers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_preimage_accepts_tiny_reachable_product_with_large_unreachable_carriers() -> (
+    None
+):
     alphabet = FiniteAlphabet(symbols=("a",))
     dfa = DFA(
         state_count=8,

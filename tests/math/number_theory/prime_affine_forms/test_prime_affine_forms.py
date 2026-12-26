@@ -437,43 +437,32 @@ def test_translation_admits_a_65_digit_cancelling_shift() -> None:
     assert result.translated.forms == (_form("cancelled", 1, 0),)
 
 
-def test_interval_preflights_oversized_endpoints_before_integer_parsing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with pytest.raises(ValidationError):
-        compute_interval_count(
-            PrimeAffineIntervalCountRequest(
-                source=TWIN_PRIMES,
-                lower=int("9" * 258),
-                upper=int("9" * 258),
-            )
-        )
-
-
-def test_residue_profile_preflights_oversized_endpoints_before_integer_parsing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_interval_requests_reject_both_oversized_endpoints() -> None:
+    oversized = 10**257
     wheel = compute_residue_wheel(
         PrimeTupleResidueWheelRequest(source=TWIN_PRIMES, primes=(2, 3))
     )
-
-    with pytest.raises(ValidationError):
-        compute_interval_residue_profile(
-            PrimeTupleIntervalResidueProfileRequest(
-                wheel=wheel,
-                lower=int("9" * 258),
-                upper=int("9" * 258),
-            )
+    with pytest.raises(ValidationError) as count:
+        PrimeAffineIntervalCountRequest(
+            source=TWIN_PRIMES, lower=oversized, upper=oversized
         )
-
-
-def test_translation_preflights_oversized_shift_before_integer_parsing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with pytest.raises(ValidationError):
-        compute_translation(
-            PrimeAffineTranslationRequest(source=TWIN_PRIMES, shift=int("9" * 258))
+    with pytest.raises(ValidationError) as profile:
+        PrimeTupleIntervalResidueProfileRequest(
+            wheel=wheel, lower=oversized, upper=oversized
         )
+    for caught in (count, profile):
+        assert {e["loc"]: e["type"] for e in caught.value.errors()} == {
+            ("lower",): "exact_integer.digit_bound",
+            ("upper",): "exact_integer.digit_bound",
+        }
+
+
+def test_translation_request_rejects_oversized_shift() -> None:
+    with pytest.raises(ValidationError) as caught:
+        PrimeAffineTranslationRequest(source=TWIN_PRIMES, shift=10**257)
+    error = caught.value.errors()[0]
+    assert error["loc"] == ("shift",)
+    assert error["type"] == "exact_integer.digit_bound"
 
 
 def test_residue_wheel_and_membership_compose_without_reconstruction() -> None:

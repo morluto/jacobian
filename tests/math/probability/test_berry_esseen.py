@@ -725,9 +725,7 @@ def test_zero_mass_atom_cannot_reject_an_otherwise_cheap_law() -> None:
     assert lower * lower <= bound_squared <= upper * upper
 
 
-def test_atom_cap_is_enforced_before_atoms_are_traversed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_atom_cap_is_enforced_before_atoms_are_traversed() -> None:
     """A forged over-long distribution is refused without walking it.
 
     `any(not isinstance(atom, FiniteDistributionAtom) for atom in atoms)` sat in

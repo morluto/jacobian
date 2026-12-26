@@ -1,13 +1,14 @@
-"""Exact public API contract for jacobian.math.probability."""
+"""Required public API for jacobian.math.probability."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math import probability
 from jacobian.math.probability import operations as probability_operations
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the probability public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "AllTerminalReliabilityResult",
         "AsymmetricLocalLemmaInequality",
@@ -38,15 +39,10 @@ def test_exact_public_api_symbols() -> None:
         "raw_moment",
         "verify_graph_connection_probability",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(probability.__all__)
-    assert len(probability.__all__) == len(set(probability.__all__))
-    assert all(not name.startswith("_") for name in probability.__all__)
-    assert all(hasattr(probability, name) for name in probability.__all__)
+    assert_public_exports(probability, expected)
 
 
-def test_exact_operations_module_exports() -> None:
+def test_required_operations_module_exports() -> None:
     """Native operations.py __all__ publishes the finite-distribution kernels."""
     expected = (
         "compound_poisson_cumulant_prefix",
@@ -59,15 +55,6 @@ def test_exact_operations_module_exports() -> None:
         "pushforward",
         "raw_moment",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(probability_operations.__all__)
-    assert len(probability_operations.__all__) == len(
-        set(probability_operations.__all__)
-    )
-    assert all(not name.startswith("_") for name in probability_operations.__all__)
-    assert all(
-        hasattr(probability_operations, name) for name in probability_operations.__all__
-    )
+    assert_public_exports(probability_operations, expected)
     assert probability_operations.convolution_peak is probability.convolution_peak
     assert probability_operations.convolution_power is probability.convolution_power

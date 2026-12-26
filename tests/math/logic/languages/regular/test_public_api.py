@@ -1,12 +1,13 @@
-"""Exact public API contract for jacobian.math.logic.languages.regular."""
+"""Required public API for jacobian.math.logic.languages.regular."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.logic.languages import regular as regular_languages
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the regular_languages public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "DFA",
         "NFA",
@@ -33,9 +34,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_dfa_run",
         "verify_transition_parikh_profile",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(regular_languages.__all__)
-    assert len(regular_languages.__all__) == len(set(regular_languages.__all__))
-    assert all(not name.startswith("_") for name in regular_languages.__all__)
-    assert all(hasattr(regular_languages, name) for name in regular_languages.__all__)
+    assert_public_exports(regular_languages, expected)

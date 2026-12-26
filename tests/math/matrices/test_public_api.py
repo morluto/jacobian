@@ -4,6 +4,7 @@ import pytest
 import sympy
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math import matrices
@@ -295,8 +296,7 @@ def test_rref_pivots_are_strictly_increasing(matrix_data: list[list[int]]) -> No
     assert len(pivots) == len(set(pivots))
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the matrices public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "EmbeddedRealSimpleNumberFieldMatrix",
         "ExactRealMatrix",
@@ -325,9 +325,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_partial_trace",
         "verify_product",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(matrices.__all__)
-    assert len(matrices.__all__) == len(set(matrices.__all__))
-    assert all(not name.startswith("_") for name in matrices.__all__)
-    assert all(hasattr(matrices, name) for name in matrices.__all__)
+    assert_public_exports(matrices, expected)

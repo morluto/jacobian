@@ -1,12 +1,13 @@
-"""Exact public API contract for jacobian.math.combinatorics."""
+"""Required public API for jacobian.math.combinatorics."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math import combinatorics
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the combinatorics public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "ExactCoverItemMultiplicity",
         "ExactCoverRow",
@@ -51,9 +52,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_generalized_exact_cover",
         "verify_rational_generating_function_coefficients",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(combinatorics.__all__)
-    assert len(combinatorics.__all__) == len(set(combinatorics.__all__))
-    assert all(not name.startswith("_") for name in combinatorics.__all__)
-    assert all(hasattr(combinatorics, name) for name in combinatorics.__all__)
+    assert_public_exports(combinatorics, expected)

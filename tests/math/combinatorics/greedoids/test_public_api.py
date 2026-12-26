@@ -1,11 +1,13 @@
-"""Exact public API contract for jacobian.math.combinatorics.greedoids."""
+"""Required public API for jacobian.math.combinatorics.greedoids."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.combinatorics import greedoids
 
 
-def test_exact_public_api_symbols() -> None:
+def test_required_public_api_symbols() -> None:
     expected = (
         "FiniteFeasibleSetSystem",
         "antimatroid_to_convex_geometry",
@@ -26,9 +28,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_rank_profile",
         "verify_recognize",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(greedoids.__all__)
-    assert len(greedoids.__all__) == len(set(greedoids.__all__))
-    assert all(not name.startswith("_") for name in greedoids.__all__)
-    assert all(hasattr(greedoids, name) for name in greedoids.__all__)
+    assert_public_exports(greedoids, expected)

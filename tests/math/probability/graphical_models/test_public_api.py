@@ -1,12 +1,13 @@
-"""Exact public API contract for jacobian.math.probability.graphical_models."""
+"""Required public API for jacobian.math.probability.graphical_models."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.probability import graphical_models
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the graphical_models public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "BayesianNetwork",
         "ConditionalProbabilityTable",
@@ -21,9 +22,4 @@ def test_exact_public_api_symbols() -> None:
         "variable_elimination_trace",
         "verify_d_separation",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(graphical_models.__all__)
-    assert len(graphical_models.__all__) == len(set(graphical_models.__all__))
-    assert all(not name.startswith("_") for name in graphical_models.__all__)
-    assert all(hasattr(graphical_models, name) for name in graphical_models.__all__)
+    assert_public_exports(graphical_models, expected)

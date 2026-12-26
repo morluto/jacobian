@@ -1,11 +1,13 @@
-"""Exact public API contract for jacobian.math.topology.finite.spaces."""
+"""Required public API for jacobian.math.topology.finite.spaces."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.topology.finite import spaces as finite_topology_spaces
 
 
-def test_exact_public_api_symbols() -> None:
+def test_required_public_api_symbols() -> None:
     expected = (
         "FiniteTopologicalMap",
         "FiniteTopologicalSpace",
@@ -24,13 +26,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_interior",
         "verify_kolmogorov_quotient",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(finite_topology_spaces.__all__)
-    assert len(finite_topology_spaces.__all__) == len(
-        set(finite_topology_spaces.__all__)
-    )
-    assert all(not name.startswith("_") for name in finite_topology_spaces.__all__)
-    assert all(
-        hasattr(finite_topology_spaces, name) for name in finite_topology_spaces.__all__
-    )
+    assert_public_exports(finite_topology_spaces, expected)

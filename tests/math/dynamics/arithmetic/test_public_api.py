@@ -1,12 +1,13 @@
-"""Exact public API contract for jacobian.math.dynamics.arithmetic."""
+"""Required public API for jacobian.math.dynamics.arithmetic."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.dynamics import arithmetic as arithmetic_dynamics
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the arithmetic_dynamics public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "FunctionalGraph",
         "OrbitComputation",
@@ -28,11 +29,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_map_iterate",
         "verify_orbit_prefix",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(arithmetic_dynamics.__all__)
-    assert len(arithmetic_dynamics.__all__) == len(set(arithmetic_dynamics.__all__))
-    assert all(not name.startswith("_") for name in arithmetic_dynamics.__all__)
-    assert all(
-        hasattr(arithmetic_dynamics, name) for name in arithmetic_dynamics.__all__
-    )
+    assert_public_exports(arithmetic_dynamics, expected)

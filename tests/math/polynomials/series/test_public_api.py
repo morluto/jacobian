@@ -1,12 +1,13 @@
-"""Exact public API contract for jacobian.math.polynomials.series."""
+"""Required public API for jacobian.math.polynomials.series."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.polynomials import series as formal_power_series
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the formal_power_series public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "TruncatedSeries",
         "add",
@@ -28,11 +29,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_inverse",
         "verify_reversion",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(formal_power_series.__all__)
-    assert len(formal_power_series.__all__) == len(set(formal_power_series.__all__))
-    assert all(not name.startswith("_") for name in formal_power_series.__all__)
-    assert all(
-        hasattr(formal_power_series, name) for name in formal_power_series.__all__
-    )
+    assert_public_exports(formal_power_series, expected)

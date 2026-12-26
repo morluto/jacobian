@@ -1,13 +1,14 @@
-"""Exact public API contract for jacobian.math.logic.languages.words."""
+"""Required public API for jacobian.math.logic.languages.words."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.logic.languages import words
 from jacobian.math.logic.languages.words import operations as word_operations
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the words public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "FactorAnalysis",
         "FactorComplexityAnalysis",
@@ -48,12 +49,7 @@ def test_exact_public_api_symbols() -> None:
         "verify_substitution_fixed_point_prefix",
         "verify_substitution_primitivity_profile",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(words.__all__)
-    assert len(words.__all__) == len(set(words.__all__))
-    assert all(not name.startswith("_") for name in words.__all__)
-    assert all(hasattr(words, name) for name in words.__all__)
+    assert_public_exports(words, expected)
 
 
 def test_operations_module_exports_word_families() -> None:

@@ -1,5 +1,7 @@
 """Public native API for finite hypergraphs."""
 
+from tests.math.public_api._exports import assert_public_exports
+
 from jacobian.math.combinatorics.finite_structures import hypergraphs
 
 
@@ -26,9 +28,4 @@ def test_hypergraph_public_api_is_explicit() -> None:
         "vertex_degrees",
     )
 
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(hypergraphs.__all__)
-    assert len(hypergraphs.__all__) == len(set(hypergraphs.__all__))
-    assert all(not name.startswith("_") for name in hypergraphs.__all__)
-    assert all(hasattr(hypergraphs, name) for name in hypergraphs.__all__)
+    assert_public_exports(hypergraphs, expected)

@@ -1,12 +1,13 @@
-"""Exact public API contract for jacobian.math.combinatorics.algebraic."""
+"""Required public API for jacobian.math.combinatorics.algebraic."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.combinatorics import algebraic as algebraic_combinatorics
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the algebraic_combinatorics public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "Biword",
         "BiwordRSKPair",
@@ -60,14 +61,4 @@ def test_exact_public_api_symbols() -> None:
         "standard_young_tableaux_count",
         "tableau_row_reading_word",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(algebraic_combinatorics.__all__)
-    assert len(algebraic_combinatorics.__all__) == len(
-        set(algebraic_combinatorics.__all__)
-    )
-    assert all(not name.startswith("_") for name in algebraic_combinatorics.__all__)
-    assert all(
-        hasattr(algebraic_combinatorics, name)
-        for name in algebraic_combinatorics.__all__
-    )
+    assert_public_exports(algebraic_combinatorics, expected)

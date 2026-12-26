@@ -1,12 +1,13 @@
-"""Exact public API contract for jacobian.math.logic.automata.transducers."""
+"""Required public API for jacobian.math.logic.automata.transducers."""
 
 from __future__ import annotations
+
+from tests.math.public_api._exports import assert_public_exports
 
 from jacobian.math.logic.automata import transducers as finite_state_transducers
 
 
-def test_exact_public_api_symbols() -> None:
-    """Exact owner-local contract for the finite_state_transducers public API."""
+def test_required_public_api_symbols() -> None:
     expected = (
         "RationalEdge",
         "RationalTransducer",
@@ -31,14 +32,4 @@ def test_exact_public_api_symbols() -> None:
         "verify_subsequential_run",
         "word_morphism_to_subsequential",
     )
-    # The module's declared __all__ is the source of truth: every
-    # advertised name must stay exported, but adding one is allowed.
-    assert set(expected) <= set(finite_state_transducers.__all__)
-    assert len(finite_state_transducers.__all__) == len(
-        set(finite_state_transducers.__all__)
-    )
-    assert all(not name.startswith("_") for name in finite_state_transducers.__all__)
-    assert all(
-        hasattr(finite_state_transducers, name)
-        for name in finite_state_transducers.__all__
-    )
+    assert_public_exports(finite_state_transducers, expected)

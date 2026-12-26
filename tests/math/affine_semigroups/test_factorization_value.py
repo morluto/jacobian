@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -20,6 +19,17 @@ from jacobian.math.affine_semigroups.semigroup import (
 )
 from jacobian.math.affine_semigroups.semigroup_models import AffineFactorizationRequest
 from jacobian.math.affine_semigroups.semigroup_tools import TOOLS
+
+
+def _tool() -> MathTool[AffineFactorizationRequest, AffineFactorization]:
+    tool = next(
+        item
+        for item in TOOLS
+        if item.operation_id == "affine_semigroup.factorization.evaluate"
+    )
+    assert tool.request_type is AffineFactorizationRequest
+    assert tool.result_type is AffineFactorization
+    return tool
 
 
 def _semigroup() -> PositiveAffineSemigroup:
@@ -53,14 +63,7 @@ def test_factorization_operation_returns_exact_parent_bound_element() -> None:
 
 def test_factorization_rejects_wrong_axis_negative_or_oversized_coefficients() -> None:
     semigroup = _semigroup()
-    tool = cast(
-        MathTool[AffineFactorizationRequest, AffineFactorization],
-        next(
-            item
-            for item in TOOLS
-            if item.operation_id == "affine_semigroup.factorization.evaluate"
-        ),
-    )
+    tool = _tool()
     with pytest.raises(OperationDomainValidationError):
         tool.run(tool.request_type(semigroup=semigroup, coordinates=(1, 2)))
     with pytest.raises(OperationDomainValidationError):
@@ -103,14 +106,7 @@ def test_public_tool_preserves_factorization_output_admission_error() -> None:
         ),
         grading=(CanonicalRational(num=1, den=1),),
     )
-    tool = cast(
-        MathTool[AffineFactorizationRequest, AffineFactorization],
-        next(
-            item
-            for item in TOOLS
-            if item.operation_id == "affine_semigroup.factorization.evaluate"
-        ),
-    )
+    tool = _tool()
     request = tool.request_type(semigroup=semigroup, coordinates=(0,))
     with pytest.raises(OperationResourceAdmissionError):
         tool.run(request)
@@ -119,32 +115,23 @@ def test_public_tool_preserves_factorization_output_admission_error() -> None:
 def test_deserialized_factorization_preserves_structure_without_matrix_replay() -> None:
     semigroup = _semigroup()
     result = evaluate_factorization(semigroup, (2, 3, 4))
-    decoded = AffineFactorization.model_validate_json(result.model_dump_json())
-    assert decoded.coordinates == (2, 3, 4)
     # Structural decoding leaves the authored matrix relation for an
     # admitted consumer: a forged target with correct shape still decodes.
-    forged_json = json.loads(result.model_dump_json())
-    forged_json["target"] = ["0", "0"]
+    payload = result.model_dump(mode="json")
+    forged_json = payload | {"target": ["0", "0"]}
     forged_decoded = AffineFactorization.model_validate_json(json.dumps(forged_json))
     assert forged_decoded.target == (0, 0)
     # Structural bounds still reject malformed shapes.
-    bad_axis = json.loads(result.model_dump_json())
-    bad_axis["coordinates"] = ["2", "3"]
+    bad_axis = payload | {"coordinates": ["2", "3"]}
     with pytest.raises(ValidationError):
         AffineFactorization.model_validate_json(json.dumps(bad_axis))
 
 
 def test_public_operation_example_dispatches_and_round_trips() -> None:
-    tool = cast(
-        MathTool[AffineFactorizationRequest, AffineFactorization],
-        next(
-            item
-            for item in TOOLS
-            if item.operation_id == "affine_semigroup.factorization.evaluate"
-        ),
-    )
+    tool = _tool()
     request = tool.request_type.model_validate_json(json.dumps(tool.examples[0].input))
     result = tool.run(request)
     decoded = tool.result_type.model_validate_json(result.model_dump_json())
     assert decoded == result
-    assert decoded.target == (2, 3)
+    assert decoded.target == decoded.coordinates == (2, 3)
+    assert decoded.semigroup == request.semigroup

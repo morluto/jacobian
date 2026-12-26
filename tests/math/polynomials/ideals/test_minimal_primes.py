@@ -13,23 +13,16 @@ from jacobian.math.polynomials.ideals import operations
 from jacobian.math.polynomials.ideals._models import (
     MAX_OUTPUT_GENERATORS,
     MAX_OUTPUT_TERMS,
+    IdealComputationBudget,
     IdealMinimalPrimesRequest,
     IdealMinimalPrimesResult,
 )
 from jacobian.math.polynomials.ideals._singular import SingularComputed, SingularFailure
-from jacobian.math.polynomials.ideals.operations import (
-    ideal_minimal_primes,
-)
+from jacobian.math.polynomials.ideals._tools import _run_minimal_primes
 from jacobian.math.polynomials.values import (
     RationalPolynomial,
     RationalPolynomialIdeal,
 )
-
-
-def _run_minimal_primes(
-    request: IdealMinimalPrimesRequest,
-) -> IdealMinimalPrimesResult:
-    return ideal_minimal_primes(request.ideal, resource_budget=request.resource_budget)
 
 
 def _assert_family_admitted(ideal: RationalPolynomialIdeal) -> None:
@@ -138,7 +131,8 @@ def test_duplicate_producer_family_is_a_typed_error_without_a_third_pass(
     prime = _ideal(variables, _poly(variables, (1, 1, (1,))))
     duplicated = (prime, prime)
     request = IdealMinimalPrimesRequest(
-        ideal=_ideal(variables, _poly(variables, (1, 2, (2,))))
+        ideal=_ideal(variables, _poly(variables, (1, 2, (2,)))),
+        resource_budget=IdealComputationBudget(wall_seconds=7),
     )
     calls = 0
 
@@ -150,6 +144,7 @@ def test_duplicate_producer_family_is_a_typed_error_without_a_third_pass(
     ) -> SingularComputed[tuple[RationalPolynomialIdeal, ...]]:
         nonlocal calls
         calls += 1
+        assert budget == request.resource_budget
         return SingularComputed(duplicated, "4.4.0")
 
     monkeypatch.setattr(_PRODUCER_TARGET, backend)

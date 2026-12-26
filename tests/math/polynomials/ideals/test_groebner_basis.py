@@ -13,12 +13,10 @@ from jacobian._execution import OperationExecutionTimeoutError
 from jacobian.math.polynomials.ideals import _sympy_process, operations
 from jacobian.math.polynomials.ideals._models import (
     EliminationIdealRequest,
-    EliminationIdealResult,
     GroebnerBasisRequest,
     GroebnerBasisResult,
     IdealComputationBudget,
     IdealNormalFormRequest,
-    IdealNormalFormResult,
 )
 from jacobian.math.polynomials.ideals._sympy_process import (
     _ResultLimitExceededError,
@@ -26,10 +24,13 @@ from jacobian.math.polynomials.ideals._sympy_process import (
     _SympyKernelError,
     _SympyKernelTimeoutError,
 )
+from jacobian.math.polynomials.ideals._tools import (
+    _run_elimination,
+    _run_groebner,
+    _run_normal_form,
+)
 from jacobian.math.polynomials.ideals.operations import (
-    elimination_ideal,
     groebner_basis,
-    ideal_normal_form,
     verify_groebner_basis,
     verify_ideal_normal_form,
 )
@@ -38,24 +39,6 @@ from jacobian.math.polynomials.values import (
     RationalPolynomialIdeal,
 )
 from jacobian.process import BoundedProcessResult, run_bounded_process
-
-
-def _run_groebner(request: GroebnerBasisRequest) -> GroebnerBasisResult:
-    return groebner_basis(
-        request.ideal, request.monomial_order, resource_budget=request.resource_budget
-    )
-
-
-def _run_normal_form(request: IdealNormalFormRequest) -> IdealNormalFormResult:
-    return ideal_normal_form(request.ideal, request.polynomial, request.monomial_order)
-
-
-def _run_elimination(request: EliminationIdealRequest) -> EliminationIdealResult:
-    return elimination_ideal(
-        request.ideal,
-        request.eliminated_variables,
-        resource_budget=request.resource_budget,
-    )
 
 
 class _NativeRationalComponents(TypedDict):
@@ -283,10 +266,6 @@ class TestIdealNormalForm:
         assert not verify_ideal_normal_form(forged)
 
 
-class TestEliminationIdeal:
-    """Tests for ``polynomial.ideal.elimination.compute``."""
-
-
 class TestKernelFailures:
     """Operational non-completion establishes no ideal result."""
 
@@ -480,32 +459,24 @@ class TestBoundedResultConstruction:
                     assert all(e <= 32768 for e in term.exponents)
 
     def test_aggregate_basis_terms_enforce_result_budget(self) -> None:
-        """Every reduced-basis polynomial stays under the per-polynomial
-        term limit while their sum crosses the declared exact-result
-        budget; the operation reports LIMIT_EXCEEDED instead of COMPUTED.
-        """
-        from math import comb
-
-        names = ("w", "z", "y", "x", "a", "b")
-
-        def exps(**spec: int) -> tuple[int, ...]:
-            base = [0] * len(names)
-            for name, power in spec.items():
-                base[names.index(name)] = power
-            return tuple(base)
-
-        cascade = _poly(
-            names,
-            (1, 1, exps(x=1)),
-            *[(-comb(11, k), 1, exps(a=11 - k, b=k)) for k in range(12)],
-        )
+        # Lex substitution gives w = X(a)^2 Y(b)^2. The squares have
+        # 37 and 27 consecutive powers, so the three basis sizes are
+        # 1 + 37 * 27, 20 and 15. Only their sum exceeds 1,024.
+        names = ("w", "x", "y", "a", "b")
         gens = (
-            cascade,
-            _poly(names, (1, 1, exps(y=1)), (-1, 1, exps(x=11))),
-            _poly(names, (1, 1, exps(z=1)), (-1, 1, exps(y=5))),
-            _poly(names, (1, 1, exps(w=1)), (-1, 1, exps(y=6))),
+            _poly(names, (1, 1, (1, 0, 0, 0, 0)), (-1, 1, (0, 2, 2, 0, 0))),
+            _poly(
+                names,
+                (1, 1, (0, 1, 0, 0, 0)),
+                *[(-1, 1, (0, 0, 0, k, 0)) for k in range(18, -1, -1)],
+            ),
+            _poly(
+                names,
+                (1, 1, (0, 0, 1, 0, 0)),
+                *[(-1, 1, (0, 0, 0, 0, k)) for k in range(13, -1, -1)],
+            ),
         )
-        with pytest.raises(RuntimeError, match="exact-result limit"):
+        with pytest.raises(RuntimeError, match="1024-term aggregate operation budget"):
             _run_groebner(
                 GroebnerBasisRequest(ideal=_ideal(names, gens), monomial_order="lex")
             )

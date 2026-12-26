@@ -10,21 +10,14 @@ from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.polynomials.ideals._models import (
     IdealSaturationRequest,
-    IdealSaturationResult,
 )
-from jacobian.math.polynomials.ideals.operations import ideal_saturation
+from jacobian.math.polynomials.ideals._tools import _run_saturation
 from jacobian.math.polynomials.values import (
     RationalPolynomial,
     RationalPolynomialIdeal,
     RationalPolynomialTerm,
     SparseRationalPolynomial,
 )
-
-
-def _run_saturation(request: IdealSaturationRequest) -> IdealSaturationResult:
-    return ideal_saturation(
-        request.ideal, request.denominator, resource_budget=request.resource_budget
-    )
 
 
 def _polynomial(

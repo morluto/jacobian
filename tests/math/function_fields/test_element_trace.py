@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from tests.math.function_fields._examples import artin_schreier_field, rational_field
 from tests.math.function_fields._examples import element as _element
 from tests.math.function_fields._examples import evaluate as _evaluate
 from tests.math.function_fields._examples import rational as _rational
@@ -51,34 +52,18 @@ def test_quadratic_trace_matches_sum_over_specialized_conjugates() -> None:
 
 
 def test_trace_of_one_respects_characteristic_dividing_extension_degree() -> None:
-    # y^3+y+x is separable and irreducible over GF(2)(x), with extension degree
-    # 3. The trace of one is 3*1 = 1 in characteristic two.
-    field = FiniteFunctionField(
-        characteristic=2,
-        variable="x",
-        generator="y",
-        defining_polynomial=(
-            _rational(2, (0, 1)),
-            _rational(2, (1,)),
-            _rational(2, (0,)),
-            _rational(2, (1,)),
-        ),
+    # In the separable quadratic extension in characteristic two, Tr(1) = 0.
+    one, zero = _rational(2, (1,)), _rational(2, (0,))
+    assert (
+        function_field_element_trace(
+            _element(artin_schreier_field(), (one, zero))
+        ).trace
+        == zero
     )
-    one = _rational(2, (1,))
-    zero = _rational(2, (0,))
-
-    result = function_field_element_trace(_element(field, (one, zero, zero)))
-
-    assert result.trace == one
 
 
 def test_rational_function_field_trace_is_identity() -> None:
-    field = FiniteFunctionField(
-        characteristic=7,
-        variable="x",
-        generator="y",
-        defining_polynomial=(_rational(7, (1,)),),
-    )
+    field = rational_field(7)
     value = _rational(7, (1, 1), (1, 0, 1))
 
     result = function_field_element_trace(_element(field, (value,)))
@@ -155,10 +140,6 @@ def test_trace_growth_admission_precedes_rational_function_expansion(
 
     field = _quadratic_y_squared_x()
     element = _element(field, (_rational(5, (1,)), _rational(5, (1,))))
-    monkeypatch.setattr(
-        operations, "_preflight_inverse_operand", lambda _element: (field, element)
-    )
-    monkeypatch.setattr(operations, "_admit_field", lambda _field: None)
     monkeypatch.setattr(operations, "MAX_TRACE_WORK", 0)
 
     def unexpected_expansion(*_args: object, **_kwargs: object) -> None:

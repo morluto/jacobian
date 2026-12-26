@@ -84,17 +84,31 @@ def test_addition_rejects_different_field_parents() -> None:
     assert error.value.errors()[0]["type"] == "function_field.element_field_mismatch"
 
 
-def test_growth_admission_precedes_coordinate_addition(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "limit,reason",
+    [
+        (None, "addition_coefficient_growth"),
+        ("MAX_ELEMENT_ADDITION_WORK", "element_addition_work"),
+        ("MAX_ELEMENT_VALUE_BYTES", "element_addition_output"),
+    ],
+)
+def test_admission_precedes_coordinate_addition(
+    monkeypatch: pytest.MonkeyPatch, limit: str | None, reason: str
 ) -> None:
     import jacobian.math.function_fields.operations as operations
 
     field = _rational_field(7)
-    degree_twelve = (0,) * 12 + (1,)
-    left_denominator = (1,) + (0,) * 11 + (1,)
-    right_denominator = (1, 1) + (0,) * 10 + (1,)
-    left = _element(field, (_rational(7, degree_twelve, left_denominator),))
-    right = _element(field, (_rational(7, (1,), right_denominator),))
+    if limit is None:
+        left = _element(
+            field, (_rational(7, (0,) * 12 + (1,), (1,) + (0,) * 11 + (1,)),)
+        )
+        right = _element(field, (_rational(7, (1,), (1, 1) + (0,) * 10 + (1,)),))
+    else:
+        left = _element(field, (_rational(7, (1, 1)),))
+        right = _element(field, (_rational(7, (2, 1)),))
+        monkeypatch.setattr(
+            operations, limit, 0 if limit == "MAX_ELEMENT_ADDITION_WORK" else 1
+        )
 
     def unexpected_addition(*_args: object, **_kwargs: object) -> NoReturn:
         raise AssertionError("admission must run before rational-function addition")
@@ -102,39 +116,6 @@ def test_growth_admission_precedes_coordinate_addition(
     monkeypatch.setattr(operations, "rf_add", unexpected_addition)
     with pytest.raises(OperationResourceAdmissionError) as error:
         function_field_element_add(left, right)
-
     assert (
-        error.value.errors()[0]["type"]
-        == "function_field.addition_coefficient_growth_exceeds_envelope"
-    )
-
-
-def test_work_and_output_admission_precede_coordinate_addition(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import jacobian.math.function_fields.operations as operations
-
-    field = _rational_field(7)
-    left = _element(field, (_rational(7, (1, 1)),))
-    right = _element(field, (_rational(7, (2, 1)),))
-
-    def unexpected_addition(*_args: object, **_kwargs: object) -> NoReturn:
-        raise AssertionError("admission must run before rational-function addition")
-
-    monkeypatch.setattr(operations, "rf_add", unexpected_addition)
-    monkeypatch.setattr(operations, "MAX_ELEMENT_ADDITION_WORK", 0)
-    with pytest.raises(OperationResourceAdmissionError) as work_error:
-        function_field_element_add(left, right)
-    assert (
-        work_error.value.errors()[0]["type"]
-        == "function_field.element_addition_work_exceeds_envelope"
-    )
-
-    monkeypatch.setattr(operations, "MAX_ELEMENT_ADDITION_WORK", 2_000_000)
-    monkeypatch.setattr(operations, "MAX_ELEMENT_VALUE_BYTES", 1)
-    with pytest.raises(OperationResourceAdmissionError) as output_error:
-        function_field_element_add(left, right)
-    assert (
-        output_error.value.errors()[0]["type"]
-        == "function_field.element_addition_output_exceeds_envelope"
+        error.value.errors()[0]["type"] == f"function_field.{reason}_exceeds_envelope"
     )

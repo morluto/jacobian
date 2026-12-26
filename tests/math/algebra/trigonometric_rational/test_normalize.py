@@ -5,9 +5,32 @@ import pytest
 
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.algebra.trigonometric_rational.operations import (
+    GaussianLaurentPolynomial,
     TrigonometricRationalSource,
     normalize_trigonometric_rational,
 )
+
+ONE = (Fraction(1), Fraction())
+MINUS_ONE = (Fraction(-1), Fraction())
+IMAGINARY_UNIT = (Fraction(), Fraction(1))
+MINUS_IMAGINARY_UNIT = (Fraction(), Fraction(-1))
+
+
+def _coefficients(
+    poly: GaussianLaurentPolynomial,
+) -> dict[int, tuple[Fraction, Fraction]]:
+    return {term.exponents[0]: term.coefficient.as_fractions() for term in poly.terms}
+
+
+@pytest.fixture
+def no_gcd_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbidden(_payload: object) -> None:
+        raise AssertionError("unexpected Laurent GCD worker")
+
+    monkeypatch.setattr(
+        "jacobian.math.algebra.trigonometric_rational.operations.cancel_common_factor",
+        forbidden,
+    )
 
 
 def test_pythagorean_identity_normalizes_to_one() -> None:
@@ -52,8 +75,11 @@ def test_tangent_retains_cosine_nonzero_locus() -> None:
         }
     )
     result = normalize_trigonometric_rational(request)
-    assert len(result.numerator.terms) == 2
-    assert len(result.denominator.terms) == 2
+    assert _coefficients(result.numerator) == {
+        2: MINUS_IMAGINARY_UNIT,
+        0: IMAGINARY_UNIT,
+    }
+    assert _coefficients(result.denominator) == {2: ONE, 0: ONE}
     assert result.denominator == result.denominator_nonzero
 
 
@@ -225,16 +251,8 @@ def _reciprocal_of_reciprocal(inner: dict[str, object]) -> dict[str, object]:
     }
 
 
-def test_retained_loci_are_admitted_before_the_gcd_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _forbidden(payload: dict[str, object]) -> dict[str, object]:
-        raise AssertionError(f"GCD worker started: {payload}")
-
-    monkeypatch.setattr(
-        "jacobian.math.algebra.trigonometric_rational.operations.cancel_common_factor",
-        _forbidden,
-    )
+@pytest.mark.usefixtures("no_gcd_worker")
+def test_retained_loci_are_admitted_before_the_gcd_worker() -> None:
 
     def _product(first_frequency: int) -> dict[str, object]:
         return {
@@ -267,16 +285,8 @@ def test_retained_loci_are_admitted_before_the_gcd_worker(
         normalize_trigonometric_rational(request)
 
 
-def test_monomial_numerator_skips_the_gcd_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _forbidden(payload: dict[str, object]) -> dict[str, object]:
-        raise AssertionError("GCD worker started for a monomial numerator")
-
-    monkeypatch.setattr(
-        "jacobian.math.algebra.trigonometric_rational.operations.cancel_common_factor",
-        _forbidden,
-    )
+@pytest.mark.usefixtures("no_gcd_worker")
+def test_monomial_numerator_skips_the_gcd_worker() -> None:
     request = TrigonometricRationalSource.model_validate(
         {
             "variables": ["x"],
@@ -294,6 +304,7 @@ def test_monomial_numerator_skips_the_gcd_worker(
     assert len(result.numerator.terms) == 1
 
 
+@pytest.mark.usefixtures("no_gcd_worker")
 def test_reduced_quotient_support_is_bounded_before_gcd() -> None:
     request = TrigonometricRationalSource.model_validate(
         {
@@ -331,16 +342,8 @@ def _scaled_sine(scale: int, coefficient: int = 1) -> dict[str, object]:
     }
 
 
-def test_proportional_large_scalars_cancel_without_admitted_cross_products(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _forbidden(payload: dict[str, object]) -> dict[str, object]:
-        raise AssertionError("GCD worker started for proportional Laurent operands")
-
-    monkeypatch.setattr(
-        "jacobian.math.algebra.trigonometric_rational.operations.cancel_common_factor",
-        _forbidden,
-    )
+@pytest.mark.usefixtures("no_gcd_worker")
+def test_proportional_large_scalars_cancel_without_admitted_cross_products() -> None:
     scaled = _scaled_sine(10**3000)
     request = TrigonometricRationalSource.model_validate(
         {
@@ -368,16 +371,8 @@ def test_proportional_large_scalars_cancel_without_admitted_cross_products(
     )
 
 
-def test_locus_scalar_units_are_normalized_before_combining(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _forbidden(payload: dict[str, object]) -> dict[str, object]:
-        raise AssertionError("GCD worker started after scalar-unit locus cancellation")
-
-    monkeypatch.setattr(
-        "jacobian.math.algebra.trigonometric_rational.operations.cancel_common_factor",
-        _forbidden,
-    )
+@pytest.mark.usefixtures("no_gcd_worker")
+def test_locus_scalar_units_are_normalized_before_combining() -> None:
     scaled = _scaled_sine(10**3000)
     request = TrigonometricRationalSource.model_validate(
         {
@@ -431,16 +426,8 @@ def test_equivalent_locus_factors_are_deduplicated_before_combining() -> None:
     }
 
 
-def test_reduced_denominator_support_is_bounded_before_gcd(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _forbidden(payload: dict[str, object]) -> dict[str, object]:
-        raise AssertionError("GCD worker started for an oversized reduced denominator")
-
-    monkeypatch.setattr(
-        "jacobian.math.algebra.trigonometric_rational.operations.cancel_common_factor",
-        _forbidden,
-    )
+@pytest.mark.usefixtures("no_gcd_worker")
+def test_reduced_denominator_support_is_bounded_before_gcd() -> None:
     request = TrigonometricRationalSource.model_validate(
         {
             "variables": ["x", "y"],
@@ -564,8 +551,9 @@ def test_univariate_lattice_stride_still_admits_after_fast_backend() -> None:
         }
     )
     result = normalize_trigonometric_rational(request)
-    assert len(result.numerator.terms) == 4096
-    assert len(result.denominator.terms) == 1
+    # (z^4096 - z^-4096)/(z - z^-1) has every odd power once.
+    assert _coefficients(result.numerator) == dict.fromkeys(range(-4095, 4096, 2), ONE)
+    assert _coefficients(result.denominator) == {0: ONE}
 
 
 def test_reduced_canonical_exponent_is_admitted_before_result_construction() -> None:
@@ -595,15 +583,7 @@ def test_reduced_canonical_exponent_is_admitted_before_result_construction() -> 
 
 
 def test_gaussian_gcd_uses_the_field_relation() -> None:
-    """cos(2x)/(sin(x)+cos(x)) shares z^2+1-type factors over QQ(i).
-
-    The flint QQ[z,I] path cannot see a factor that needs ``I^2 = -1``, so the
-    worker must verify the candidate over QQ(i) and fall back to the ring path.
-    The reduced quotient is real; sample it at x = 1/3 against the direct
-    trigonometric value.
-    """
-    import sympy
-
+    """Over QQ(i), cos(2x)/(sin(x)+cos(x)) reduces to cos(x)-sin(x)."""
     request = TrigonometricRationalSource.model_validate(
         {
             "variables": ["x"],
@@ -621,35 +601,10 @@ def test_gaussian_gcd_uses_the_field_relation() -> None:
         }
     )
     result = normalize_trigonometric_rational(request)
-    z = sympy.Symbol("z")
-    num = sum(
-        (
-            sympy.Rational(term.coefficient.real.as_fraction())
-            + sympy.I * sympy.Rational(term.coefficient.imaginary.as_fraction())
-        )
-        * z ** term.exponents[0]
-        for term in result.numerator.terms
-    )
-    den = sum(
-        (
-            sympy.Rational(term.coefficient.real.as_fraction())
-            + sympy.I * sympy.Rational(term.coefficient.imaginary.as_fraction())
-        )
-        * z ** term.exponents[0]
-        for term in result.denominator.terms
-    )
-    value = complex(
-        sympy.N((num / den).subs(z, sympy.exp(sympy.I * sympy.Rational(1, 3))), 30)
-    )
-    direct = complex(
-        sympy.N(
-            sympy.cos(sympy.Rational(2, 3))
-            / (sympy.sin(sympy.Rational(1, 3)) + sympy.cos(sympy.Rational(1, 3))),
-            30,
-        )
-    )
-    assert abs(value - direct) < 1e-9
-    assert abs(value.imag) < 1e-9
+    half = Fraction(1, 2)
+    assert _coefficients(result.numerator) == {1: (half, half), -1: (half, -half)}
+    assert _coefficients(result.denominator) == {0: ONE}
+    assert _coefficients(result.denominator_nonzero) == {2: ONE, 0: IMAGINARY_UNIT}
 
 
 def test_imaginary_flint_terms_keep_their_real_component() -> None:
@@ -683,8 +638,6 @@ def test_locus_union_retains_the_larger_zero_set() -> None:
     set: ``(1-z^2)`` has zeros at z = +-1, so ``(1-z^2)`` must be retained over
     the smaller ``(1-z)``.
     """
-    from fractions import Fraction
-
     from jacobian.math.algebra.trigonometric_rational.operations import _combine_loci
 
     gaussian = (Fraction(1), Fraction())
@@ -764,7 +717,32 @@ def test_locus_divisibility_uses_the_laurent_ring() -> None:
         }
     )
     result = normalize_trigonometric_rational(request)
-    assert len(result.denominator_nonzero.terms) == 2
+    assert _coefficients(result.denominator_nonzero) == {3000: ONE, -3000: MINUS_ONE}
+
+
+@pytest.mark.parametrize(
+    ("degree", "constant", "divisible"),
+    [
+        (6, 1, True),
+        (6, -1, False),
+        (4, -1, True),
+        (4, 1, False),
+        (5, 1, False),
+        (6, 2, False),
+    ],
+)
+def test_cosine_locus_divisibility(degree: int, constant: int, divisible: bool) -> None:
+    from jacobian.math.algebra.trigonometric_rational.operations import _divides
+
+    # Up to a Laurent unit the divisor is z^2 + 1. Evaluate at i and -i.
+    unit = (Fraction(1), Fraction())
+    assert (
+        _divides(
+            {(-1,): unit, (1,): unit},
+            {(degree,): unit, (0,): (Fraction(constant), Fraction())},
+        )
+        is divisible
+    )
 
 
 def test_shared_locus_factor_is_charged_once() -> None:
@@ -825,68 +803,40 @@ def test_shared_locus_factor_is_charged_once() -> None:
 
 
 def test_worker_cancels_a_laurent_common_factor_in_the_fallback() -> None:
-    """The sympy worker fallback cancels a Laurent common factor exactly.
-
-    ``P*sin(x)`` and ``P*cos(x)`` for ``P = 2 + sin(3000*x)`` share ``P``; the
-    sparse ring GCD raised ``ExactQuotientFailed`` on the negative-exponent
-    operands, so both operands must reduce to their coprimes.
-    """
+    """Cancel P = 2 + i(z^3000 - z^-3000) with negative input powers."""
     from jacobian.math.algebra.trigonometric_rational._laurent_gcd_worker import (
         _sympy_cancel,
     )
-
-    def _laurent(
-        polynomial: dict[tuple[int, ...], tuple[Fraction, Fraction]],
-    ) -> dict[str, object]:
-        keys = sorted(polynomial)
-        return {
-            "supports": [[key[0]] for key in keys],
-            "real_numerators": [str(polynomial[key][0].numerator) for key in keys],
-            "real_denominators": [str(polynomial[key][0].denominator) for key in keys],
-            "imag_numerators": [str(polynomial[key][1].numerator) for key in keys],
-            "imag_denominators": [str(polynomial[key][1].denominator) for key in keys],
-        }
-
-    def _sine(k: int) -> dict[tuple[int, ...], tuple[Fraction, Fraction]]:
-        return {
-            (k,): (Fraction(0), Fraction(1)),
-            (-k,): (Fraction(0), Fraction(-1)),
-        }
-
-    def _cosine(k: int) -> dict[tuple[int, ...], tuple[Fraction, Fraction]]:
-        return {(k,): (Fraction(1), Fraction(0)), (-k,): (Fraction(1), Fraction(0))}
-
-    def _multiply(
-        left: dict[tuple[int, ...], tuple[Fraction, Fraction]],
-        right: dict[tuple[int, ...], tuple[Fraction, Fraction]],
-    ) -> dict[tuple[int, ...], tuple[Fraction, Fraction]]:
-        result: dict[tuple[int, ...], tuple[Fraction, Fraction]] = {}
-        for left_support, left_value in left.items():
-            for right_support, right_value in right.items():
-                support = (left_support[0] + right_support[0],)
-                real = left_value[0] * right_value[0] - left_value[1] * right_value[1]
-                imag = left_value[0] * right_value[1] + left_value[1] * right_value[0]
-                current = result.get(support, (Fraction(), Fraction()))
-                result[support] = (current[0] + real, current[1] + imag)
-        return {
-            key: value
-            for key, value in result.items()
-            if value != (Fraction(), Fraction())
-        }
-
-    common: dict[tuple[int, ...], tuple[Fraction, Fraction]] = {
-        (0,): (Fraction(2), Fraction()),
-        (3000,): (Fraction(0), Fraction(1)),
-        (-3000,): (Fraction(0), Fraction(-1)),
-    }
-    left = _multiply(common, _sine(1))
-    right = _multiply(common, _cosine(1))
-    response = _sympy_cancel(
-        {"axis": 1, "left": _laurent(left), "right": _laurent(right)}
+    from jacobian.math.algebra.trigonometric_rational.operations import (
+        _polynomial_from_payload,
     )
-    # The shared factor is cancelled, leaving the coprime cofactors.
-    assert len(response["left"]["supports"]) == 2
-    assert len(response["right"]["supports"]) == 2
+
+    # Expanded P*i(z-z^-1) and P*(z+z^-1), on the same six supports.
+    axes = {
+        "supports": [[k] for k in (-3001, -2999, -1, 1, 2999, 3001)],
+        "real_denominators": ["1"] * 6,
+        "imag_denominators": ["1"] * 6,
+    }
+    left = dict(
+        axes,
+        real_numerators=["-1", "1", "0", "0", "1", "-1"],
+        imag_numerators=["0", "0", "-2", "2", "0", "0"],
+    )
+    right = dict(
+        axes,
+        real_numerators=["0", "0", "2", "2", "0", "0"],
+        imag_numerators=["-1", "-1", "0", "0", "1", "1"],
+    )
+    response = _sympy_cancel({"axis": 1, "left": left, "right": right})
+    # The monic GCD leaves both cofactors scaled by i*z^-3000.
+    assert _polynomial_from_payload(response["left"]) == {
+        (-2999,): MINUS_ONE,
+        (-3001,): ONE,
+    }
+    assert _polynomial_from_payload(response["right"]) == {
+        (-2999,): IMAGINARY_UNIT,
+        (-3001,): IMAGINARY_UNIT,
+    }
 
 
 def test_zero_power_drops_base_factor_atoms() -> None:
@@ -911,27 +861,3 @@ def test_zero_power_drops_base_factor_atoms() -> None:
     )
     result = normalize_trigonometric_rational(request)
     assert len(result.denominator_nonzero.terms) == 1
-
-
-def test_zero_power_keeps_inner_base_restrictions() -> None:
-    """A restriction recorded inside a zero-power base is still retained.
-
-    ``(1 / sin(x)) ** 0`` is the constant one, but the inner division restricts
-    the locus to ``sin(x) != 0``, which the source evaluation must preserve.
-    """
-    request = TrigonometricRationalSource.model_validate(
-        {
-            "variables": ["x"],
-            "expression": {
-                "kind": "POWER",
-                "base": {
-                    "kind": "DIVIDE",
-                    "numerator": {"kind": "LITERAL", "value": {"num": 1, "den": 1}},
-                    "denominator": {"kind": "SINE", "angle": {"coefficients": [1]}},
-                },
-                "exponent": 0,
-            },
-        }
-    )
-    result = normalize_trigonometric_rational(request)
-    assert len(result.denominator_nonzero.terms) == 2

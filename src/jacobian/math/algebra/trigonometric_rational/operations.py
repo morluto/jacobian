@@ -708,17 +708,31 @@ def _divides(candidate: Polynomial, target: Polynomial) -> bool:
     if len(candidate) * len(target) > _MAX_LOCUS_DIVISIBILITY_TERMS:
         return False
     axis = len(next(iter(candidate)))
-    # Test divisibility in the Laurent ring: divide the two exact expressions and
-    # require the quotient to have no negative-exponent terms. Cancelling first
-    # keeps the comparison exact and bounded by the operand sizes.
+    shifted_candidate = _shift_to_zero(candidate, axis)
+    shifted_target = _shift_to_zero(target, axis)
+    if axis == 1:
+        degree = max(shifted_candidate)[0]
+        target_degree = max(shifted_target)[0]
+        if degree > target_degree:
+            return False
+        if len(shifted_candidate) == len(shifted_target) == 2:
+            # Modulo z^d - u, z^(qd+r) = u^q z^r. For sine and cosine
+            # factors u is ±1, so no dense quotient or powers are needed.
+            low = shifted_candidate[(0,)]
+            high = shifted_candidate[(degree,)]
+            if low == high or low == (-high[0], -high[1]):
+                quotient, remainder = divmod(target_degree, degree)
+                if remainder:
+                    return False
+                leading = shifted_target[(target_degree,)]
+                if low == high and quotient % 2:
+                    return shifted_target[(0,)] == leading
+                return shifted_target[(0,)] == (-leading[0], -leading[1])
+
     from sympy import QQ_I, Poly, Symbol, cancel, fraction
     from sympy.polys.polyerrors import CoercionFailed
 
     symbol = Symbol("z0")
-    shifted_candidate = _shift_to_zero(candidate, axis)
-    shifted_target = _shift_to_zero(target, axis)
-    if axis == 1 and max(shifted_candidate) > max(shifted_target):
-        return False
     try:
         candidate_polynomial = _to_sympy_poly(shifted_candidate)
         target_polynomial = _to_sympy_poly(shifted_target)

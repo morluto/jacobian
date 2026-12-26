@@ -87,44 +87,12 @@ def _uses_canonical_container_projection(function: ast.FunctionDef) -> bool:
     )
 
 
-def test_math_before_validators_project_json_arrays_to_canonical_tuples() -> None:
-    """Preflight validators cannot hand raw JSON arrays back to Pydantic.
-
-    ``model_validator(mode="before")`` switches downstream tuple validation
-    to Python semantics.  Each owner therefore projects strict-JSON arrays
-    to its canonical tuple values before returning to Pydantic.
-    """
-
-    source_root = Path(__file__).parents[2] / "src" / "jacobian" / "math"
-    missing: list[str] = []
-    for path in sorted(source_root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        # Before-validators are module-level functions or class methods, so
-        # scanning those two levels avoids walking every statement of every
-        # module in the tree.
-        for owner in tree.body:
-            candidates = (
-                owner.body
-                if isinstance(owner, ast.ClassDef)
-                else [owner]
-                if isinstance(owner, ast.FunctionDef)
-                else ()
-            )
-            for function in candidates:
-                if (
-                    isinstance(function, ast.FunctionDef)
-                    and any(
-                        _is_before_validator(item) for item in function.decorator_list
-                    )
-                    and not _uses_canonical_container_projection(function)
-                ):
-                    missing.append(f"{path.relative_to(source_root)}:{function.lineno}")
-        del tree
-
-    assert not missing, (
-        "mode='before' validators must return an owned projection or call canonicalize_json_containers: "
-        + ", ".join(missing)
-    )
+def _check_projection(
+    function: ast.FunctionDef, module: str, missing: list[str]
+) -> None:
+    """Preflight validators switch downstream tuple validation to Python semantics."""
+    if not _uses_canonical_container_projection(function):
+        missing.append(f"{module}:{function.lineno}")
 
 
 def _declared_aliases(tree: ast.Module) -> dict[str, set[str]]:
@@ -2509,8 +2477,9 @@ class _Tables:
 
     texts: dict[str, str]
     classes: dict[tuple[str, str], _ClassRow]
-    aliases: dict[tuple[str, str], str]
-    imports: dict[tuple[str, str], tuple[str, str]]
+    aliases: dict[str, dict[str, str]]
+    imports: dict[str, dict[str, tuple[str, str]]]
+    missing: list[str]
     validator_sources: dict[tuple[str, str, str], str]
 
 
@@ -2573,7 +2542,11 @@ def _declared_methods(node: ast.ClassDef) -> dict[str, dict[str, object]]:
 
 
 def _declared_validator_sources(
-    text: str, node: ast.ClassDef, module: str, into: dict[tuple[str, str, str], str]
+    text: str,
+    node: ast.ClassDef,
+    module: str,
+    into: dict[tuple[str, str, str], str],
+    missing: list[str],
 ) -> None:
     """Retain before-validator bodies as source so they need no re-parse."""
 
@@ -2581,6 +2554,7 @@ def _declared_validator_sources(
         if isinstance(item, ast.FunctionDef) and any(
             _is_before_validator(decorator) for decorator in item.decorator_list
         ):
+            _check_projection(item, module, missing)
             segment = ast.get_source_segment(text, item)
             if segment is not None:
                 into[(module, node.name, item.name)] = segment
@@ -2620,12 +2594,15 @@ def _build_tables(root: Path) -> _Tables:
     module_set = set(modules)
     texts: dict[str, str] = {}
     classes: dict[tuple[str, str], _ClassRow] = {}
-    aliases: dict[tuple[str, str], str] = {}
-    imports: dict[tuple[str, str], tuple[str, str]] = {}
+    aliases: dict[str, dict[str, str]] = {}
+    imports: dict[str, dict[str, tuple[str, str]]] = {}
+    missing: list[str] = []
     validator_sources: dict[tuple[str, str, str], str] = {}
     for module in modules:
         text = (root / module).read_text(encoding="utf-8")
         texts[module] = text
+        aliases[module] = {}
+        imports[module] = {}
         tree = ast.parse(text)
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
@@ -2642,19 +2619,25 @@ def _build_tables(root: Path) -> _Tables:
                     lineno=node.lineno,
                     max_lengths=_declared_max_length_fields(node),
                 )
-                _declared_validator_sources(text, node, module, validator_sources)
+                _declared_validator_sources(
+                    text, node, module, validator_sources, missing
+                )
+            elif isinstance(node, ast.FunctionDef) and any(
+                _is_before_validator(d) for d in node.decorator_list
+            ):
+                _check_projection(node, module, missing)
             elif isinstance(node, ast.ImportFrom):
                 for alias in node.names:
                     target = _table_import_target(
                         module, node.level, node.module, module_set
                     )
                     if target is not None:
-                        imports[(module, alias.asname or alias.name)] = (
+                        imports[module][alias.asname or alias.name] = (
                             target,
                             alias.name,
                         )
             for declared, source in _module_alias_declarations(node).items():
-                aliases[(module, declared)] = source
+                aliases[module][declared] = source
         del tree
     return _Tables(
         texts=texts,
@@ -2662,36 +2645,23 @@ def _build_tables(root: Path) -> _Tables:
         aliases=aliases,
         imports=imports,
         validator_sources=validator_sources,
+        missing=missing,
     )
 
 
-def _table_scope(
+def _resolve_class(
     module: str,
+    name: str,
     tables: _Tables,
     unique: dict[str, tuple[str, str]],
-    cache: dict[str, dict[str, tuple[str, str]]],
-) -> dict[str, tuple[str, str]]:
-    """Name -> ``(module, name)`` visible in ``module``.
-
-    Globally unique names rank lowest, then explicit imports, then local
-    definitions, mirroring the previous ``unique_classes`` + module scope.
-    """
-
-    if module in cache:
-        return cache[module]
-    classes = tables.classes
-    imports = tables.imports
-    scope: dict[str, tuple[str, str]] = dict(unique)
-    for (owner, alias), (target, original) in imports.items():
-        if owner != module:
-            continue
-        if (target, original) in classes:
-            scope.setdefault(alias, (target, original))
-    for key in classes:
-        if key[0] == module:
-            scope[key[1]] = key
-    cache[module] = scope
-    return scope
+) -> tuple[str, str] | None:
+    """Match the old scope's local override and setdefault for imports."""
+    if (module, name) in tables.classes:
+        return module, name
+    if name in unique:
+        return unique[name]
+    imported = tables.imports[module].get(name)
+    return imported if imported is not None and imported in tables.classes else None
 
 
 def _table_aliases(
@@ -2704,21 +2674,16 @@ def _table_aliases(
     if module in cache:
         return cache[module]
     cache[module] = {}
-    imports = tables.imports
-    declared = tables.aliases
     aliases: dict[str, set[str]] = {}
-    for (owner, alias), (target, original) in imports.items():
-        if owner != module:
-            continue
+    for alias, (target, original) in tables.imports[module].items():
         imported = _table_aliases(target, tables, cache)
         if original in imported:
             aliases[alias] = {
                 _expand_alias(value, imported, frozenset({original}))
                 for value in imported[original]
             }
-    for (owner, name), source in declared.items():
-        if owner == module:
-            aliases[name] = {source}
+    for name, source in tables.aliases[module].items():
+        aliases[name] = {source}
     cache[module] = aliases
     return aliases
 
@@ -2726,10 +2691,8 @@ def _table_aliases(
 def _table_inherited_fields(
     key: tuple[str, str],
     tables: _Tables,
-    scopes: dict[str, dict[str, tuple[str, str]]],
     aliases: dict[str, dict[str, set[str]]],
     unique: dict[str, tuple[str, str]],
-    scope_cache: dict[str, dict[str, tuple[str, str]]],
     raw: bool = False,
     seen: frozenset[str] = frozenset(),
 ) -> dict[str, str]:
@@ -2741,19 +2704,16 @@ def _table_inherited_fields(
     row = tables.classes.get(key)
     if row is None:
         return {}
-    scope = _table_scope(module, tables, unique, scope_cache)
     fields: dict[str, str] = {}
     for base in row.bases:
-        parent = scope.get(base)
+        parent = _resolve_class(module, base, tables, unique)
         if parent is not None:
             fields.update(
                 _table_inherited_fields(
                     parent,
                     tables,
-                    scopes,
                     aliases,
                     unique,
-                    scope_cache,
                     raw,
                     seen | {name},
                 )
@@ -2775,7 +2735,6 @@ def _table_inherited_validators(
     key: tuple[str, str],
     tables: _Tables,
     unique: dict[str, tuple[str, str]],
-    scope_cache: dict[str, dict[str, tuple[str, str]]],
     seen: frozenset[str] = frozenset(),
 ) -> list[tuple[str, str, str]]:
     """``(module, class, method)`` for before-validators Pydantic inherits."""
@@ -2786,15 +2745,12 @@ def _table_inherited_validators(
     row = tables.classes.get(key)
     if row is None:
         return []
-    scope = _table_scope(module, tables, unique, scope_cache)
     methods: dict[str, tuple[str, str, str]] = {}
     for base in reversed(row.bases):
-        parent = scope.get(base)
+        parent = _resolve_class(module, base, tables, unique)
         if parent is None:
             continue
-        for entry in _table_inherited_validators(
-            parent, tables, unique, scope_cache, seen | {name}
-        ):
+        for entry in _table_inherited_validators(parent, tables, unique, seen | {name}):
             methods[entry[2]] = entry
     for method, info in row.methods.items():
         methods.pop(method, None)
@@ -2807,13 +2763,11 @@ def _table_json_shapes(
     key: tuple[str, str],
     tables: _Tables,
     unique: dict[str, tuple[str, str]],
-    scope_cache: dict[str, dict[str, tuple[str, str]]],
     alias_cache: dict[str, dict[str, set[str]]],
 ) -> _ModelShape:
     """Known JSON shapes of declared fields, including nested model fields."""
 
     classes = tables.classes
-    scope = _table_scope(key[0], tables, unique, scope_cache)
     shapes = _ModelShape(
         model_names=frozenset(
             name
@@ -2868,7 +2822,7 @@ def _table_json_shapes(
         }.get(name, name)
         if primitive in {"int", "bool", "str", "float"}:
             return frozenset({primitive})
-        owner = scope.get(name)
+        owner = _resolve_class(key[0], name, tables, unique)
         if owner is not None and name not in seen:
             visit(owner, path + ".", seen | {name})
             return frozenset({"dict"})
@@ -2882,7 +2836,7 @@ def _table_json_shapes(
         for declared, source in row.max_lengths.items():
             shapes.max_lengths[prefix + declared] = source
         for declared, source in _table_inherited_fields(
-            owner, tables, {}, {}, unique, scope_cache, raw=True
+            owner, tables, {}, unique, raw=True
         ).items():
             shapes.types[prefix + declared] = annotation(
                 _resolved_annotation(source, local), prefix + declared, seen
@@ -2895,7 +2849,6 @@ def _table_json_shapes(
 def _table_functions(
     module: str,
     tables: _Tables,
-    texts: dict[str, str],
     cache: dict[str, dict[str, ast.FunctionDef]],
 ) -> dict[str, ast.FunctionDef]:
     """Callable names visible in ``module``; bodies parsed transiently.
@@ -2907,18 +2860,15 @@ def _table_functions(
 
     if module in cache:
         return cache[module]
-    tree = ast.parse(texts[module])
+    tree = ast.parse(tables.texts[module])
     functions = {
         node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)
     }
-    imports = tables.imports
     # Imported top-level functions are a partial scope, never a complete cache entry.
     import_scopes: dict[str, dict[str, ast.FunctionDef]] = {}
-    for (owner, alias), (target, original) in imports.items():
-        if owner != module:
-            continue
+    for alias, (target, original) in tables.imports[module].items():
         if target not in import_scopes:
-            imported_tree = ast.parse(texts[target])
+            imported_tree = ast.parse(tables.texts[target])
             import_scopes[target] = {
                 node.name: node
                 for node in imported_tree.body
@@ -2937,7 +2887,6 @@ def _table_functions(
 def _table_validator(
     entry: tuple[str, str, str],
     tables: _Tables,
-    texts: dict[str, str],
 ) -> ast.FunctionDef:
     """Parse one before-validator from its retained source segment."""
 
@@ -2961,27 +2910,42 @@ def test_before_validators_cover_every_leaf_container_field() -> None:
     """
 
     source_root = Path(__file__).parents[2] / "src" / "jacobian" / "math"
-    violations: list[str] = []
     tables = _build_tables(source_root)
-    texts = tables.texts
+    violations = _leaf_violations(tables)
+    errors = []
+    if tables.missing:
+        errors.append(
+            "mode='before' validators must return an owned projection or call canonicalize_json_containers: "
+            + ", ".join(tables.missing)
+        )
+    if violations:
+        errors.append(
+            "before-validator projections must reach every leaf container field: "
+            + ", ".join(sorted(violations))
+        )
+    assert not errors, "\n".join(errors)
+
+
+def _leaf_violations(tables: _Tables) -> list[str]:
+    violations: list[str] = []
     classes = tables.classes
     counts: dict[str, int] = {}
+    by_module: dict[str, list[tuple[str, str]]] = {}
     first: dict[str, tuple[str, str]] = {}
     for key in classes:
         counts[key[1]] = counts.get(key[1], 0) + 1
         first.setdefault(key[1], key)
+        by_module.setdefault(key[0], []).append(key)
     unique = {name: key for name, key in first.items() if counts[name] == 1}
-    scope_cache: dict[str, dict[str, tuple[str, str]]] = {}
     alias_cache: dict[str, dict[str, set[str]]] = {}
-    for module in sorted({key[0] for key in classes}):
+    for module_keys in by_module.values():
         function_cache: dict[str, dict[str, ast.FunctionDef]] = {}
-        for key in classes:
-            if key[0] != module:
-                continue
-            before = _table_inherited_validators(key, tables, unique, scope_cache)
+        for key in module_keys:
+            module = key[0]
+            before = _table_inherited_validators(key, tables, unique)
             if not before:
                 continue
-            fields = _table_inherited_fields(key, tables, {}, {}, unique, scope_cache)
+            fields = _table_inherited_fields(key, tables, {}, unique)
             leaf_fields = {
                 name
                 for name, annotation in fields.items()
@@ -2989,11 +2953,11 @@ def test_before_validators_cover_every_leaf_container_field() -> None:
             }
             if not leaf_fields:
                 continue
-            shapes = _table_json_shapes(key, tables, unique, scope_cache, alias_cache)
+            shapes = _table_json_shapes(key, tables, unique, alias_cache)
             for entry in before:
-                validator = _table_validator(entry, tables, texts)
+                validator = _table_validator(entry, tables)
                 # Inherited methods retain their defining module globals.
-                functions = _table_functions(entry[0], tables, texts, function_cache)
+                functions = _table_functions(entry[0], tables, function_cache)
                 uncovered = _uncovered_leaf_fields(
                     validator, functions, leaf_fields, shapes
                 )
@@ -3003,11 +2967,7 @@ def test_before_validators_cover_every_leaf_container_field() -> None:
                         f"{key[1]}.{name} is never projected"
                     )
 
-    assert not violations, (
-        "before-validator projections must reach every leaf container field; "
-        "project the payload, derive ownership from cls.model_fields, or name "
-        "the field in reachable projection code: " + ", ".join(sorted(violations))
-    )
+    return violations
 
 
 def _fixture_uncovered(
@@ -4742,7 +4702,6 @@ def validate(cls, data):
 @pytest.mark.parametrize("override", [False, True])
 def test_inherited_validator_helpers_use_defining_module(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     base_projects: bool,
     override: bool,
 ) -> None:
@@ -4782,13 +4741,11 @@ class Child(ImportedBase):
 """,
         encoding="utf-8",
     )
-    tables = _build_tables(tmp_path)
-    monkeypatch.setitem(globals(), "_build_tables", lambda root: tables)
+    violations = _leaf_violations(_build_tables(tmp_path))
     if base_projects != override:
-        test_before_validators_cover_every_leaf_container_field()
+        assert not violations
     else:
-        with pytest.raises(AssertionError, match=r"Child\.entries is never projected"):
-            test_before_validators_cover_every_leaf_container_field()
+        assert any("Child.entries is never projected" in v for v in violations)
 
 
 @pytest.mark.parametrize("base_first", [False, True])
@@ -4823,16 +4780,16 @@ def test_function_scope_cache_retains_imported_validator_helpers(
     cache: dict[str, dict[str, ast.FunctionDef]] = {}
     order = ("base.py", "child.py") if base_first else ("child.py", "base.py")
     for module in order:
-        _table_functions(module, tables, tables.texts, cache)
-    validator = _table_validator(("base.py", "Base", "validate"), tables, tables.texts)
+        _table_functions(module, tables, cache)
+    validator = _table_validator(("base.py", "Base", "validate"), tables)
     uncovered = _uncovered_leaf_fields(
-        validator, _table_functions("base.py", tables, tables.texts, cache), {"entries"}
+        validator, _table_functions("base.py", tables, cache), {"entries"}
     )
     assert uncovered == (set() if projects else {"entries"})
 
 
 def test_inherited_partial_projection_keeps_new_subclass_fields_uncovered(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     (tmp_path / "base.py").write_text(
         "def project(data):\n"
@@ -4849,10 +4806,8 @@ def test_inherited_partial_projection_keeps_new_subclass_fields_uncovered(
         "from base import Base\nclass Child(Base):\n    extra: tuple[int, ...]\n",
         encoding="utf-8",
     )
-    tables = _build_tables(tmp_path)
-    monkeypatch.setitem(globals(), "_build_tables", lambda root: tables)
-    with pytest.raises(AssertionError, match=r"Child\.extra is never projected"):
-        test_before_validators_cover_every_leaf_container_field()
+    violations = _leaf_violations(_build_tables(tmp_path))
+    assert any("Child.extra is never projected" in v for v in violations)
 
 
 def test_returned_owned_projection_with_class_receiver_covers_fields() -> None:

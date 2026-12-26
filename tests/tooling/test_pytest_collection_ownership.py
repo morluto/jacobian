@@ -19,43 +19,6 @@ ORDINARY_OWNERS = frozenset(
 )
 
 
-def _nested_test_functions(path: Path) -> tuple[str, ...]:
-    """Return test definitions pytest cannot collect from ``path``.
-
-    Pytest discovers module-level tests and methods on test classes, but a
-    ``test_*`` definition below another function is inert.  Parsing the syntax
-    lets this ownership check catch that mistake without making collection a
-    prerequisite of each ordinary test lane.
-    """
-
-    try:
-        display_path: str = str(path.relative_to(ROOT))
-    except ValueError:
-        display_path = path.name
-
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    nested: list[str] = []
-
-    class Visitor(ast.NodeVisitor):
-        function_depth = 0
-
-        def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-            if node.name.startswith("test_") and self.function_depth:
-                nested.append(f"{display_path}:{node.lineno}")
-            self.function_depth += 1
-            self.generic_visit(node)
-            self.function_depth -= 1
-
-        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-            self._visit_function(node)
-
-        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-            self._visit_function(node)
-
-    Visitor().visit(tree)
-    return tuple(nested)
-
-
 def _configured_testpaths() -> tuple[PurePosixPath, ...]:
     with (ROOT / "pyproject.toml").open("rb") as project_file:
         project = tomllib.load(project_file)
@@ -97,31 +60,8 @@ def test_default_testpaths_do_not_overlap_each_other() -> None:
     )
 
 
-def test_test_functions_are_not_nested_under_functions() -> None:
-    violations = tuple(
-        location
-        for path in sorted((ROOT / "tests").rglob("*.py"))
-        for location in _nested_test_functions(path)
-    )
-
-    assert violations == ()
-
-
-def test_nested_test_function_check_rejects_an_uncollected_definition(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "test_example.py"
-    path.write_text(
-        "def helper() -> None:\n"
-        "    def test_never_collected() -> None:\n"
-        "        pass\n",
-        encoding="utf-8",
-    )
-
-    assert _nested_test_functions(path) == ("test_example.py:2",)
-
-
-def _product_boundary_imports(path: Path) -> tuple[int, ...]:
+def _ownership_violations(tree: ast.Module, *, math: bool) -> list[str]:
+    """Find uncollectable tests and imports that boot the product in the math lane."""
     forbidden = (
         # `jacobian.catalog.builtins` walks every owner-local `._tools` module
         # and compiles the whole declaration set, so importing it is exactly
@@ -132,30 +72,49 @@ def _product_boundary_imports(path: Path) -> tuple[int, ...]:
         "jacobian.dispatch",
         "jacobian.mcp",
     )
-    violations: list[int] = []
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            modules = tuple(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module is not None:
-            modules = (
-                node.module,
-                *(f"{node.module}.{alias.name}" for alias in node.names),
-            )
-        else:
-            continue
-        if any(module.startswith(forbidden) for module in modules):
-            violations.append(node.lineno)
-    return tuple(violations)
+    violations: list[str] = []
+
+    def visit(node: ast.AST, nested: bool) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if nested and node.name.startswith("test_"):
+                violations.append(f"{node.lineno}: nested test")
+            nested = True
+        if math and isinstance(node, (ast.Import, ast.ImportFrom)):
+            if isinstance(node, ast.Import):
+                modules = tuple(alias.name for alias in node.names)
+            elif node.module is not None:
+                modules = (
+                    node.module,
+                    *(f"{node.module}.{alias.name}" for alias in node.names),
+                )
+            else:
+                return
+            if any(module.startswith(forbidden) for module in modules):
+                violations.append(f"{node.lineno}: product import")
+        # Neither an import statement nor a function definition can be inside
+        # an expression. Keep exception handlers and match cases in the walk.
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, ast.expr):
+                visit(child, nested)
+
+    visit(tree, False)
+    return violations
 
 
 def test_math_tests_do_not_boot_complete_product_boundaries() -> None:
-    violations = [
-        f"{path.relative_to(ROOT)}:{line}"
-        for path in sorted((ROOT / "tests/math").rglob("*.py"))
-        for line in _product_boundary_imports(path)
-    ]
+    """Check math imports and uncollectable nested tests across all lanes in one pass."""
+    violations = []
+    for path in sorted((ROOT / "tests").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        math = path.is_relative_to(ROOT / "tests/math")
+        for detail in _ownership_violations(tree, math=math):
+            violations.append(f"{path.relative_to(ROOT)}:{detail}")
     assert violations == []
+
+
+def test_nested_test_function_check_rejects_an_uncollected_definition() -> None:
+    tree = ast.parse("def helper():\n    def test_never_collected(): pass")
+    assert _ownership_violations(tree, math=False) == ["2: nested test"]
 
 
 @pytest.mark.parametrize(
@@ -173,12 +132,10 @@ def test_math_tests_do_not_boot_complete_product_boundaries() -> None:
         "from jacobian import mcp",
     ],
 )
-def test_product_boundary_check_rejects_all_import_forms(
-    tmp_path: Path, statement: str
-) -> None:
-    path = tmp_path / "test_example.py"
-    path.write_text(statement + "\n", encoding="utf-8")
-    assert _product_boundary_imports(path) == (1,)
+def test_product_boundary_check_rejects_all_import_forms(statement: str) -> None:
+    assert _ownership_violations(ast.parse(statement), math=True) == [
+        "1: product import"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -190,8 +147,6 @@ def test_product_boundary_check_rejects_all_import_forms(
     ],
 )
 def test_product_boundary_check_allows_contract_and_kernel_imports(
-    tmp_path: Path, statement: str
+    statement: str,
 ) -> None:
-    path = tmp_path / "test_example.py"
-    path.write_text(statement + "\n", encoding="utf-8")
-    assert _product_boundary_imports(path) == ()
+    assert _ownership_violations(ast.parse(statement), math=True) == []

@@ -41,14 +41,16 @@ def _oracle(
         ):
             continue
         if flat not in stabilizers:
-            logicals.append((sum(value != 0 for value in local), local))
+            logicals.append((sum(value != 0 for value in local), flat))
     minimum = min(weight for weight, _ in logicals)
-    return minimum, {local for weight, local in logicals if weight == minimum}
+    return minimum, {flat for weight, flat in logicals if weight == minimum}
 
 
 @pytest.mark.parametrize(
     ("n", "checks"),
     (
+        # XXXX and ZZZZ detect every weight-one error, with XXII logical.
+        (4, ((1, 1, 1, 1, 0, 0, 0, 0), (0, 0, 0, 0, 1, 1, 1, 1))),
         (2, ((1, 0, 1, 0),)),
         (2, ((1, 0, 1, 1),)),
         (3, ((1, 0, 0, 1, 0, 0), (0, 1, 0, 0, 1, 0))),
@@ -71,12 +73,8 @@ def test_general_distance_matches_independent_pauli_oracle(
     assert result.distance == distance
     assert result.representative is not None
     representative = result.representative
-    encoded = tuple(
-        x + 2 * z
-        for x, z in zip(representative.x_bits, representative.z_bits, strict=True)
-    )
-    assert sum(v != 0 for v in encoded) == distance
-    assert encoded in oracle_minima
+    assert representative.qubit_register == register
+    assert (*representative.x_bits, *representative.z_bits) in oracle_minima
 
 
 def test_stabilizer_distance_k_zero_has_no_distance() -> None:

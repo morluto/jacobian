@@ -5,13 +5,14 @@ from itertools import product
 import pytest
 from pydantic_core import PydanticCustomError
 
-from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.catalog.models import MathTools, OperationDomainValidationError
 from jacobian.math.quantum import (
     CheckSpaceValue,
     PhaseFreeQubitPauli,
     QubitRegister,
     StabilizerErrorCoset,
     stabilizer_error_coset,
+    stabilizer_syndrome,
 )
 from jacobian.math.quantum._models import StabilizerErrorCosetRequest
 from jacobian.math.quantum._tools import TOOLS
@@ -26,34 +27,15 @@ def test_canonical_coset_matches_exhaustive_span_and_is_unique() -> None:
     register = QubitRegister(qubit_ids=("q0", "q1"))
     zz = _pauli(register, (0, 0, 1, 1))
     checks = CheckSpaceValue(register=register, basis=(zz,))
-    errors = tuple(_pauli(register, bits) for bits in product((0, 1), repeat=4))
-    span = {(0, 0, 0, 0), (0, 0, 1, 1)}
-    values: dict[tuple[int, ...], set[tuple[int, ...]]] = {}
-    for error in errors:
+    for x0, x1, z0, z1 in product((0, 1), repeat=4):
+        error = _pauli(register, (x0, x1, z0, z1))
         coset = stabilizer_error_coset(checks, error)
-        reduced = (*coset.representative.x_bits, *coset.representative.z_bits)
-        source = (*error.x_bits, *error.z_bits)
-        assert tuple((a + b) % 2 for a, b in zip(source, reduced, strict=True)) in span
-        values.setdefault(reduced, set()).add(source)
+        # Adding ZZ clears the first Z coordinate and flips the other.
+        assert coset.check_space == checks
+        assert coset.representative == _pauli(register, (x0, x1, 0, z0 ^ z1))
         assert (
             StabilizerErrorCoset.model_validate(coset.model_dump(mode="json")) == coset
         )
-    assert len(values) == 8
-    for sources in values.values():
-        assert len(sources) == 2
-
-
-def test_coset_is_not_syndrome_classification() -> None:
-    register = QubitRegister(qubit_ids=("q0", "q1"))
-    checks = CheckSpaceValue(
-        register=register,
-        basis=(_pauli(register, (0, 0, 1, 1)),),
-    )
-    x0 = _pauli(register, (1, 0, 0, 0))
-    x1 = _pauli(register, (0, 1, 0, 0))
-    first = stabilizer_error_coset(checks, x0)
-    second = stabilizer_error_coset(checks, x1)
-    assert first != second
 
 
 def test_coset_rejects_nonisotropic_space_and_foreign_register() -> None:
@@ -140,11 +122,21 @@ def test_coset_rejects_model_constructed_check_spaces() -> None:
             stabilizer_error_coset(check_space, error)
 
 
-def test_catalog_publishes_coset_operation() -> None:
+def test_catalog_distinguishes_same_syndrome_errors() -> None:
+    tools: MathTools = TOOLS
     operation = next(
         tool
-        for tool in TOOLS
+        for tool in tools
         if tool.operation_id == "quantum.stabilizer.error_coset.compute"
     )
     assert operation.request_type is StabilizerErrorCosetRequest
     assert operation.result_type is StabilizerErrorCoset
+    register = QubitRegister(qubit_ids=("q0", "q1"))
+    checks = CheckSpaceValue(register=register, basis=(_pauli(register, (0, 0, 1, 1)),))
+    for bits in ((1, 0, 0, 0), (0, 1, 0, 0)):
+        error = _pauli(register, bits)
+        assert stabilizer_syndrome(checks, error).syndrome == (1,)
+        request = StabilizerErrorCosetRequest(check_space=checks, error=error)
+        assert operation.run(request) == StabilizerErrorCoset(
+            check_space=checks, representative=error
+        )

@@ -1,24 +1,22 @@
 from __future__ import annotations
 
 import json
-from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 from fractions import Fraction
 from itertools import combinations, product
 from math import sin
-from threading import Event
 from time import monotonic
 from typing import Any
 
 import pytest
-from flint import ctx
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 from tests.fixtures.accounting import assert_charged_work_parity
-from tests.math.analysis._analysis_support import analysis_validation_error
+from tests.math.analysis._analysis_support import (
+    analysis_validation_error,
+    assert_precision_isolated,
+)
 
 from jacobian._execution import OperationExecutionTimeoutError, request_execution
-from jacobian._flint import flint_workprec
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.analysis._adaptive_range_enclosure import (
     MAX_ADAPTIVE_RANGE_DYADIC_EXPONENT,
@@ -143,8 +141,9 @@ def _enclosed_leaves(
     return tuple(leaf for leaf in result.leaves if isinstance(leaf, AdaptiveRangeLeaf))
 
 
-def test_quadratic_target_met_reconstructs_the_complete_four_leaf_cover() -> None:
-    result = _run(
+@pytest.fixture(scope="module")
+def quadratic_cover() -> AdaptiveRangeEnclosureResult:
+    return _run(
         _quadratic(),
         (("x", Fraction(0), Fraction(1)),),
         target_width=Fraction(7, 16),
@@ -152,6 +151,12 @@ def test_quadratic_target_met_reconstructs_the_complete_four_leaf_cover() -> Non
         max_depth=2,
         max_evaluations=7,
     )
+
+
+def test_quadratic_target_met_reconstructs_the_complete_four_leaf_cover(
+    quadratic_cover: AdaptiveRangeEnclosureResult,
+) -> None:
+    result = quadratic_cover
 
     assert isinstance(result.disposition, AdaptiveRangeTargetMet)
     assert tuple(leaf.path for leaf in result.leaves) == (
@@ -190,15 +195,10 @@ def test_quadratic_target_met_reconstructs_the_complete_four_leaf_cover() -> Non
     assert result.evaluations_used == 7
 
 
-def test_each_returned_leaf_box_composes_with_the_existing_box_operation() -> None:
-    result = _run(
-        _quadratic(),
-        (("x", Fraction(0), Fraction(1)),),
-        target_width=Fraction(7, 16),
-        max_leaves=4,
-        max_depth=2,
-        max_evaluations=7,
-    )
+def test_each_returned_leaf_box_composes_with_the_existing_box_operation(
+    quadratic_cover: AdaptiveRangeEnclosureResult,
+) -> None:
+    result = quadratic_cover
 
     for leaf in _enclosed_leaves(result):
         replay = _box_expression_enclosure(
@@ -280,7 +280,7 @@ def test_dependency_expression_never_loses_zero() -> None:
 def test_leaf_and_coordinate_ties_follow_path_then_source_axis_order() -> None:
     sum_xy = {"op": "add", "children": [_var("x"), _var("y")]}
     result = _run(
-        {"op": "sub", "children": [sum_xy, deepcopy(sum_xy)]},
+        {"op": "sub", "children": [sum_xy, sum_xy]},
         (
             ("x", Fraction(0), Fraction(1)),
             ("y", Fraction(0), Fraction(1)),
@@ -474,7 +474,8 @@ def test_source_domain_failure_is_request_rejection(
     assert caught.value.errors()[0]["type"] == "analysis.adaptive_range.domain_unproven"
 
 
-def test_arb_domain_uncertainty_is_a_typed_leaf_nonconclusion() -> None:
+@pytest.fixture(scope="module")
+def unproven_cover() -> AdaptiveRangeEnclosureResult:
     expression = {
         "op": "log",
         "children": [
@@ -485,7 +486,7 @@ def test_arb_domain_uncertainty_is_a_typed_leaf_nonconclusion() -> None:
         ],
     }
 
-    result = _run(
+    return _run(
         expression,
         (("x", Fraction(0), Fraction(1)),),
         target_width=Fraction(100),
@@ -495,6 +496,12 @@ def test_arb_domain_uncertainty_is_a_typed_leaf_nonconclusion() -> None:
         max_depth=8,
         max_evaluations=1,
     )
+
+
+def test_arb_domain_uncertainty_is_a_typed_leaf_nonconclusion(
+    unproven_cover: AdaptiveRangeEnclosureResult,
+) -> None:
+    result = unproven_cover
 
     assert isinstance(result.disposition, AdaptiveRangeDomainUnproven)
     assert result.disposition.reason == "MAX_LEAVES"
@@ -889,7 +896,9 @@ def test_derived_midpoint_box_round_trips_into_fixed_box_consumer() -> None:
     assert consumed.upper.as_fraction() >= Fraction(1, 2 * q)
 
 
-def test_concurrent_adaptive_operations_isolate_32_and_512_bit_precision() -> None:
+def test_concurrent_adaptive_operations_isolate_32_and_512_bit_precision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     expression = {"op": "exp", "children": [_const(1)]}
     low_request = _request(
         expression,
@@ -904,39 +913,15 @@ def test_concurrent_adaptive_operations_isolate_32_and_512_bit_precision() -> No
     high_request = low_request.model_copy(
         update={"precision_bits": 512, "maximum_precision_bits": 512}
     )
-    expected_low = _compute_adaptive_range_enclosure(low_request)
-    expected_high = _compute_adaptive_range_enclosure(high_request)
-    original_precision = ctx.prec
-    holder_entered = Event()
-    high_attempting = Event()
-    high_finished = Event()
+    from jacobian.math.analysis import _adaptive_range_enclosure as adaptive
 
-    def low_worker() -> AdaptiveRangeEnclosureResult:
-        with flint_workprec(32):
-            holder_entered.set()
-            assert high_attempting.wait(timeout=1)
-            assert not high_finished.wait(timeout=0.25)
-            assert ctx.prec == 32
-            return _compute_adaptive_range_enclosure(low_request)
-
-    def high_worker() -> AdaptiveRangeEnclosureResult:
-        assert holder_entered.wait(timeout=1)
-        high_attempting.set()
-        try:
-            return _compute_adaptive_range_enclosure(high_request)
-        finally:
-            high_finished.set()
-
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        low_future = workers.submit(low_worker)
-        high_future = workers.submit(high_worker)
-        low = low_future.result(timeout=2)
-        high = high_future.result(timeout=2)
-
-    assert low == expected_low
-    assert high == expected_high
+    low, high = assert_precision_isolated(
+        monkeypatch,
+        adaptive,
+        lambda: _compute_adaptive_range_enclosure(low_request),
+        lambda: _compute_adaptive_range_enclosure(high_request),
+    )
     assert _result_enclosure(low) != _result_enclosure(high)
-    assert ctx.prec == original_precision
 
 
 def test_admission_charge_covers_every_real_leaf_evaluation(
@@ -973,22 +958,17 @@ def test_admission_charge_covers_every_real_leaf_evaluation(
     assert calls == result.evaluations_used == 7
 
 
-def test_round_trip_rejects_forged_partition_path_structure() -> None:
-    result = _run(
-        _quadratic(),
-        (("x", Fraction(0), Fraction(1)),),
-        target_width=Fraction(7, 16),
-        max_leaves=4,
-        max_depth=2,
-        max_evaluations=7,
-    )
+def test_round_trip_rejects_forged_partition_path_structure(
+    quadratic_cover: AdaptiveRangeEnclosureResult,
+) -> None:
+    result = quadratic_cover
     assert (
         AdaptiveRangeEnclosureResult.model_validate_json(
             result.model_dump_json(), strict=True
         )
         == result
     )
-    payload = deepcopy(result.model_dump(mode="json"))
+    payload = result.model_dump(mode="json")
     payload["leaves"][0]["path"] = [0, 1]
 
     with pytest.raises(ValidationError):
@@ -1047,16 +1027,11 @@ def test_partition_paths_match_exact_binary_cell_coverage() -> None:
                     AdaptiveRangeEnclosureResult.model_validate_json(encoded)
 
 
-def test_result_deserialization_does_not_reconstruct_partition_boxes() -> None:
-    result = _run(
-        _quadratic(),
-        (("x", Fraction(0), Fraction(1)),),
-        target_width=Fraction(7, 16),
-        max_leaves=4,
-        max_depth=2,
-        max_evaluations=7,
-    )
-    payload = deepcopy(result.model_dump(mode="json"))
+def test_result_deserialization_does_not_reconstruct_partition_boxes(
+    quadratic_cover: AdaptiveRangeEnclosureResult,
+) -> None:
+    result = quadratic_cover
+    payload = result.model_dump(mode="json")
     payload["leaves"][0]["box"]["intervals"][0]["upper"] = _q(1, 3)
 
     parsed = AdaptiveRangeEnclosureResult.model_validate_json(json.dumps(payload))
@@ -1103,15 +1078,10 @@ def test_adaptive_receipt_counts_precision_steps_and_binary_splits(budget: int) 
             )
 
 
-def test_result_preflights_authored_leaf_endpoints_before_fraction_work() -> None:
-    result = _run(
-        _quadratic(),
-        (("x", Fraction(0), Fraction(1)),),
-        target_width=Fraction(7, 16),
-        max_leaves=4,
-        max_depth=2,
-        max_evaluations=7,
-    )
+def test_result_preflights_authored_leaf_endpoints_before_fraction_work(
+    quadratic_cover: AdaptiveRangeEnclosureResult,
+) -> None:
+    result = quadratic_cover
     payload = result.model_dump(mode="json")
     payload["leaves"][0]["box"]["intervals"][0]["upper"] = {
         "num": "9" * (MAX_RATIONAL_BOX_ENDPOINT_DIGITS + 1),
@@ -1123,15 +1093,10 @@ def test_result_preflights_authored_leaf_endpoints_before_fraction_work() -> Non
     assert error.value.errors()[0]["type"] == "analysis.invariant"
 
 
-def test_result_structurally_bounds_authored_dyadic_exponents() -> None:
-    result = _run(
-        _quadratic(),
-        (("x", Fraction(0), Fraction(1)),),
-        target_width=Fraction(7, 16),
-        max_leaves=4,
-        max_depth=2,
-        max_evaluations=7,
-    )
+def test_result_structurally_bounds_authored_dyadic_exponents(
+    quadratic_cover: AdaptiveRangeEnclosureResult,
+) -> None:
+    result = quadratic_cover
     payload = result.model_dump(mode="json")
     payload["leaves"][0]["enclosure"]["lower"]["exponent"] = (
         MAX_ADAPTIVE_RANGE_DYADIC_EXPONENT + 1
@@ -1142,18 +1107,12 @@ def test_result_structurally_bounds_authored_dyadic_exponents() -> None:
 
 
 def test_result_deserialization_does_not_replay_computed_math(
+    quadratic_cover: AdaptiveRangeEnclosureResult,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import jacobian.math.analysis._adaptive_range_enclosure as adaptive
 
-    result = _run(
-        _quadratic(),
-        (("x", Fraction(0), Fraction(1)),),
-        target_width=Fraction(7, 16),
-        max_leaves=4,
-        max_depth=2,
-        max_evaluations=7,
-    )
+    result = quadratic_cover
 
     def replayed(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("computed mathematics was replayed during deserialization")
@@ -1169,26 +1128,10 @@ def test_result_deserialization_does_not_replay_computed_math(
     assert parsed == result
 
 
-def test_domain_unproven_result_cannot_carry_a_global_enclosure() -> None:
-    expression = {
-        "op": "log",
-        "children": [
-            {
-                "op": "add",
-                "children": [_var("x"), _const(1, 10**127)],
-            }
-        ],
-    }
-    result = _run(
-        expression,
-        (("x", Fraction(0), Fraction(1)),),
-        target_width=Fraction(100),
-        precision_bits=32,
-        maximum_precision_bits=32,
-        max_leaves=1,
-        max_depth=8,
-        max_evaluations=1,
-    )
+def test_domain_unproven_result_cannot_carry_a_global_enclosure(
+    unproven_cover: AdaptiveRangeEnclosureResult,
+) -> None:
+    result = unproven_cover
     payload = result.model_dump(mode="json")
     payload["enclosure"] = {
         "lower": {"mantissa": "0", "exponent": 0},
@@ -1199,26 +1142,10 @@ def test_domain_unproven_result_cannot_carry_a_global_enclosure() -> None:
         AdaptiveRangeEnclosureResult.model_validate_json(json.dumps(payload))
 
 
-def test_domain_failure_evidence_is_bound_to_the_source_expression_node() -> None:
-    expression = {
-        "op": "log",
-        "children": [
-            {
-                "op": "add",
-                "children": [_var("x"), _const(1, 10**127)],
-            }
-        ],
-    }
-    result = _run(
-        expression,
-        (("x", Fraction(0), Fraction(1)),),
-        target_width=Fraction(100),
-        precision_bits=32,
-        maximum_precision_bits=32,
-        max_leaves=1,
-        max_depth=8,
-        max_evaluations=1,
-    )
+def test_domain_failure_evidence_is_bound_to_the_source_expression_node(
+    unproven_cover: AdaptiveRangeEnclosureResult,
+) -> None:
+    result = unproven_cover
     payload = result.model_dump(mode="json")
     payload["leaves"][0]["domain_failure"]["node_path"] = [0]
 
@@ -1272,54 +1199,33 @@ def test_derived_box_endpoint_envelope_is_schema_visible_to_producer_and_consume
         assert endpoint_bound in intervals["description"]
 
 
-def test_result_schema_and_parser_reject_contradictory_outcome_shapes() -> None:
-    concluded = _run(
-        _quadratic(),
-        (("x", Fraction(0), Fraction(1)),),
-        target_width=Fraction(7, 16),
-        max_leaves=4,
-        max_depth=2,
-        max_evaluations=7,
-    )
-    uncertain = _run(
-        {
-            "op": "log",
-            "children": [
-                {
-                    "op": "add",
-                    "children": [_var("x"), _const(1, 10**127)],
-                }
-            ],
-        },
-        (("x", Fraction(0), Fraction(1)),),
-        target_width=Fraction(100),
-        precision_bits=32,
-        maximum_precision_bits=32,
-        max_leaves=1,
-        max_depth=8,
-        max_evaluations=1,
-    )
-    concluded_payload = json.loads(concluded.model_dump_json())
-    uncertain_payload = json.loads(uncertain.model_dump_json())
+def test_result_schema_and_parser_reject_contradictory_outcome_shapes(
+    quadratic_cover: AdaptiveRangeEnclosureResult,
+    unproven_cover: AdaptiveRangeEnclosureResult,
+) -> None:
+    concluded = quadratic_cover
+    uncertain = unproven_cover
+    concluded_payload = concluded.model_dump(mode="json")
+    uncertain_payload = uncertain.model_dump(mode="json")
     schema = AdaptiveRangeEnclosureResult.model_json_schema()
     Draft202012Validator.check_schema(schema)
     validator = Draft202012Validator(schema)
     assert not list(validator.iter_errors(concluded_payload))
     assert not list(validator.iter_errors(uncertain_payload))
 
-    concluded_without_enclosure = deepcopy(concluded_payload)
+    concluded_without_enclosure = concluded_payload.copy()
     concluded_without_enclosure["enclosure"] = None
-    domain_missing_enclosure = deepcopy(uncertain_payload)
+    domain_missing_enclosure = uncertain_payload.copy()
     domain_missing_enclosure.pop("enclosure")
-    domain_with_enclosure = deepcopy(uncertain_payload)
+    domain_with_enclosure = uncertain_payload.copy()
     domain_with_enclosure["enclosure"] = concluded_payload["enclosure"]
-    domain_without_uncertain_leaf = deepcopy(concluded_payload)
+    domain_without_uncertain_leaf = concluded_payload.copy()
     domain_without_uncertain_leaf["enclosure"] = None
     domain_without_uncertain_leaf["disposition"] = {
         "status": "DOMAIN_UNPROVEN",
         "reason": "MAX_LEAVES",
     }
-    concluded_with_uncertain_leaf = deepcopy(uncertain_payload)
+    concluded_with_uncertain_leaf = uncertain_payload.copy()
     concluded_with_uncertain_leaf["enclosure"] = concluded_payload["enclosure"]
     concluded_with_uncertain_leaf["disposition"] = {"status": "TARGET_MET"}
 
@@ -1334,14 +1240,14 @@ def test_result_schema_and_parser_reject_contradictory_outcome_shapes() -> None:
         with pytest.raises(ValidationError):
             AdaptiveRangeEnclosureResult.model_validate_json(json.dumps(forged))
 
-    target_contradiction = deepcopy(concluded_payload)
+    target_contradiction = concluded_payload.copy()
     target_contradiction["target_width"] = {"num": "1", "den": "1000000"}
     with pytest.raises(ValidationError, match="TARGET_MET"):
         AdaptiveRangeEnclosureResult.model_validate_json(
             json.dumps(target_contradiction)
         )
 
-    budget_contradiction = deepcopy(concluded_payload)
+    budget_contradiction = concluded_payload.copy()
     budget_contradiction["disposition"] = {
         "status": "BUDGET_EXHAUSTED",
         "reason": "MAX_LEAVES",

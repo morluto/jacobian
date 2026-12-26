@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 from fractions import Fraction
 from itertools import pairwise
 from threading import Event
@@ -12,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 from tests.fixtures.accounting import assert_charged_work_parity
+from tests.math.analysis._analysis_support import assert_precision_isolated
 
 from jacobian._execution import (
     OperationExecutionCancelledError,
@@ -171,7 +170,7 @@ def _balanced_sum_expression(depth: int) -> dict[str, Any]:
     if depth == 0:
         return _var()
     child = _balanced_sum_expression(depth - 1)
-    return {"op": "add", "children": [child, deepcopy(child)]}
+    return {"op": "add", "children": [child, child]}
 
 
 def test_constant_one_has_the_exact_integral_singleton() -> None:
@@ -608,82 +607,23 @@ def test_request_precision_overrides_the_ambient_arb_context() -> None:
 def test_concurrent_precision_requests_do_not_overlap_the_arb_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from flint import ctx
+    from jacobian.math.analysis import _definite_integral_enclosure as integral
 
-    import jacobian.math.analysis._definite_integral_enclosure as integral
-
-    ambient_precision = ctx.prec
-    expression = {"op": "exp", "children": [_var()]}
     low_request = _request(
-        expression,
+        {"op": "exp", "children": [_const(1)]},
         precision_bits=32,
         target_mantissa=0,
         target_exponent=0,
         max_leaves=1,
     )
-    high_request = _request(
-        expression,
-        precision_bits=512,
-        target_mantissa=0,
-        target_exponent=0,
-        max_leaves=1,
+    high_request = low_request.model_copy(update={"precision_bits": 512})
+    low, high = assert_precision_isolated(
+        monkeypatch,
+        integral,
+        lambda: _compute_definite_integral_enclosure(low_request),
+        lambda: _compute_definite_integral_enclosure(high_request),
     )
-    expected_low = _compute_definite_integral_enclosure(low_request)
-    expected_high = _compute_definite_integral_enclosure(high_request)
-    assert expected_low != expected_high
-
-    low_evaluating = Event()
-    high_attempting = Event()
-    high_evaluating = Event()
-    low_checked_context = Event()
-    high_finished = Event()
-    observations: dict[str, int | bool] = {}
-    original_evaluate = _evaluate_box_expression
-
-    def observe_real_evaluation(*args: Any, **kwargs: Any) -> Any:
-        if not low_evaluating.is_set():
-            observations["low_entered_precision"] = ctx.prec
-            low_evaluating.set()
-            assert high_attempting.wait(timeout=1)
-            observations["contexts_overlapped"] = high_evaluating.wait(timeout=0.25)
-            observations["low_precision_during_high_attempt"] = ctx.prec
-            low_checked_context.set()
-            if observations["contexts_overlapped"]:
-                assert high_finished.wait(timeout=1)
-        else:
-            observations["high_entered_precision"] = ctx.prec
-            high_evaluating.set()
-            assert low_checked_context.wait(timeout=1)
-        return original_evaluate(*args, **kwargs)
-
-    monkeypatch.setattr(integral, "_evaluate_box_expression", observe_real_evaluation)
-
-    def run_high_precision() -> DefiniteIntegralEnclosureResult:
-        assert low_evaluating.wait(timeout=1)
-        high_attempting.set()
-        try:
-            return _compute_definite_integral_enclosure(high_request)
-        finally:
-            high_finished.set()
-
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        low_future = workers.submit(
-            _compute_definite_integral_enclosure,
-            low_request,
-        )
-        high_future = workers.submit(run_high_precision)
-        low_result = low_future.result(timeout=3)
-        high_result = high_future.result(timeout=3)
-
-    assert low_result == expected_low
-    assert high_result == expected_high
-    assert ctx.prec == ambient_precision
-    assert observations == {
-        "low_entered_precision": 32,
-        "contexts_overlapped": False,
-        "low_precision_during_high_attempt": 32,
-        "high_entered_precision": 512,
-    }
+    assert low.outcome != high.outcome
 
 
 def test_result_round_trips_through_public_json() -> None:
@@ -693,10 +633,7 @@ def test_result_round_trips_through_public_json() -> None:
         == result
     )
 
-
-def test_structural_validation_rejects_an_invalid_partition_path() -> None:
-    result = _run(_var(), max_leaves=4)
-    payload = deepcopy(result.model_dump(mode="json"))
+    payload = result.model_dump(mode="json")
     payload["outcome"]["leaves"][0]["path"] = []
 
     with pytest.raises(ValidationError):
@@ -714,7 +651,7 @@ def test_decoded_integral_binds_contributions_sum_and_target(sign: int) -> None:
     assert _validate_json(DefiniteIntegralEnclosureResult, payload) == result
     zero = {"mantissa": "0", "exponent": 0}
     for field in ("contribution", "sum"):
-        forged = deepcopy(payload)
+        forged = result.model_dump(mode="json")
         if field == "contribution":
             forged["outcome"]["leaves"][0]["contribution"] = {
                 "lower": zero,
@@ -725,17 +662,19 @@ def test_decoded_integral_binds_contributions_sum_and_target(sign: int) -> None:
         with pytest.raises(ValidationError):
             _validate_json(DefiniteIntegralEnclosureResult, forged)
 
+
+def test_integral_status_must_agree_with_target() -> None:
     unfinished = _run(_var(), target_mantissa=0, target_exponent=0, max_leaves=2)
     forged = unfinished.model_dump(mode="json")
     assert forged["outcome"]["status"] == "BUDGET_EXHAUSTED"
     forged["outcome"]["status"] = "TARGET_MET"
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="target width"):
         _validate_json(DefiniteIntegralEnclosureResult, forged)
 
 
 def test_result_rejects_a_leaf_deeper_than_the_requested_budget() -> None:
     result = _run(_var(), target_mantissa=0, target_exponent=0, max_leaves=3)
-    payload = deepcopy(result.model_dump(mode="json"))
+    payload = result.model_dump(mode="json")
     payload["outcome"]["leaves"][0]["path"] = [0, 0, 0]
 
     with pytest.raises(ValidationError, match="requested partition-depth"):
@@ -748,7 +687,7 @@ def test_domain_unproven_result_cannot_smuggle_a_global_enclosure() -> None:
         lower=Fraction(-1),
         max_leaves=2,
     )
-    payload = deepcopy(result.model_dump(mode="json"))
+    payload = result.model_dump(mode="json")
     payload["outcome"]["enclosure"] = {
         "lower": {"mantissa": "0", "exponent": 0},
         "upper": {"mantissa": "0", "exponent": 0},
@@ -765,7 +704,7 @@ def test_domain_failure_evidence_is_bound_to_the_expression_node() -> None:
         lower=Fraction(-1),
         max_leaves=1,
     )
-    payload = deepcopy(result.model_dump(mode="json"))
+    payload = result.model_dump(mode="json")
     leaf = payload["outcome"]["leaves"][0]
     leaf["domain_failure"] = {
         "node_path": [],

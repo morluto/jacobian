@@ -6,42 +6,27 @@ from pathlib import Path
 from tools.check_wheel_contents import wheel_content_failures
 
 
-def _source(root: Path, relative: str) -> None:
-    path = root / "src" / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("", encoding="utf-8")
-
-
-def _wheel(path: Path, members: tuple[str, ...]) -> None:
-    with zipfile.ZipFile(path, "w") as archive:
-        for member in members:
-            archive.writestr(member, "")
-
-
-def test_wheel_matches_installed_source_modules(tmp_path: Path) -> None:
-    _source(tmp_path, "jacobian/__init__.py")
-    _source(tmp_path, "jacobian/math/__init__.py")
+def test_wheel_source_parity_and_forbidden_modules(tmp_path: Path) -> None:
+    package = tmp_path / "src/jacobian"
+    (package / "math").mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "math/__init__.py").touch()
     wheel = tmp_path / "jacobian.whl"
-    _wheel(wheel, ("jacobian/__init__.py", "jacobian/math/__init__.py"))
 
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("jacobian/__init__.py", "")
+        archive.writestr("jacobian/math/__init__.py", "")
     assert wheel_content_failures(tmp_path, wheel) == ()
 
-
-def test_wheel_rejects_missing_and_repository_only_modules(tmp_path: Path) -> None:
-    _source(tmp_path, "jacobian/__init__.py")
-    _source(tmp_path, "jacobian/math/__init__.py")
-    wheel = tmp_path / "jacobian.whl"
-    _wheel(
-        wheel,
-        (
-            "jacobian/__init__.py",
-            "jacobian/contracts/value.py",
-            "deploy/smoke.py",
-            "benchmarks/tooling/telemetry.py",
-        ),
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("jacobian/__init__.py", "")
+        archive.writestr("jacobian/contracts/value.py", "")
+        archive.writestr("deploy/smoke.py", "")
+        archive.writestr("benchmarks/tooling/telemetry.py", "")
+    assert wheel_content_failures(tmp_path, wheel) == (
+        "wheel is missing installed module: jacobian/math/__init__.py",
+        "wheel contains unexpected module: jacobian/contracts/value.py",
+        "wheel contains repository-only tooling: benchmarks/tooling/telemetry.py",
+        "wheel contains repository-only tooling: deploy/smoke.py",
+        "wheel contains retired runtime path: jacobian/contracts/value.py",
     )
-
-    failures = wheel_content_failures(tmp_path, wheel)
-    assert "wheel is missing installed module: jacobian/math/__init__.py" in failures
-    assert any("retired runtime path" in failure for failure in failures)
-    assert sum("repository-only tooling" in failure for failure in failures) == 2

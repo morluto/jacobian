@@ -6,7 +6,11 @@ import json
 from fractions import Fraction
 from typing import Any
 
+from tests.support.rationals import rational_payload as q
+
 from jacobian.canonical import encode_strict_json
+from jacobian.catalog.catalog import Catalog
+from jacobian.dispatch import invoke_operation
 from jacobian.math.geometry.polytopes._models import PolytopeVolumeRequest
 from jacobian.math.geometry.polytopes._tools import (
     TOOLS,
@@ -43,26 +47,14 @@ def _canonical_json(value: Any) -> Any:
 
 
 def test_matrix_product_value_composes_into_determinant_request() -> None:
+    left = {"entries": [[q(1), q(2)], [q(3), q(4)]]}
+    identity = {"entries": [[q(1), q(0)], [q(0), q(1)]]}
     product = compute_product(
         RationalMatrixProductRequest.model_validate_json(
-            json.dumps(
-                {
-                    "left": {
-                        "entries": [
-                            [{"num": "1", "den": "1"}, {"num": "2", "den": "1"}],
-                            [{"num": "3", "den": "1"}, {"num": "4", "den": "1"}],
-                        ]
-                    },
-                    "right": {
-                        "entries": [
-                            [{"num": "1", "den": "1"}, {"num": "0", "den": "1"}],
-                            [{"num": "0", "den": "1"}, {"num": "1", "den": "1"}],
-                        ]
-                    },
-                }
-            )
+            encode_strict_json({"left": left, "right": identity})
         )
     )
+    assert product.product.model_dump(mode="json")["entries"] == left["entries"]
 
     determinant_request = MatrixDeterminantRequest.model_validate_json(
         json.dumps({"matrix": _canonical_json(product.product)})
@@ -91,19 +83,11 @@ def test_support_polytope_value_composes_into_volume_request() -> None:
 
 
 def test_formal_series_value_composes_into_truncation_request() -> None:
+    terms = [{"coefficient": q(i + 1), "exponents": [i]} for i in (2, 1, 0)]
     producer_request = SeriesFromPolynomialRequest.model_validate_json(
-        json.dumps(
+        encode_strict_json(
             {
-                "polynomial": {
-                    "variables": ["x"],
-                    "polynomial": {
-                        "terms": [
-                            {"coefficient": {"num": "3", "den": "1"}, "exponents": [2]},
-                            {"coefficient": {"num": "2", "den": "1"}, "exponents": [1]},
-                            {"coefficient": {"num": "1", "den": "1"}, "exponents": [0]},
-                        ]
-                    },
-                },
+                "polynomial": {"variables": ["x"], "polynomial": {"terms": terms}},
                 "truncation_order": 3,
             }
         )
@@ -150,13 +134,13 @@ def test_tree_automaton_value_composes_into_count_request() -> None:
 
 
 def test_matrix_polynomial_producers_compose_without_coefficient_rewriting() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
     catalog = Catalog.open()
+    # Two identical blocks have the same minimal polynomial as one block,
+    # while their characteristic polynomial is its square.
     matrix = {
         "entries": [
-            [{"num": str(v), "den": "1"} for v in row] for row in [[1, 2], [3, 4]]
+            [q(x) for x in row]
+            for row in ((1, 2, 0, 0), (3, 4, 0, 0), (0, 0, 1, 2), (0, 0, 3, 4))
         ]
     }
     characteristic = invoke_operation(
@@ -166,20 +150,19 @@ def test_matrix_polynomial_producers_compose_without_coefficient_rewriting() -> 
         "matrix.minimal_polynomial.compute", {"matrix": matrix}, catalog
     ).output
     assert characteristic["polynomial"] == minimal["characteristic_polynomial"]
+    assert minimal["minimal_polynomial"]["polynomial"]["terms"] == [
+        {"coefficient": q(c), "exponents": [i]} for i, c in [(2, 1), (1, -5), (0, -2)]
+    ]
     for polynomial in [characteristic["polynomial"], minimal["minimal_polynomial"]]:
         output = invoke_operation(
             "matrix.polynomial.evaluate.compute",
             {"matrix": matrix, "polynomial": json.loads(json.dumps(polynomial))},
             catalog,
         ).output
-        assert all(
-            value["num"] == "0" for row in output["value"]["entries"] for value in row
-        )
+        assert output["value"]["entries"] == [[q(0)] * 4] * 4
 
 
 def test_prime_field_matrix_coordinate_maps_retain_presentation_and_axes() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
     from jacobian.math.finite_fields import Axis, AxisBoundMatrix, finite_field
     from jacobian.math.matrices.finite_fields import PrimeFieldMatrix
     from jacobian.math.matrices.finite_fields.presentations import (
@@ -187,7 +170,7 @@ def test_prime_field_matrix_coordinate_maps_retain_presentation_and_axes() -> No
         prime_matrix_coordinates,
     )
 
-    matrix = PrimeFieldMatrix(prime=2, entries=((1, 1), (1, 1)), columns=2)
+    matrix = PrimeFieldMatrix(prime=2, entries=((1, 0), (1, 0)), columns=2)
     presented = bind_prime_matrix(
         matrix,
         finite_field(2, (0, 1)),
@@ -214,9 +197,6 @@ def test_prime_field_matrix_coordinate_maps_retain_presentation_and_axes() -> No
 
 
 def test_smith_producers_share_the_same_normal_form_value() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
     catalog = Catalog.open()
     entries = [["2", "4"], ["0", "6"]]
     plain = invoke_operation(
@@ -238,9 +218,6 @@ def test_smith_producers_share_the_same_normal_form_value() -> None:
 
 
 def test_rational_factor_sturm_and_isolation_share_the_same_polynomial() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
     catalog = Catalog.open()
     polynomial = {
         "variables": ["z"],
@@ -260,16 +237,14 @@ def test_rational_factor_sturm_and_isolation_share_the_same_polynomial() -> None
         "polynomial.sturm_chain.compute", {"polynomial": factor}, catalog
     ).output["chain"]
     assert chain[0] == factor
-    for value in [factor, chain[0]]:
-        isolated = invoke_operation(
-            "polynomial.roots.isolate", {"polynomial": value}, catalog
-        ).output
-        assert isolated["source_polynomial"] == value
-        assert len(isolated["roots"]) == 1
-        interval = isolated["roots"][0]["isolating_interval"]
-        endpoints = [
-            Fraction(int(endpoint["num"]), int(endpoint["den"]))
-            for endpoint in interval
-        ]
-        assert endpoints[0] <= Fraction(-1, 2) <= endpoints[1]
-        assert isolated["roots"][0]["algebraic_value"]["polynomial"] == ["2", "1"]
+    isolated = invoke_operation(
+        "polynomial.roots.isolate", {"polynomial": chain[0]}, catalog
+    ).output
+    assert isolated["source_polynomial"] == factor
+    assert len(isolated["roots"]) == 1
+    interval = isolated["roots"][0]["isolating_interval"]
+    endpoints = [
+        Fraction(int(endpoint["num"]), int(endpoint["den"])) for endpoint in interval
+    ]
+    assert endpoints[0] <= Fraction(-1, 2) <= endpoints[1]
+    assert isolated["roots"][0]["algebraic_value"]["polynomial"] == ["2", "1"]

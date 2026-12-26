@@ -47,8 +47,8 @@ def solve() -> Solve:
 def _substitute(
     patch: pytest.MonkeyPatch, reply: BoundedProcessResult, value: object
 ) -> None:
-    altered = replace(reply, stdout=encode_worker_result_frame(value))
-    patch.setattr(_independence_z3, "run_bounded_process", lambda *a, **kw: altered)
+    frame = replace(reply, stdout=encode_worker_result_frame(value))
+    patch.setattr(_independence_z3, "run_bounded_process", lambda *_, **_kw: frame)
 
 
 @pytest.mark.parametrize("genuine_optimum", [True, False])

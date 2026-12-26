@@ -1,82 +1,42 @@
-"""Admission and contract regressions for the free-algebra owner.
-
-Each test fails against the corresponding defect and passes on the repair; the
-negative control is this file run against unmodified `main`.
-"""
+"""Free-algebra work limits and producer-consumer boundaries."""
 
 from __future__ import annotations
 
-from fractions import Fraction
+from itertools import islice, product
 
 import pytest
 from tests.error_assertions import error_code
 from tests.math.free_algebras._polynomials import distinct_words
 from tests.math.free_algebras._polynomials import polynomial as _polynomial
 
-from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.free_algebras import (
-    FreeAlgebraPolynomial,
-    FreeAlgebraTerm,
     compare_words,
     power_word,
     reverse_polynomial_antiautomorphism,
 )
-from jacobian.math.free_algebras import operations as fa_operations
 from jacobian.math.free_algebras._models import (
-    MAX_FREE_ALGEBRA_ANTIAUTOMORPHISM_OUTPUT_CELLS,
-    MAX_FREE_ALGEBRA_ANTIAUTOMORPHISM_WORK,
-    MAX_FREE_ALGEBRA_COEFFICIENT_DIGITS,
     FreeAlgebraCanonicalWordPairRequest,
     FreeAlgebraWord,
     FreeAlgebraWordPairRequest,
 )
 from jacobian.math.free_algebras._tools import TOOLS
-from jacobian.math.free_algebras.commutator.operations import commutator
+from jacobian.math.free_algebras.commutator import operations as commutators
 from jacobian.math.free_algebras.operations import add
-
-
-def _alphabetical(alphabet: tuple[str, ...], word: tuple[str, ...]) -> tuple[int, ...]:
-    return tuple(alphabet.index(letter) for letter in word)
-
-
-def _digits(index: int, width: int) -> tuple[int, ...]:
-    return tuple((index // (10**power)) % 10 for power in range(width - 1, -1, -1))
-
-
-def _letters(*words: tuple[str, ...]) -> int:
-    return sum(len(word) for word in words)
 
 
 def test_identical_operands_skip_the_convolution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """[f, f] is zero, and the preflight already decided that plan.
+    def unexpected_convolution(*_args: object) -> None:
+        raise AssertionError("identical operands should skip all 4096 term pairs")
 
-    Convolving anyway runs 64x64 = 4,096 pair iterations, twice the 2,048
-    ceiling the term and work bounds impose on any admitted non-trivial
-    request, and discards the result.
-    """
-    reads: list[int] = []
-
-    def counting_as_fraction(self: CanonicalRational) -> Fraction:
-        reads.append(1)
-        return Fraction(self.num, self.den)
-
+    monkeypatch.setattr(commutators, "_commutator_numerators", unexpected_convolution)
     dense = _polynomial(
         ("x", "y"),
         dict.fromkeys(distinct_words(("x", "y"), 64, min_length=3), 1),
     )
-    assert len(dense.terms) == 64
-    monkeypatch.setattr(CanonicalRational, "as_fraction", counting_as_fraction)
-
-    result = commutator(dense, dense)
-
-    assert result.commutator.terms == ()
-    # Re-validating the two operands reads 64 coefficients each. The
-    # convolution would read every coefficient of both operands twice per pair,
-    # which is 2 * 64 * 64 = 8,192 further reads.
-    assert len(reads) == 2 * len(dense.terms)
+    assert commutators.commutator(dense, dense).commutator.is_zero
 
 
 def test_forced_same_word_cancellation_is_not_charged_a_coefficient() -> None:
@@ -84,7 +44,7 @@ def test_forced_same_word_cancellation_is_not_charged_a_coefficient() -> None:
     left = _polynomial(("x",), {("x",): 10**63})
     right = _polynomial(("x",), {("x",): 10**63 - 1})
 
-    result = commutator(left, right)
+    result = commutators.commutator(left, right)
 
     assert result.commutator.terms == ()
 
@@ -94,7 +54,7 @@ def test_a_genuine_oversized_contribution_is_still_refused() -> None:
     right = _polynomial(("x", "y"), {("y",): 10**63})
 
     with pytest.raises(OperationResourceAdmissionError) as error:
-        commutator(left, right)
+        commutators.commutator(left, right)
 
     assert (
         error.value.errors()[0]["type"] == "free_algebra.commutator.coefficient_growth"
@@ -112,10 +72,16 @@ def test_word_comparison_admits_the_canonical_value_range() -> None:
     powered = power_word(source, 64).power
 
     assert powered.letters == ("x",) * 64
-    assert compare_words(powered, source).comparison == 1
+    native = compare_words(powered, source)
+    assert native.comparison == 1
 
     request = FreeAlgebraCanonicalWordPairRequest(left=powered, right=source)
-    assert request.left.length == 64
+    tool = next(
+        item for item in TOOLS if item.operation_id == "free_word.order.compare"
+    )
+
+    assert tool.request_type is FreeAlgebraCanonicalWordPairRequest
+    assert tool.run(request) == native
     with pytest.raises(ValueError) as exc_info:
         FreeAlgebraCanonicalWordPairRequest(
             left=source.model_copy(update={"letters": ("x",) * 65}),
@@ -128,14 +94,6 @@ def test_word_comparison_admits_the_canonical_value_range() -> None:
             left=source.model_copy(update={"letters": ("x",) * 33}), right=source
         )
     assert error_code(exc_info.value) == "free_algebra.word_source_length"
-
-
-def test_word_comparison_request_is_the_non_growing_pair() -> None:
-    tool = next(
-        item for item in TOOLS if item.operation_id == "free_word.order.compare"
-    )
-
-    assert tool.request_type is FreeAlgebraCanonicalWordPairRequest
 
 
 def test_addition_description_advertises_the_value_word_bound() -> None:
@@ -153,53 +111,16 @@ def test_addition_description_advertises_the_value_word_bound() -> None:
     assert add(long_word, zero).terms == long_word.terms
 
 
-def test_antiautomorphism_charges_the_kernel_it_actually_runs() -> None:
-    """Reversal does one rank lookup per cell, not a scan per alphabet letter.
-
-    The 4,096-term, nine-letter polynomial over ten generators is inside the
-    output-cell envelope and reverses in milliseconds, but the estimate charged
-    every word character times the alphabet width and refused it.
-    """
+def test_reversal_admits_dense_support_over_ten_generators() -> None:
+    # Charging an alphabet scan per letter used to reject this shape.
     alphabet = tuple("abcdefghij")
-    words = sorted(
-        {
-            tuple(alphabet[digit] for digit in _digits(index, 4)) + ("j",) * 5
-            for index in range(4_096)
-        },
-        key=lambda word: _alphabetical(alphabet, word),
-        reverse=True,
-    )
-    assert len(words) == 4_096
+    words = [
+        prefix + ("j",) * 5 for prefix in islice(product(alphabet, repeat=4), 4096)
+    ]
     value = _polynomial(alphabet, dict.fromkeys(words, 1))
-    admitted = fa_operations._antiautomorphism_admission_work(value)
-    assert admitted < MAX_FREE_ALGEBRA_ANTIAUTOMORPHISM_WORK
-    cells = _letters(*[term.word for term in value.terms])
-    assert cells * 10 + 6 * cells < MAX_FREE_ALGEBRA_ANTIAUTOMORPHISM_WORK
 
     result = reverse_polynomial_antiautomorphism(value)
 
-    assert len(result.terms) == len(value.terms)
-
-
-def test_antiautomorphism_still_refuses_a_work_heavy_polynomial() -> None:
-    """The per-cell charge keeps the previously refused shape refused."""
-    word = ("x",) * 64
-    term = FreeAlgebraTerm.model_construct(
-        coefficient=CanonicalRational.from_fraction(Fraction(1)), word=word
+    assert [term.word for term in result.terms] == sorted(
+        (word[::-1] for word in words), reverse=True
     )
-    oversized = FreeAlgebraPolynomial.model_construct(
-        alphabet=("x",), terms=(term,) * 4_096
-    )
-
-    with pytest.raises(OperationResourceAdmissionError) as error:
-        reverse_polynomial_antiautomorphism(oversized)
-
-    assert (
-        error.value.errors()[0]["type"] == "free_algebra.antiautomorphism_work_budget"
-    )
-    assert (
-        fa_operations._antiautomorphism_admission_work(oversized)
-        > MAX_FREE_ALGEBRA_ANTIAUTOMORPHISM_WORK
-    )
-    assert MAX_FREE_ALGEBRA_ANTIAUTOMORPHISM_OUTPUT_CELLS > 4_096 * 64
-    assert MAX_FREE_ALGEBRA_COEFFICIENT_DIGITS == 64

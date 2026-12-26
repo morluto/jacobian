@@ -21,25 +21,20 @@ def _r(num: int, den: int = 1) -> dict[str, str]:
     return {"num": str(num), "den": str(den)}
 
 
-def _wire_matrix(matrix: list[list[dict[str, str]]]) -> dict[str, object]:
-    return {"domain": "QQ", "entries": matrix}
-
-
 def _request(
-    *, epsilon: tuple[int, int] = (1, 100), max_steps: int = 8
+    matrix: list[list[dict[str, str]]] | None = None,
+    *,
+    epsilon: tuple[int, int] = (1, 100),
+    max_steps: int = 8,
 ) -> MixingTimeRequest:
-    return MixingTimeRequest.model_validate_json(
-        json.dumps(
-            {
-                "matrix": {
-                    "domain": "QQ",
-                    "entries": [[_r(1, 2), _r(1, 2)], [_r(1, 4), _r(3, 4)]],
-                },
-                "epsilon": _r(*epsilon),
-                "max_steps": max_steps,
-            }
-        )
-    )
+    if matrix is None:
+        matrix = [[_r(1, 2), _r(1, 2)], [_r(1, 4), _r(3, 4)]]
+    payload = {
+        "matrix": {"domain": "QQ", "entries": matrix},
+        "epsilon": _r(*epsilon),
+        "max_steps": max_steps,
+    }
+    return MixingTimeRequest.model_validate_json(json.dumps(payload))
 
 
 @pytest.mark.parametrize(
@@ -58,22 +53,19 @@ def test_two_state_mixing_obeys_the_closed_form_threshold(
     def wire(value: Fraction) -> dict[str, str]:
         return _r(value.numerator, value.denominator)
 
-    matrix = _wire_matrix([[wire(1 - a), wire(a)], [wire(b), wire(1 - b)]])
+    matrix = [[wire(1 - a), wire(a)], [wire(b), wire(1 - b)]]
     rho = abs(1 - a - b)
     initial = max(a, b) / (a + b)
     distances = [initial * rho**step for step in range(6)]
     for bound in (1, 3, 5):
         for epsilon in {Fraction(1), Fraction(1, 100), *(d for d in distances if d)}:
-            request = MixingTimeRequest.model_validate_json(
-                json.dumps(
-                    {
-                        "matrix": matrix,
-                        "epsilon": wire(epsilon),
-                        "max_steps": bound,
-                    }
-                )
+            request = _request(
+                matrix,
+                epsilon=(epsilon.numerator, epsilon.denominator),
+                max_steps=bound,
             )
             result = compute_mixing_time(request)
+            assert result.epsilon == request.epsilon and result.max_steps == bound
             first = next(
                 (
                     i
@@ -135,20 +127,9 @@ def test_three_state_lazy_complete_chain_matches_closed_form_distances() -> None
     # P = (I + J/3)/2 has stationary uniform distribution and contracts every
     # zero-sum row vector by 1/2. Starting from a point mass, TV distance is
     # therefore (2/3) * 2^-t, independently of the matrix backend.
-    request = MixingTimeRequest.model_validate_json(
-        json.dumps(
-            {
-                "matrix": _wire_matrix(
-                    [
-                        [_r(2, 3), _r(1, 6), _r(1, 6)],
-                        [_r(1, 6), _r(2, 3), _r(1, 6)],
-                        [_r(1, 6), _r(1, 6), _r(2, 3)],
-                    ]
-                ),
-                "epsilon": _r(1, 20),
-                "max_steps": 8,
-            }
-        )
+    request = _request(
+        [[_r(2, 3) if i == j else _r(1, 6) for j in range(3)] for i in range(3)],
+        epsilon=(1, 20),
     )
     result = compute_mixing_time(request)
     assert result.mixing_time == 4
@@ -233,53 +214,33 @@ def test_supplied_stationary_height_follows_the_chain(digits: int) -> None:
     )
 
 
-def test_closed_singletons_skip_unused_power_growth_admission() -> None:
-    size = 32
-    request = MixingTimeRequest.model_validate_json(
-        json.dumps(
-            {
-                "matrix": _wire_matrix(
-                    [[_r(int(i == j)) for j in range(size)] for i in range(size)]
-                ),
-                "epsilon": _r(1, 2),
-                "max_steps": 256,
-            }
-        )
-    )
-    result = compute_mixing_time(request)
-    assert result.status == "NOT_ERGODIC"
-    assert result.steps_examined == 0
+def _identity(size: int) -> list[list[dict[str, str]]]:
+    return [[_r(int(i == j)) for j in range(size)] for i in range(size)]
 
 
 @pytest.mark.parametrize(
-    "matrix", [[[_r(0), _r(1)], [_r(1), _r(0)]], [[_r(1), _r(0)], [_r(0), _r(1)]]]
+    ("matrix", "epsilon", "steps"),
+    [
+        ([[_r(0), _r(1)], [_r(1), _r(0)]], (1, 10), 4),
+        (_identity(2), (1, 10), 4),
+        # A 32-state identity would exceed the power budget if a search ran.
+        (_identity(32), (1, 2), 256),
+    ],
+    ids=["periodic", "reducible", "skip-height-check"],
 )
-def test_nonergodic_chains_return_typed_outcome(
-    matrix: list[list[dict[str, str]]],
+def test_nonergodic_chains_skip_search(
+    matrix: list[list[dict[str, str]]], epsilon: tuple[int, int], steps: int
 ) -> None:
-    request = MixingTimeRequest.model_validate_json(
-        json.dumps(
-            {"matrix": _wire_matrix(matrix), "epsilon": _r(1, 10), "max_steps": 4}
-        )
-    )
-    assert compute_mixing_time(request).status == "NOT_ERGODIC"
+    request = _request(matrix, epsilon=epsilon, max_steps=steps)
+    result = compute_mixing_time(request)
+    assert result.status == "NOT_ERGODIC"
+    assert result.steps_examined == 0
+    assert result.max_total_variation_distance is None and result.mixing_time is None
+    assert result.epsilon == request.epsilon and result.max_steps == steps
 
 
 def test_search_bounds_reject_before_exact_matrix_powers() -> None:
-    request = MixingTimeRequest.model_validate_json(
-        json.dumps(
-            {
-                "matrix": {
-                    "domain": "QQ",
-                    "entries": [
-                        [_r(1 if i == j else 0) for j in range(33)] for i in range(33)
-                    ],
-                },
-                "epsilon": _r(1, 10),
-                "max_steps": 4,
-            }
-        )
-    )
+    request = _request(_identity(33), epsilon=(1, 10), max_steps=4)
     with pytest.raises(OperationDomainValidationError) as error:
         compute_mixing_time(request)
     assert error.value.errors()[0]["type"] == "markov_chain.transition_matrix_dimension"
@@ -302,15 +263,7 @@ def test_search_rejects_a_rational_height_that_cannot_fit_the_result() -> None:
         ]
         for row in range(8)
     ]
-    request = MixingTimeRequest.model_validate_json(
-        json.dumps(
-            {
-                "matrix": _wire_matrix(matrix),
-                "epsilon": _r(1, 10),
-                "max_steps": 256,
-            }
-        )
-    )
+    request = _request(matrix, epsilon=(1, 10), max_steps=256)
     with pytest.raises(OperationDomainValidationError) as error:
         compute_mixing_time(request)
     assert (

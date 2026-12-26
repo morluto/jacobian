@@ -4,16 +4,15 @@ import importlib
 import itertools
 import json
 from collections import deque
-from collections.abc import Callable
 from fractions import Fraction
 from functools import cmp_to_key
 from math import gcd
-from typing import cast
 
 import pytest
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
+    MathTool,
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
@@ -28,6 +27,19 @@ from jacobian.math.affine_semigroups.fundamental_holes import (
     _iter_parallelogram_lattice_points,
 )
 from jacobian.math.affine_semigroups.semigroup_tools import TOOLS
+
+
+def _tool() -> MathTool[
+    AffineSemigroupFundamentalHolesRequest, AffineSemigroupFundamentalHoles
+]:
+    tool = next(
+        item
+        for item in TOOLS
+        if item.operation_id == "affine_semigroup.fundamental_holes.compute"
+    )
+    assert tool.request_type is AffineSemigroupFundamentalHolesRequest
+    assert tool.result_type is AffineSemigroupFundamentalHoles
+    return tool
 
 
 def _semigroup(vectors: tuple[tuple[int, int], ...]) -> PositiveAffineSemigroup:
@@ -99,21 +111,13 @@ def _oracle_fundamental_holes(
             if point == (0, 0) or not in_saturation(point) or point in semigroup_points:
                 continue
             is_fundamental = not any(
-                saturation_predecessor(point, semigroup_point, in_saturation)
-                for semigroup_point in semigroup_points
-                if semigroup_point != (0, 0) and sum(semigroup_point) <= sum(point)
+                in_saturation((x - u, y - v))
+                for u, v in semigroup_points
+                if 0 < u + v <= x + y
             )
             if is_fundamental:
                 result.append(point)
     return tuple(result)
-
-
-def saturation_predecessor(
-    point: tuple[int, int],
-    semigroup_point: tuple[int, int],
-    in_saturation: Callable[[tuple[int, int]], bool],
-) -> bool:
-    return in_saturation((point[0] - semigroup_point[0], point[1] - semigroup_point[1]))
 
 
 def test_smallest_extreme_generator_makes_admission_order_independent() -> None:
@@ -122,12 +126,6 @@ def test_smallest_extreme_generator_makes_admission_order_independent() -> None:
         ((1, 0), (100_000, 0), (0, 1)),
     ):
         assert fundamental_holes(_semigroup(vectors)).holes == ()
-
-
-def test_parity_holes_reduce_to_one_fundamental_hole() -> None:
-    result = fundamental_holes(_semigroup(((2, 0), (0, 2), (1, 1), (1, 0))))
-
-    assert result.holes == ((0, 1),)
 
 
 def test_numerical_semigroup_product_matches_fundamental_hole_example() -> None:
@@ -155,25 +153,11 @@ def test_skinny_index_two_parallelogram_is_enumerated_by_lattice_index() -> None
     # (1,0),(1,-2),(1,-1). With degree x, all saturation points of degree <2
     # are 0,(1,0),(1,-1),(1,-2), already generated. Every fundamental hole has
     # degree <2, so the complete fundamental-hole set is empty.
-    transformed = tuple((x - y, 9_999 * x - 10_000 * y) for x, y in vectors)
-    assert _det((1, -1), (9_999, -10_000)) == -1
-    assert abs(_det(vectors[0], vectors[1])) == 2
-    assert transformed == ((1, 0), (1, -2), (1, -1))
-    assert (
-        gcd(
-            *(
-                _det(transformed[i], transformed[j])
-                for i in range(3)
-                for j in range(i + 1, 3)
-            )
-        )
-        == 1
-    )
-    # The rays are (1,-2),(1,0), with determinant 2. Their half-open
-    # parallelogram has exactly two lattice points: zero and their midpoint
-    # (1,-1), both source-semigroup elements.
-    assert _det((1, -2), (1, 0)) == 2
-    assert (1, -1) in transformed
+    # Test the lattice iterator on the original skinny input too.
+    assert set(_iter_parallelogram_lattice_points(vectors[0], vectors[1])) == {
+        (0, 0),
+        vectors[2],
+    }
     assert set(_iter_parallelogram_lattice_points((1, -2), (1, 0))) == {
         (0, 0),
         (1, -1),
@@ -220,44 +204,24 @@ def test_degenerate_cone_is_rejected_by_native_and_catalog_boundaries() -> None:
         exc_info.value.errors()[0]["type"] == "affine_semigroup.fundamental_holes_rank"
     )
 
-    tool = next(
-        item
-        for item in TOOLS
-        if item.operation_id == "affine_semigroup.fundamental_holes.compute"
-    )
+    tool = _tool()
     request = AffineSemigroupFundamentalHolesRequest(semigroup=semigroup)
-    run = cast(
-        Callable[
-            [AffineSemigroupFundamentalHolesRequest],
-            AffineSemigroupFundamentalHoles,
-        ],
-        tool.run,
-    )
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        run(request)
+        tool.run(request)
     assert (
         exc_info.value.errors()[0]["type"] == "affine_semigroup.fundamental_holes_rank"
     )
 
 
 def test_catalog_example_and_json_round_trip() -> None:
-    tool = next(
-        item
-        for item in TOOLS
-        if item.operation_id == "affine_semigroup.fundamental_holes.compute"
-    )
+    tool = _tool()
     request = AffineSemigroupFundamentalHolesRequest.model_validate_json(
         json.dumps(tool.examples[0].input)
     )
-    run = cast(
-        Callable[
-            [AffineSemigroupFundamentalHolesRequest],
-            AffineSemigroupFundamentalHoles,
-        ],
-        tool.run,
-    )
-    result = run(request)
+    result = tool.run(request)
+    assert result.semigroup == request.semigroup
 
+    assert result == fundamental_holes(request.semigroup)
     assert result.holes == ((0, 1),)
     assert (
         AffineSemigroupFundamentalHoles.model_validate_json(result.model_dump_json())

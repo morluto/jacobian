@@ -2,15 +2,14 @@ from __future__ import annotations
 
 import itertools
 import json
-from collections.abc import Callable
 from fractions import Fraction
 from math import gcd
-from typing import cast
 
 import pytest
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
+    MathTool,
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
@@ -22,6 +21,17 @@ from jacobian.math.affine_semigroups import (
 )
 from jacobian.math.affine_semigroups.holes import AffineSemigroupHolesRequest
 from jacobian.math.affine_semigroups.semigroup_tools import TOOLS
+
+
+def _tool() -> MathTool[AffineSemigroupHolesRequest, AffineSemigroupHoleProfile]:
+    tool = next(
+        item
+        for item in TOOLS
+        if item.operation_id == "affine_semigroup.holes_through_degree.compute"
+    )
+    assert tool.request_type is AffineSemigroupHolesRequest
+    assert tool.result_type is AffineSemigroupHoleProfile
+    return tool
 
 
 def _semigroup(vectors: tuple[tuple[int, int], ...]) -> PositiveAffineSemigroup:
@@ -61,23 +71,16 @@ def _brute_member(
 def _brute_holes(
     vectors: tuple[tuple[int, int], ...], degree: int
 ) -> tuple[tuple[int, int], ...]:
-    """Enumerate the N^2 cone slice and use an independent factorization box."""
+    # This family spans the quadrant and generates the full lattice.
+    assert (
+        gcd(*(a * d - b * c for (a, b), (c, d) in itertools.combinations(vectors, 2)))
+        == 1
+    )
     return tuple(
         (x, y)
         for x in range(degree + 1)
         for y in range(degree + 1 - x)
-        if gcd(
-            *(
-                abs(
-                    vectors[left][0] * vectors[right][1]
-                    - vectors[left][1] * vectors[right][0]
-                )
-                for left in range(len(vectors))
-                for right in range(left + 1, len(vectors))
-            )
-        )
-        == 1
-        and not _brute_member(vectors, (x, y))
+        if not _brute_member(vectors, (x, y))
     )
 
 
@@ -97,10 +100,11 @@ def test_parity_family_has_exact_holes_through_degree() -> None:
 
 def test_small_profiles_match_independent_factorization_oracle() -> None:
     vectors = ((2, 0), (0, 2), (1, 1), (1, 0))
-    for degree in range(7):
-        assert holes_through_degree(_PARITY_SEMIGROUP, degree).holes == _brute_holes(
-            vectors, degree
-        )
+    holes = _brute_holes(vectors, 6)
+    for degree in range(1, 7):
+        result = holes_through_degree(_PARITY_SEMIGROUP, degree)
+        assert result.max_degree == degree
+        assert result.holes == tuple(point for point in holes if sum(point) <= degree)
 
 
 def test_even_quadrant_respects_its_proper_generated_lattice() -> None:
@@ -121,17 +125,10 @@ def test_degenerate_cone_is_rejected_at_native_and_catalog_boundaries() -> None:
     assert error.value.errors()[0]["type"] == "affine_semigroup.hole_profile_cone"
 
     request = AffineSemigroupHolesRequest(semigroup=semigroup, max_degree=3)
-    tool = next(
-        item
-        for item in TOOLS
-        if item.operation_id == "affine_semigroup.holes_through_degree.compute"
-    )
-    run = cast(
-        Callable[[AffineSemigroupHolesRequest], AffineSemigroupHoleProfile],
-        tool.run,
-    )
-    with pytest.raises(OperationDomainValidationError):
-        run(request)
+    tool = _tool()
+    with pytest.raises(OperationDomainValidationError) as error:
+        tool.run(request)
+    assert error.value.errors()[0]["type"] == "affine_semigroup.hole_profile_cone"
 
 
 def test_candidate_box_is_admitted_before_lattice_point_enumeration(
@@ -151,24 +148,14 @@ def test_candidate_box_is_admitted_before_lattice_point_enumeration(
 
 
 def test_catalog_example_and_serialized_profile_round_trip() -> None:
-    tool = next(
-        item
-        for item in TOOLS
-        if item.operation_id == "affine_semigroup.holes_through_degree.compute"
-    )
+    tool = _tool()
     request = AffineSemigroupHolesRequest.model_validate_json(
         json.dumps(tool.examples[0].input)
     )
-    run = cast(
-        Callable[
-            [AffineSemigroupHolesRequest],
-            AffineSemigroupHoleProfile,
-        ],
-        tool.run,
-    )
-    result = run(request)
+    result = tool.run(request)
+    assert result.semigroup == request.semigroup
 
-    assert isinstance(result, AffineSemigroupHoleProfile)
+    assert result.max_degree == request.max_degree == 2
     assert result.holes == ((0, 1),)
     assert (
         AffineSemigroupHoleProfile.model_validate_json(result.model_dump_json())

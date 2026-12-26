@@ -87,54 +87,31 @@ M2_F2 = _structure(
 )
 
 
-def _algebra_commutes(struct: StructureConstants, z: tuple[int, ...]) -> bool:
-    """Check that ``z`` commutes with every basis element of ``struct``."""
-    n, q = struct.dimension, struct.field_order
-    mult = struct.multiplication
-    for a in range(n):
-        for k in range(n):
-            lhs = sum(z[j] * mult[j][a][k] for j in range(n)) % q
-            rhs = sum(z[j] * mult[a][j][k] for j in range(n)) % q
-            if lhs != rhs:
-                return False
-    return True
-
-
-def test_center_of_zero_algebra_is_full_space() -> None:
-    result = compute_center(CenterRequest(algebra=ZERO_ALG_2))
-    assert result.dimension == 2
-    assert result.center_dimension == 2
-    assert center_basis(ZERO_ALG_2) == result.center_basis
-
-
-def test_center_of_field_is_full_space() -> None:
-    result = compute_center(CenterRequest(algebra=FIELD_F2))
-    assert result.center_dimension == 1
-    assert result.center_basis == ((1,),)
-
-
-def test_center_of_noncommutative_algebra_is_trivial() -> None:
-    result = compute_center(CenterRequest(algebra=NONCOMM_ALG_2))
-    assert result.center_dimension == 0
-    assert result.center_basis == ()
-
-
-def test_center_of_matrix_algebra_is_scalars() -> None:
-    result = compute_center(CenterRequest(algebra=M2_F2))
-    assert result.center_dimension == 1
-    (basis_vec,) = result.center_basis
-    assert _algebra_commutes(M2_F2, basis_vec)
-    assert basis_vec != (0, 0, 0, 0)
-
-
-@pytest.mark.parametrize("algebra", [ZERO_ALG_2, NONCOMM_ALG_2, M2_F2])
-def test_serialized_center_basis_retains_source_and_empty_axes(
-    algebra: StructureConstants,
+@pytest.mark.parametrize(
+    ("algebra", "basis"),
+    [
+        (ZERO_ALG_2, ((1, 0), (0, 1))),
+        (FIELD_F2, ((1,),)),
+        (NONCOMM_ALG_2, ()),
+        (M2_F2, ((1, 0, 0, 1),)),
+        (_structure(1, 251, (((1,),),)), ((1,),)),
+    ],
+    ids=["zero", "field", "trivial", "scalars", "largest-prime"],
+)
+def test_known_centers_retain_source_and_axes(
+    algebra: StructureConstants, basis: tuple[tuple[int, ...], ...]
 ) -> None:
-    claim = compute_center(CenterRequest(algebra=algebra))
+    claim = TOOLS[0].run(CenterRequest(algebra=algebra))
+    assert isinstance(claim, CenterResult)
     decoded = CenterResult.model_validate_json(claim.model_dump_json())
-    assert decoded.basis_matrix.columns == algebra.dimension
+    assert decoded == claim
+    assert decoded.algebra == algebra
+    assert decoded.basis_matrix.columns == decoded.dimension == algebra.dimension
+    assert decoded.center_dimension == len(basis)
+    assert decoded.center_basis == basis
     assert verify_center(decoded)
+    if algebra == ZERO_ALG_2:
+        assert center_basis(algebra) == basis
 
 
 @pytest.mark.parametrize("entries", [[[0, 0, 0, 0]], [[1, 0, 0, 0]]])
@@ -150,56 +127,17 @@ def test_serialized_center_checks_independence_but_allows_another_basis() -> Non
     payload = compute_center(CenterRequest(algebra=ZERO_ALG_2)).model_dump(mode="json")
     payload["basis_matrix"]["entries"] = [[1, 1], [0, 1]]
     assert verify_center(CenterResult.model_validate(payload))
+    payload["basis_matrix"]["entries"] = [[1, 1]]
+    assert not verify_center(CenterResult.model_validate(payload))
     payload["basis_matrix"]["entries"] = [[1, 1], [1, 1]]
     assert not verify_center(CenterResult.model_validate(payload))
 
 
-@pytest.mark.parametrize(
-    "struct",
-    [ZERO_ALG_2, FIELD_F2, NONCOMM_ALG_2, M2_F2],
-)
-def test_center_basis_vectors_are_central(struct: StructureConstants) -> None:
+@pytest.mark.parametrize("n,q", [(6, 5), (129, 251)])
+def test_zero_algebra_center_is_the_full_space(n: int, q: int) -> None:
+    struct = _structure(n, q, (((0,) * n,) * n,) * n)
     result = compute_center(CenterRequest(algebra=struct))
-    for vec in result.center_basis:
-        assert _algebra_commutes(struct, vec), f"basis vector {vec} is not central"
-
-
-# --- Boundary cases --------------------------------------------------------
-
-
-def test_dimension_1_algebra_over_large_field() -> None:
-    """A 1-dimensional algebra over F_251 with e_0 * e_0 = e_0."""
-    struct = _structure(1, 251, (((1,),),))
-    result = compute_center(CenterRequest(algebra=struct))
-    assert result.center_dimension == 1
-    assert result.center_basis == ((1,),)
-
-
-def test_moderate_dimension_does_not_enumerate() -> None:
-    """A 6-dimensional zero algebra over F_5 must finish quickly.
-
-    Enumerating all 5^6 = 15625 vectors would be wasteful; the linear-algebra
-    path returns instantly.
-    """
-    n, q = 6, 5
-    zero_inner = tuple(0 for _ in range(n))
-    zero_row = tuple(zero_inner for _ in range(n))
-    mult = tuple(zero_row for _ in range(n))
-    struct = _structure(n, q, mult)
-    result = compute_center(CenterRequest(algebra=struct))
-    assert result.center_dimension == n
-
-
-def test_flint_center_executes_above_previous_dimension_limit() -> None:
-    """FLINT computes the exact center beyond the former dimension-128 cap."""
-    n, q = 129, 251
-    zero_inner = (0,) * n
-    zero_row = (zero_inner,) * n
-    mult = (zero_row,) * n
-    struct = StructureConstants(dimension=n, field_order=q, multiplication=mult)
-    result = compute_center(CenterRequest(algebra=struct))
-    assert result.dimension == n
-    assert result.center_dimension == n
+    assert result.dimension == result.center_dimension == n
     assert result.center_basis == tuple(
         tuple(int(row == column) for row in range(n)) for column in range(n)
     )
@@ -210,12 +148,11 @@ def test_dimension_limit_is_derived_from_elimination_work_and_encoding() -> None
 
     assert commutator_elimination_work(MAX_DIM) == MAX_DIM**4
     assert commutator_elimination_work(MAX_DIM) <= MAX_COMMUTATOR_ELIMINATION_WORK
-    work_limited = max(
-        dimension
-        for dimension in range(1, MAX_REQUEST_ENCODING_DIM + 1)
-        if commutator_elimination_work(dimension) <= MAX_COMMUTATOR_ELIMINATION_WORK
+    assert MAX_DIM <= MAX_REQUEST_ENCODING_DIM
+    assert (
+        MAX_DIM == MAX_REQUEST_ENCODING_DIM
+        or (MAX_DIM + 1) ** 4 > MAX_COMMUTATOR_ELIMINATION_WORK
     )
-    assert min(MAX_REQUEST_ENCODING_DIM, work_limited) == MAX_DIM
     assert MAX_DIM**3 == MAX_STRUCTURE_CONSTANT_ENTRIES
 
 
@@ -245,36 +182,26 @@ def test_published_dimension_matches_structural_tensor_bound() -> None:
             "multiplication": [oversized_row] * (n + 1),
         }
     }
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as caught:
         CenterRequest.model_validate(oversized)
+    assert any(
+        e["loc"] == ("algebra", "dimension") and e["type"] == "less_than_equal"
+        for e in caught.value.errors(include_input=False)
+    )
 
 
-def test_structure_constants_rejects_above_its_own_field_cap() -> None:
-    """The structure tensor cannot exceed its materialization budget."""
-    n, q = MAX_DIM + 1, 251
-    with pytest.raises(ValidationError):
-        StructureConstants(dimension=n, field_order=q, multiplication=())
+def test_structure_constants_reject_empty_tensor() -> None:
+    with pytest.raises(ValidationError) as caught:
+        StructureConstants(dimension=1, field_order=251, multiplication=())
+    assert caught.value.errors()[0]["loc"] == ("multiplication",)
 
 
-def test_left_zero_algebra_has_trivial_center() -> None:
-    """Left-zero products force a full-rank commutator already at small n."""
-
-    struct = _left_zero_algebra(3, 2)
-    result = compute_center(CenterRequest(algebra=struct))
-    assert result.dimension == 3
+@pytest.mark.parametrize("dimension", [3, MAX_DIM])
+def test_full_rank_commutator_has_trivial_center(dimension: int) -> None:
+    result = compute_center(CenterRequest(algebra=_left_zero_algebra(dimension, 2)))
+    assert result.dimension == dimension
     assert result.center_dimension == 0
     assert result.center_basis == ()
-
-
-def test_flint_center_eliminates_full_rank_commutator_at_published_cap() -> None:
-    """Boundary nullspace work is n^4 with nonzero rank, not the zero algebra."""
-
-    struct = _left_zero_algebra(MAX_DIM, 2)
-    result = compute_center(CenterRequest(algebra=struct))
-    assert result.dimension == MAX_DIM
-    assert result.center_dimension == 0
-    assert result.center_basis == ()
-    assert commutator_elimination_work(MAX_DIM) <= MAX_COMMUTATOR_ELIMINATION_WORK
 
 
 # --- Model validation -----------------------------------------------------

@@ -5,6 +5,7 @@ from itertools import product
 
 import pytest
 from pydantic import ValidationError
+from tests.math.lie_algebras._examples import algebra as _algebra
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -21,21 +22,6 @@ from jacobian.math.lie_algebras._models import (
     StructureConstant,
 )
 from jacobian.math.lie_algebras.operations import lie_bracket
-
-
-def _algebra(
-    basis: tuple[str, ...],
-    constants: tuple[tuple[int, int, int, int], ...],
-) -> FiniteDimensionalLieAlgebra:
-    return FiniteDimensionalLieAlgebra.model_validate(
-        {
-            "basis": list(basis),
-            "structure_constants": [
-                {"i": i, "j": j, "k": k, "coefficient": {"num": value, "den": 1}}
-                for i, j, k, value in constants
-            ],
-        }
-    )
 
 
 def _element(basis: tuple[str, ...], coords: tuple[int, ...]) -> LieAlgebraElement:

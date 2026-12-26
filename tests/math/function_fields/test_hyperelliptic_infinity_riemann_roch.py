@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from tests.math.function_fields._examples import rational as _rf
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -16,7 +17,6 @@ from jacobian.math.function_fields._models import (
     FunctionFieldPlace,
     HyperellipticInfinityPlace,
     PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
 )
 from jacobian.math.function_fields.operations import (
     function_field_genus,
@@ -24,19 +24,6 @@ from jacobian.math.function_fields.operations import (
     function_field_riemann_roch_membership,
     function_field_riemann_roch_space,
 )
-
-
-def _rf(
-    characteristic: int, numerator: tuple[int, ...], denominator: tuple[int, ...] = (1,)
-) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(
-            characteristic=characteristic, coefficients=numerator
-        ),
-        denominator=PrimeFieldPolynomial(
-            characteristic=characteristic, coefficients=denominator
-        ),
-    )
 
 
 def _hyperelliptic_field(

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import pytest
 from tests.error_assertions import error_code
+from tests.math.function_fields._examples import infinity_cubic as _field
+from tests.math.function_fields._examples import mod_five_ratio as _rf
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -21,7 +23,6 @@ from jacobian.math.function_fields import (
     HyperellipticInfinityPlace,
     HyperellipticInfinityPlaceValuationResult,
     PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
     function_field_element_norm,
     function_field_hyperelliptic_infinity_valuation,
 )
@@ -34,29 +35,6 @@ from jacobian.math.function_fields._models import (
     FunctionFieldFiniteValuation,
 )
 from jacobian.math.function_fields._tools import TOOLS
-
-
-def _rf(
-    numerator: tuple[int, ...], denominator: tuple[int, ...] = (1,)
-) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(characteristic=5, coefficients=numerator),
-        denominator=PrimeFieldPolynomial(characteristic=5, coefficients=denominator),
-    )
-
-
-def _field(branch: tuple[int, ...] = (0, 1, 0, 4)) -> FiniteFunctionField:
-    """``y^2 = f(x)`` over GF(5) for the given branch polynomial."""
-    return FiniteFunctionField(
-        characteristic=5,
-        variable="x",
-        generator="y",
-        defining_polynomial=(
-            _rf(tuple(-value % 5 for value in branch)),
-            _rf((0,)),
-            _rf((1,)),
-        ),
-    )
 
 
 def _residue() -> FiniteFieldPresentation:

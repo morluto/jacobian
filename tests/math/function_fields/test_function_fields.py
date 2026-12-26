@@ -6,6 +6,8 @@ from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
+from tests.math.function_fields._examples import element as _element
+from tests.math.function_fields._examples import rational as _rf
 
 from jacobian._execution import BackendFailureReason, OperationBackendError
 from jacobian.canonical import encode_strict_json
@@ -23,7 +25,6 @@ from jacobian.math.function_fields._models import (
     FiniteFunctionField,
     FiniteFunctionFieldElement,
     FunctionFieldElementMultiplyRequest,
-    PrimeFieldPolynomial,
     PrimeFieldRationalFunction,
     _to_internal_rational_function,
 )
@@ -36,21 +37,6 @@ from jacobian.math.function_fields.operations import (
 OPERATION_ID = "function_field.element.multiply.compute"
 
 
-def _poly(characteristic: int, coefficients: tuple[int, ...]) -> PrimeFieldPolynomial:
-    return PrimeFieldPolynomial(
-        characteristic=characteristic, coefficients=coefficients
-    )
-
-
-def _rf(
-    characteristic: int, numerator: tuple[int, ...], denominator: tuple[int, ...]
-) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=_poly(characteristic, numerator),
-        denominator=_poly(characteristic, denominator),
-    )
-
-
 def _field(
     characteristic: int, defining: tuple[PrimeFieldRationalFunction, ...]
 ) -> FiniteFunctionField:
@@ -60,12 +46,6 @@ def _field(
         generator="y",
         defining_polynomial=defining,
     )
-
-
-def _element(
-    field: FiniteFunctionField, coordinates: tuple[PrimeFieldRationalFunction, ...]
-) -> FiniteFunctionFieldElement:
-    return FiniteFunctionFieldElement(field=field, coordinates=coordinates)
 
 
 def _zero(characteristic: int) -> PrimeFieldRationalFunction:

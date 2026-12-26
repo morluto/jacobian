@@ -1,5 +1,6 @@
 import pytest
 from pydantic import ValidationError
+from tests.math.function_fields._examples import rational_field as _field
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -20,22 +21,6 @@ from jacobian.math.function_fields.operations import (
     function_field_riemann_roch_membership,
     function_field_riemann_roch_space,
 )
-
-
-def _field(characteristic: int = 5) -> FiniteFunctionField:
-    one = PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(
-            characteristic=characteristic, coefficients=(1,)
-        ),
-        denominator=PrimeFieldPolynomial(
-            characteristic=characteristic, coefficients=(1,)
-        ),
-    )
-    return FiniteFunctionField(
-        characteristic=characteristic,
-        variable="x",
-        defining_polynomial=(one,),
-    )
 
 
 def _finite_place(

@@ -1,6 +1,8 @@
 """Residue maps for rational function fields, checked by quotient arithmetic."""
 
 import pytest
+from tests.math.function_fields._examples import mod_five_ratio as _rf
+from tests.math.function_fields._examples import rational_field as _field
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.finite_fields.values import FiniteFieldPresentation
@@ -15,19 +17,6 @@ from jacobian.math.function_fields.operations import (
     function_field_place_residue,
     function_field_place_valuation,
 )
-
-
-def _rf(
-    numerator: tuple[int, ...], denominator: tuple[int, ...] = (1,)
-) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(characteristic=5, coefficients=numerator),
-        denominator=PrimeFieldPolynomial(characteristic=5, coefficients=denominator),
-    )
-
-
-def _field() -> FiniteFunctionField:
-    return FiniteFunctionField(characteristic=5, defining_polynomial=(_rf((1,)),))
 
 
 def _finite_place(coefficients: tuple[int, ...]) -> FunctionFieldPlace:

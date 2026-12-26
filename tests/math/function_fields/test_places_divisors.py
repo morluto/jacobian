@@ -1,4 +1,6 @@
 import pytest
+from tests.math.function_fields._examples import mod_five_ratio as _rf
+from tests.math.function_fields._examples import rational_field as _field
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -22,19 +24,6 @@ from jacobian.math.function_fields.operations import (
     function_field_place_valuation,
     function_field_principal_divisor,
 )
-
-
-def _rf(
-    num: tuple[int, ...], den: tuple[int, ...] = (1,)
-) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(characteristic=5, coefficients=num),
-        denominator=PrimeFieldPolynomial(characteristic=5, coefficients=den),
-    )
-
-
-def _field() -> FiniteFunctionField:
-    return FiniteFunctionField(characteristic=5, defining_polynomial=(_rf((1,)),))
 
 
 def test_rational_places_and_principal_degree_zero() -> None:

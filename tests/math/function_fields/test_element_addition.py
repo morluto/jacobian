@@ -5,6 +5,11 @@ from __future__ import annotations
 from typing import NoReturn
 
 import pytest
+from tests.math.function_fields._examples import element as _element
+from tests.math.function_fields._examples import evaluate as _evaluate_rational_function
+from tests.math.function_fields._examples import rational as _rational
+from tests.math.function_fields._examples import rational_field as _rational_field
+from tests.math.function_fields._examples import square_root_x as _quadratic_field
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -12,56 +17,8 @@ from jacobian.catalog.models import (
 )
 from jacobian.math.function_fields import (
     FiniteFunctionFieldElement,
-    PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
     function_field_element_add,
 )
-from jacobian.math.function_fields._models import (
-    FiniteFunctionField,
-)
-
-
-def _polynomial(prime: int, coefficients: tuple[int, ...]) -> PrimeFieldPolynomial:
-    return PrimeFieldPolynomial(characteristic=prime, coefficients=coefficients)
-
-
-def _rational(
-    prime: int, numerator: tuple[int, ...], denominator: tuple[int, ...] = (1,)
-) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=_polynomial(prime, numerator),
-        denominator=_polynomial(prime, denominator),
-    )
-
-
-def _rational_field(prime: int) -> FiniteFunctionField:
-    return FiniteFunctionField(
-        characteristic=prime,
-        variable="x",
-        generator="y",
-        defining_polynomial=(_rational(prime, (1,)),),
-    )
-
-
-def _quadratic_field(prime: int) -> FiniteFunctionField:
-    # y^2 - x is irreducible over GF(p)(x), since x has odd valuation at 0.
-    return FiniteFunctionField(
-        characteristic=prime,
-        variable="x",
-        generator="y",
-        defining_polynomial=(
-            _rational(prime, (0, prime - 1)),
-            _rational(prime, (0,)),
-            _rational(prime, (1,)),
-        ),
-    )
-
-
-def _element(
-    field: FiniteFunctionField,
-    coordinates: tuple[PrimeFieldRationalFunction, ...],
-) -> FiniteFunctionFieldElement:
-    return FiniteFunctionFieldElement(field=field, coordinates=coordinates)
 
 
 def test_rational_function_sum_is_reduced_and_retains_its_field_parent() -> None:
@@ -73,21 +30,6 @@ def test_rational_function_sum_is_reduced_and_retains_its_field_parent() -> None
 
     assert result.field == field
     assert result.coordinates == (_rational(7, (3, 2), (2, 3, 1)),)
-
-
-def _evaluate_polynomial(coefficients: tuple[int, ...], point: int, prime: int) -> int:
-    value = 0
-    for coefficient in reversed(coefficients):
-        value = (value * point + coefficient) % prime
-    return value
-
-
-def _evaluate_rational_function(value: PrimeFieldRationalFunction, point: int) -> int:
-    prime = value.characteristic
-    numerator = _evaluate_polynomial(value.numerator.coefficients, point, prime)
-    denominator = _evaluate_polynomial(value.denominator.coefficients, point, prime)
-    assert denominator != 0
-    return numerator * pow(denominator, prime - 2, prime) % prime
 
 
 def _evaluate_quadratic_element(

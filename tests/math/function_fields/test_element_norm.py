@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import pytest
+from tests.math.function_fields._examples import element as _element
+from tests.math.function_fields._examples import rational as _rational
+from tests.math.function_fields._examples import square_root_x as _field
 
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.function_fields import (
-    FiniteFunctionFieldElement,
-    PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
     function_field_element_norm,
 )
 from jacobian.math.function_fields._models import (
@@ -21,48 +21,17 @@ from jacobian.math.function_fields._tools import TOOLS
 OPERATION_ID = "function_field.element.norm.compute"
 
 
-def _rational(
-    prime: int, numerator: tuple[int, ...], denominator: tuple[int, ...] = (1,)
-) -> PrimeFieldRationalFunction:
-    return PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(characteristic=prime, coefficients=numerator),
-        denominator=PrimeFieldPolynomial(
-            characteristic=prime, coefficients=denominator
-        ),
-    )
-
-
-def _field() -> FiniteFunctionField:
-    return FiniteFunctionField(
-        characteristic=5,
-        variable="x",
-        generator="y",
-        defining_polynomial=(
-            _rational(5, (0, 4)),
-            _rational(5, (0,)),
-            _rational(5, (1,)),
-        ),
-    )
-
-
-def _element(
-    field: FiniteFunctionField,
-    coordinates: tuple[PrimeFieldRationalFunction, ...],
-) -> FiniteFunctionFieldElement:
-    return FiniteFunctionFieldElement(field=field, coordinates=coordinates)
-
-
 def test_quadratic_norm_matches_independent_multiplication_matrix() -> None:
     field = _field()
-    one = _rational(5, (1,))
+    coordinates = (_rational(5, (1, 1)), _rational(5, (2,)))
 
-    # For y^2=x, multiplication by a+b*y has matrix [[a,b*x],[b,a]],
-    # hence determinant a^2-b^2*x. This formula is independent of the kernel.
-    result = function_field_element_norm(_element(field, (one, one)))
+    # For y²=x, multiplication by a+b*y has matrix [[a,b*x],[b,a]].
+    # Its determinant for (1+x)+2y is (1+x)²-4x = 1+3x+x² in GF(5).
+    result = function_field_element_norm(_element(field, coordinates))
 
-    assert result.norm == _rational(5, (1, 4))
+    assert result.norm == _rational(5, (1, 3, 1))
     assert result.field == field
-    assert result.element.coordinates == (one, one)
+    assert result.element.coordinates == coordinates
 
 
 def test_norm_skips_unused_final_column_growth_and_canonicalizes_field() -> None:

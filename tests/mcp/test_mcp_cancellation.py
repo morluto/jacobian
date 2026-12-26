@@ -6,7 +6,6 @@ import asyncio
 import json
 import os
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -24,26 +23,18 @@ def _pid_exists(pid: int) -> bool:
 
 
 async def _read_pids(marker: Path) -> list[int]:
-    # Generous: the marker appears only after the stdio server has started, the
-    # catalog has resolved the operation, and the bounded worker has forked.
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        if marker.exists() and (text := marker.read_text().strip()):
-            return list(json.loads(text))
-        await asyncio.sleep(0.01)
-    raise AssertionError("process-backed operation did not publish its PID marker")
+    async with asyncio.timeout(20):
+        while not marker.exists():
+            await asyncio.sleep(0.01)
+        parent, child = json.loads(marker.read_text())
+        return [parent, child]
 
 
 async def _assert_pids_exit(pids: list[int]) -> None:
-    # Must stay well inside the worker's own 20s run_bounded_process timeout.
-    # If this deadline were longer, a surviving worker would exit on its own
-    # timeout and the assertion would pass without cancellation reaping it.
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if all(not _pid_exists(pid) for pid in pids):
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError(f"cancelled process tree survived: {pids}")
+    # Stay inside the worker's 20s deadline so natural expiry cannot pass.
+    async with asyncio.timeout(5):
+        while any(_pid_exists(pid) for pid in pids):
+            await asyncio.sleep(0.01)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="process-tree assertion is POSIX")

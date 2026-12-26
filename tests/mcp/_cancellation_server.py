@@ -8,9 +8,9 @@ import sys
 from pydantic import Field
 
 from jacobian._models import StrictModel
-from jacobian.catalog.builtins import BUILTIN_TOOLS
 from jacobian.catalog.catalog import Catalog
 from jacobian.catalog.models import MathTool
+from jacobian.math.number_theory._divisibility import DIVISIBILITY_OPERATIONS
 from jacobian.mcp.delivery import ResultDelivery
 from jacobian.mcp.runtime import AppState
 from jacobian.mcp.server import _build_server
@@ -33,9 +33,10 @@ def _run_process(request: ProcessRequest) -> ProcessResult:
             (
                 "import json, os, pathlib, signal, subprocess, sys, time; "
                 "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                "child=subprocess.Popen([sys.executable, '-c', "
-                "'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)']); "
-                "pathlib.Path(sys.argv[1]).write_text(json.dumps([os.getpid(), child.pid])); "
+                # SIG_IGN survives exec. Publish both PIDs in one rename.
+                "child=subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+                "marker=pathlib.Path(sys.argv[1]); tmp=marker.with_suffix('.tmp'); "
+                "tmp.write_text(json.dumps([os.getpid(), child.pid])); tmp.replace(marker); "
                 "time.sleep(30)"
             ),
             request.marker,
@@ -60,7 +61,7 @@ def main() -> None:
     )
     _build_server(
         state=AppState(
-            operation_catalog=Catalog((*BUILTIN_TOOLS, operation)),
+            operation_catalog=Catalog((*DIVISIBILITY_OPERATIONS, operation)),
             result_delivery=ResultDelivery(4096)
             if "--bounded-delivery" in sys.argv[1:]
             else None,

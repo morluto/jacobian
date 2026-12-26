@@ -8,7 +8,6 @@ from functools import cache
 from typing import Any
 
 from jacobian._models import StrictModel
-from jacobian.catalog.builtins import BUILTIN_TOOLS
 from jacobian.catalog.models import (
     MathTool,
     OperationBrowseResult,
@@ -74,6 +73,8 @@ class Catalog:
     @cache
     def open(cls) -> Catalog:
         """Return the compiled view of the immutable built-in declarations."""
+        from jacobian.catalog.builtins import BUILTIN_TOOLS
+
         return cls(BUILTIN_TOOLS)
 
     def operation(self, operation_id: str) -> MathTool[Any, Any] | None:

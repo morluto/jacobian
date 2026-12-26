@@ -21,6 +21,7 @@ from jacobian.math.combinatorics.additive._subset_sum_profile import (
     MAX_SUBSET_SUM_DP_TRANSITIONS,
     subset_sum_profile_envelope,
 )
+from jacobian.math.combinatorics.additive._tools import _run_subset_sum_profile
 from jacobian.math.combinatorics.additive.values import (
     MAX_INDEXED_INTEGER_SEQUENCE_ITEMS,
     MAX_SUBSET_SUM_ITEM_DIGITS,
@@ -35,10 +36,6 @@ def _request(*items: int) -> SubsetSumProfileRequest:
     )
 
 
-def _run_subset_profile(request: SubsetSumProfileRequest) -> SubsetSumProfile:
-    return subset_sum_profile(request.source)
-
-
 def _numeric_profile(result: SubsetSumProfile) -> dict[int, int]:
     return {int(entry.sum): int(entry.multiplicity) for entry in result.entries}
 
@@ -51,7 +48,7 @@ def _bitmask_oracle(items: tuple[int, ...]) -> Counter[int]:
 
 
 def test_repeated_values_remain_distinct_indexed_items() -> None:
-    result = _run_subset_profile(_request(1, 1))
+    result = _run_subset_sum_profile(_request(1, 1))
 
     assert _numeric_profile(result) == {0: 1, 1: 2, 2: 1}
     assert result.total_subsets == 4
@@ -59,7 +56,7 @@ def test_repeated_values_remain_distinct_indexed_items() -> None:
 
 
 def test_empty_source_contains_exactly_the_empty_subset() -> None:
-    result = _run_subset_profile(_request())
+    result = _run_subset_sum_profile(_request())
 
     assert _numeric_profile(result) == {0: 1}
     assert result.source.items == ()
@@ -67,14 +64,14 @@ def test_empty_source_contains_exactly_the_empty_subset() -> None:
 
 
 def test_zeros_change_multiplicity_without_changing_support() -> None:
-    result = _run_subset_profile(_request(0, 0, 2))
+    result = _run_subset_sum_profile(_request(0, 0, 2))
 
     assert _numeric_profile(result) == {0: 4, 2: 4}
     assert result.total_subsets == 8
 
 
 def test_mixed_sign_profile_is_sorted_and_complete() -> None:
-    result = _run_subset_profile(_request(-1, 2))
+    result = _run_subset_sum_profile(_request(-1, 2))
 
     assert tuple(int(entry.sum) for entry in result.entries) == (-1, 0, 1, 2)
     assert all(entry.multiplicity == 1 for entry in result.entries)
@@ -84,16 +81,17 @@ def test_mixed_sign_profile_is_sorted_and_complete() -> None:
 def test_small_profiles_match_independent_bitmask_enumeration() -> None:
     for length in range(5):
         for items in product(range(-2, 3), repeat=length):
-            result = _run_subset_profile(_request(*items))
+            result = _run_subset_sum_profile(_request(*items))
             assert _numeric_profile(result) == _bitmask_oracle(items)
 
 
 def test_permuting_source_preserves_numeric_profile() -> None:
-    forward = _run_subset_profile(_request(-3, 1, 1, 4))
-    permuted = _run_subset_profile(_request(1, 4, -3, 1))
+    forward = _run_subset_sum_profile(_request(-3, 1, 1, 4))
+    permuted = _run_subset_sum_profile(_request(1, 4, -3, 1))
 
     assert _numeric_profile(forward) == _numeric_profile(permuted)
-    assert forward.source != permuted.source
+    assert forward.source.items == (-3, 1, 1, 4)
+    assert permuted.source.items == (1, 4, -3, 1)
 
 
 def test_conway_guy_eleven_set_has_2048_distinct_subset_sums() -> None:
@@ -101,7 +99,7 @@ def test_conway_guy_eleven_set_has_2048_distinct_subset_sums() -> None:
     # in erdos-frontier-atlas P1 at revision 0394e3d3b249439ffabec7d96a3311aa441651b8.
     source = (285, 433, 510, 550, 570, 581, 587, 590, 592, 593, 594)
 
-    result = _run_subset_profile(_request(*source))
+    result = _run_subset_sum_profile(_request(*source))
 
     assert result.support_size == 2048
     assert result.total_subsets == 2048
@@ -109,7 +107,7 @@ def test_conway_guy_eleven_set_has_2048_distinct_subset_sums() -> None:
 
 
 def test_result_round_trip_preserves_complete_profile() -> None:
-    result = _run_subset_profile(_request(-2, 0, 3, 3))
+    result = _run_subset_sum_profile(_request(-2, 0, 3, 3))
 
     decoded = SubsetSumProfile.model_validate(result.model_dump())
     assert decoded == result
@@ -140,7 +138,7 @@ def test_profile_work_above_bound_is_rejected_by_owner_execution() -> None:
     )
 
     with pytest.raises(ValueError, match="DP transitions"):
-        _run_subset_profile(_request(*items))
+        _run_subset_sum_profile(_request(*items))
 
 
 def test_source_digit_bound_is_enforced_before_integer_conversion() -> None:
@@ -174,37 +172,18 @@ def test_profile_envelope_rejects_oversized_sources_before_integer_conversion() 
         subset_sum_profile_envelope(widened)
 
 
-def test_raw_item_count_bound_is_enforced_before_nested_parsing() -> None:
-    payload = {"source": {"items": ["z"] * (MAX_SUBSET_SUM_ITEMS + 1)}}
-
-    with pytest.raises(ValidationError):
-        SubsetSumProfileRequest.model_validate_json(json.dumps(payload))
-
-
-def test_wide_canonical_items_are_rejected_by_the_raw_item_count_bound() -> None:
-    payload = {
-        "source": {"items": ["9" * 1_000] * (MAX_SUBSET_SUM_ITEMS + 1)},
-    }
-
-    with pytest.raises(ValidationError):
-        SubsetSumProfileRequest.model_validate_json(json.dumps(payload))
-
-
-def test_oversized_json_list_is_rejected_before_nested_item_parsing() -> None:
-    payload = {"source": {"items": ["z", *(["1"] * MAX_SUBSET_SUM_ITEMS)]}}
-
+@pytest.mark.parametrize("item", ["z", "9" * 1_000], ids=["malformed", "wide"])
+def test_oversized_json_is_rejected_before_nested_parsing(item: str) -> None:
+    payload = {"source": {"items": [item] * (MAX_SUBSET_SUM_ITEMS + 1)}}
     with pytest.raises(ValidationError) as error:
         SubsetSumProfileRequest.model_validate_json(json.dumps(payload))
-
     assert error.value.errors()[0]["type"] == "additive_combinatorics.bound_raw_source"
 
 
-def test_oversized_tuple_container_is_rejected_before_nested_item_parsing() -> None:
-    payload = {"source": {"items": ("z", *(["1"] * MAX_SUBSET_SUM_ITEMS))}}
-
+def test_oversized_native_tuple_is_rejected_before_nested_parsing() -> None:
+    payload = {"source": {"items": ("z",) + ("1",) * MAX_SUBSET_SUM_ITEMS}}
     with pytest.raises(ValidationError) as error:
-        SubsetSumProfileRequest.model_validate_json(json.dumps(payload))
-
+        SubsetSumProfileRequest.model_validate(payload)
     assert error.value.errors()[0]["type"] == "additive_combinatorics.bound_raw_source"
 
 
@@ -231,7 +210,7 @@ def test_profile_budget_charges_only_the_single_producing_pass() -> None:
     request = _request(*((1,) * item_count))
 
     envelope = subset_sum_profile_envelope(request.source)
-    result = _run_subset_profile(request)
+    result = _run_subset_sum_profile(request)
 
     assert envelope.transition_bound == 2 * item_count * (item_count + 1)
     assert result.support_size == item_count + 1

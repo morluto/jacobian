@@ -17,7 +17,7 @@ from jacobian.math.combinatorics.additive._models import (
     OrderedDifferenceProfileRequest,
     OrderedDifferenceProfileResult,
 )
-from jacobian.math.combinatorics.additive._tools import TOOLS
+from jacobian.math.combinatorics.additive._tools import TOOLS, _run_ordered_difference
 from jacobian.math.combinatorics.additive.operations import (
     ordered_difference_profile,
     verify_ordered_difference_profile,
@@ -38,19 +38,13 @@ def _request(*vectors: tuple[int, ...]) -> OrderedDifferenceProfileRequest:
     )
 
 
-def _run_ordered(
-    request: OrderedDifferenceProfileRequest,
-) -> OrderedDifferenceProfileResult:
-    return ordered_difference_profile(request.vectors)
-
-
 class TestOrderedDifferenceProfile:
     def test_small_set_is_admitted_in_nine_dimensions(self) -> None:
         zero = (0,) * 9
         first = (1,) + (0,) * 8
         second = (0, 1) + (0,) * 7
 
-        result = _run_ordered(_request(zero, first, second))
+        result = _run_ordered_difference(_request(zero, first, second))
 
         assert result.dimension == 9
         assert result.total_ordered_pairs == 6
@@ -58,7 +52,9 @@ class TestOrderedDifferenceProfile:
 
     def test_low_cardinality_profile_admits_parser_scale_dimension(self) -> None:
         dimension = 1_024
-        result = _run_ordered(_request((0,) * dimension, (1,) + (0,) * (dimension - 1)))
+        result = _run_ordered_difference(
+            _request((0,) * dimension, (1,) + (0,) * (dimension - 1))
+        )
 
         assert result.dimension == dimension
         assert result.total_ordered_pairs == 2
@@ -68,7 +64,7 @@ class TestOrderedDifferenceProfile:
         request = _request(*((index,) + (0,) * (dimension - 1) for index in range(33)))
 
         with pytest.raises(ValueError) as exc_info:
-            _run_ordered(request)
+            _run_ordered_difference(request)
         assert (
             error_code(exc_info.value)
             == "additive_combinatorics.ordered_difference_work_exceeded"
@@ -85,8 +81,8 @@ class TestOrderedDifferenceProfile:
     def test_retained_source_feeds_requests_unchanged(self) -> None:
         """The canonical IntegerVectorSet result value composes: it can be
         supplied unchanged as the source of another vector-set request."""
-        result = _run_ordered(_request((0, 0), (1, 0), (0, 1)))
-        recomputed = _run_ordered(
+        result = _run_ordered_difference(_request((0, 0), (1, 0), (0, 1)))
+        recomputed = _run_ordered_difference(
             OrderedDifferenceProfileRequest(vectors=result.vectors)
         )
         assert recomputed == result
@@ -141,7 +137,7 @@ class TestOrderedDifferenceProfile:
             pass
 
         for source in permutations(((0,), (1,), (2,))):
-            result = _run_ordered(_request(*source))
+            result = _run_ordered_difference(_request(*source))
             for index, row in enumerate(result.entries):
                 replacement = DerivedRow(
                     difference=row.difference,
@@ -160,7 +156,7 @@ class TestOrderedDifferenceProfile:
     def test_internally_consistent_partial_partitions_fail_verification(self) -> None:
         # Each pair has a distinct difference. Removing any row preserves
         # all local row relations and leaves exactly one source pair uncovered.
-        result = _run_ordered(_request((0,), (1,), (3,)))
+        result = _run_ordered_difference(_request((0,), (1,), (3,)))
         for index in range(len(result.entries)):
             entries = (*result.entries[:index], *result.entries[index + 1 :])
             partial = result.model_copy(
@@ -177,7 +173,7 @@ class TestOrderedDifferenceProfile:
         entry breaks the canonical lexicographic pair order, so the swap
         cannot move a forged pair into the witness position."""
         req = _request((0, 0), (1, 0), (0, 1), (1, 1))
-        result = _run_ordered(req)
+        result = _run_ordered_difference(req)
         payload = result.model_dump(mode="json")
         first_repeated = next(
             e for e in payload["entries"] if int(e["multiplicity"]) > 1
@@ -213,7 +209,7 @@ class TestOrderedDifferenceProfile:
     def test_difference_coordinates_may_carry_one_extra_digit(self) -> None:
         """Exact differences of maximally bounded sources stay representable."""
         req = _request((-999999,), (999999,))
-        result = _run_ordered(req)
+        result = _run_ordered_difference(req)
         diffs = {e.difference.as_int_tuple()[0] for e in result.entries}
         assert diffs == {-1999998, 1999998}
 
@@ -264,12 +260,12 @@ class TestOrderedDifferenceProfile:
             (i, i * i, i * i, i * i, i * i, i * i, i * i, i * i) for i in range(side)
         ]
         req = _request(*vectors)
-        result = _run_ordered(req)
+        result = _run_ordered_difference(req)
         assert result.support_size == side * (side - 1)
 
     def test_result_roundtrip(self) -> None:
         req = _request((0, 0), (1, 0), (0, 1), (1, 1))
-        result = _run_ordered(req)
+        result = _run_ordered_difference(req)
         assert (
             OrderedDifferenceProfileResult.model_validate(result.model_dump()) == result
         )
@@ -278,29 +274,18 @@ class TestOrderedDifferenceProfile:
         )
         assert verify_ordered_difference_profile(decoded)
 
-    def test_verifier_rejects_duplicate_rows_from_model_copy(self) -> None:
-        result = _run_ordered(_request((0, 0), (1, 0), (0, 1)))
-        forged = result.model_copy(
-            update={"entries": (*result.entries[:-1], result.entries[0])}
-        )
-
-        assert not verify_ordered_difference_profile(forged)
-
-    def test_verifier_rejects_reversed_rows_from_model_copy(self) -> None:
-        result = _run_ordered(_request((0, 0), (1, 0), (0, 1)))
-        forged = result.model_copy(update={"entries": tuple(reversed(result.entries))})
-
-        assert not verify_ordered_difference_profile(forged)
-
-    def test_verifier_returns_false_for_malformed_entry_container(self) -> None:
-        result = _run_ordered(_request((0, 0), (1, 0), (0, 1)))
-        forged = result.model_copy(update={"entries": list(result.entries)})
-
-        assert not verify_ordered_difference_profile(forged)
+    def test_verifier_rejects_noncanonical_copied_entries(self) -> None:
+        result = _run_ordered_difference(_request((0, 0), (1, 0), (0, 1)))
+        assert verify_ordered_difference_profile(result)
+        rows = result.entries
+        for forged in ((*rows[:-1], rows[0]), rows[::-1], list(rows)):
+            assert not verify_ordered_difference_profile(
+                result.model_copy(update={"entries": forged})
+            )
 
     def test_derived_summaries_are_claims_until_consumed(self) -> None:
         """Schema decoding keeps producer summaries without replaying entries."""
-        result = _run_ordered(_request((0, 0), (1, 0), (0, 1), (1, 1)))
+        result = _run_ordered_difference(_request((0, 0), (1, 0), (0, 1), (1, 1)))
         payload = result.model_dump(mode="json")
         payload["total_ordered_pairs"] = 0
         payload["support_size"] = 0
@@ -318,7 +303,7 @@ class TestOrderedDifferenceProfile:
         assert not verify_ordered_difference_profile(decoded)
 
     def test_forged_difference_is_structural_until_consumer_verification(self) -> None:
-        result = _run_ordered(_request((0, 0), (1, 0)))
+        result = _run_ordered_difference(_request((0, 0), (1, 0)))
         payload = result.model_dump(mode="json")
         payload["entries"][0]["difference"]["coordinates"] = ["-2", "0"]
 
@@ -329,45 +314,18 @@ class TestOrderedDifferenceProfile:
         assert decoded.entries[0].difference.as_int_tuple() == (-2, 0)
         assert not verify_ordered_difference_profile(decoded)
 
-    def test_summary_counts_use_native_integers_in_json(self) -> None:
-        result = _run_ordered(_request((0, 0), (1, 0)))
-        payload = result.model_dump(mode="json")
-
-        assert type(payload["total_ordered_pairs"]) is int
-        assert type(payload["support_size"]) is int
-        assert type(payload["max_multiplicity"]) is int
-        assert type(payload["entries"][0]["multiplicity"]) is int
-
-    def test_native_integer_payload_roundtrip(self) -> None:
-        result = _run_ordered(_request((0, 0), (1, 0), (0, 1)))
-        payload = result.model_dump(mode="python")
-
-        assert type(payload["total_ordered_pairs"]) is int
-        assert type(payload["support_size"]) is int
-        assert type(payload["max_multiplicity"]) is int
-        assert type(payload["entries"][0]["multiplicity"]) is int
-        assert OrderedDifferenceProfileResult.model_validate(payload) == result
-
-    @pytest.mark.parametrize(
-        "field",
-        ("total_ordered_pairs", "support_size", "max_multiplicity"),
-    )
-    def test_json_summary_counts_accept_numeric_values(self, field: str) -> None:
-        result = _run_ordered(_request((0, 0), (1, 0)))
-        payload = result.model_dump(mode="json")
-        expected = payload[field]
-
-        decoded = OrderedDifferenceProfileResult.model_validate_json(
-            json.dumps(payload)
+    def test_profile_counts_stay_integers_on_native_and_json_round_trips(self) -> None:
+        request = _request((0, 0), (1, 0), (0, 1))
+        result = _run_ordered_difference(request)
+        assert result.vectors == request.vectors
+        native = result.model_dump(mode="python")
+        wire = result.model_dump(mode="json")
+        for payload in (native, wire):
+            for field in ("total_ordered_pairs", "support_size", "max_multiplicity"):
+                assert type(payload[field]) is int
+            assert all(type(row["multiplicity"]) is int for row in payload["entries"])
+        assert OrderedDifferenceProfileResult.model_validate(native) == result
+        assert (
+            OrderedDifferenceProfileResult.model_validate_json(json.dumps(wire))
+            == result
         )
-        assert getattr(decoded, field) == expected
-
-    def test_json_multiplicity_accepts_numeric_value(self) -> None:
-        result = _run_ordered(_request((0, 0), (1, 0)))
-        payload = result.model_dump(mode="json")
-        expected = payload["entries"][0]["multiplicity"]
-
-        decoded = OrderedDifferenceProfileResult.model_validate_json(
-            json.dumps(payload)
-        )
-        assert decoded.entries[0].multiplicity == expected

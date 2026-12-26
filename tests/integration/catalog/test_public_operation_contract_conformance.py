@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from copy import deepcopy
+from itertools import islice
 from typing import Any
 
 import pytest
@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from jacobian._execution import OperationExecutionTimeoutError
 from jacobian.backends import BackendUnavailableError
+from jacobian.catalog.builtins import BUILTIN_TOOLS
 from jacobian.catalog.catalog import Catalog
 from jacobian.catalog.models import MathTool, OperationDomainValidationError
 from jacobian.dispatch import invoke_operation, parse_operation_input
@@ -18,15 +19,6 @@ from jacobian.dispatch import invoke_operation, parse_operation_input
 MAX_MUTATIONS_PER_EXAMPLE = 256
 
 pytestmark = pytest.mark.exhaustive
-
-
-def _builtin_operations() -> tuple[MathTool[Any, Any], ...]:
-    catalog = Catalog.open()
-    return tuple(
-        operation
-        for descriptor in catalog.snapshot().operations
-        if (operation := catalog.operation(descriptor.operation_id)) is not None
-    )
 
 
 def _scalar_replacements(
@@ -62,76 +54,42 @@ def _scalar_replacements(
     return ()
 
 
-def _replace_at_path(
-    payload: object, path: tuple[object, ...], value: object
-) -> object:
-    result = deepcopy(payload)
-    target = result
-    for component in path[:-1]:
-        target = target[component]  # type: ignore[index]
-    target[path[-1]] = value  # type: ignore[index]
-    return result
-
-
-def _dict_mutations(
-    value: dict[object, object],
-    *,
-    root: object,
-    path: tuple[object, ...],
-) -> Iterator[tuple[str, object]]:
-    for key in value:
-        without = deepcopy(root)
-        target = without
-        for component in path:
-            target = target[component]  # type: ignore[index]
-        del target[key]  # type: ignore[attr-defined]
-        yield f"remove {(*path, key)}", without
-    extra = deepcopy(root)
-    target = extra
-    for component in path:
-        target = target[component]  # type: ignore[index]
-    target["unexpected_contract_field"] = 0  # type: ignore[index]
-    yield f"add field at {path}", extra
-    for key, child in value.items():
-        yield from _mutations(child, root=root, path=(*path, key))
-
-
-def _list_mutations(
-    value: list[object],
-    *,
-    root: object,
-    path: tuple[object, ...],
-) -> Iterator[tuple[str, object]]:
-    yield f"empty {path}", _replace_at_path(root, path, [])
-    if not value:
-        return
-    yield f"duplicate first in {path}", _replace_at_path(root, path, [value[0], *value])
-    yield f"duplicate last in {path}", _replace_at_path(root, path, [*value, value[-1]])
-    if len(value) > 1:
-        yield f"reverse {path}", _replace_at_path(root, path, value[::-1])
-    for index, child in enumerate(value):
-        yield from _mutations(child, root=root, path=(*path, index))
-
-
 def _mutations(
-    value: object,
-    *,
-    root: object,
-    path: tuple[object, ...] = (),
+    value: object, path: tuple[object, ...] = ()
 ) -> Iterator[tuple[str, object]]:
+    # Parsing crosses strict JSON before the handler sees a request. Copy only
+    # the containers along the edited path and leave every sibling untouched.
     for replacement in _scalar_replacements(value, path=path):
         if replacement != value:
-            yield f"{path}={replacement!r}", _replace_at_path(root, path, replacement)
+            yield f"{path}={replacement!r}", replacement
 
     if isinstance(value, dict):
-        yield from _dict_mutations(value, root=root, path=path)
+        for key in value:
+            without = value.copy()
+            del without[key]
+            yield f"remove {(*path, key)}", without
+        yield f"add field at {path}", {**value, "unexpected_contract_field": 0}
+        for key, child in value.items():
+            for label, edited in _mutations(child, (*path, key)):
+                yield label, {**value, key: edited}
     elif isinstance(value, list):
-        yield from _list_mutations(value, root=root, path=path)
+        yield f"empty {path}", []
+        if not value:
+            return
+        yield f"duplicate first in {path}", [value[0], *value]
+        yield f"duplicate last in {path}", [*value, value[-1]]
+        if len(value) > 1:
+            yield f"reverse {path}", value[::-1]
+        for index, child in enumerate(value):
+            for label, edited in _mutations(child, (*path, index)):
+                changed = value.copy()
+                changed[index] = edited
+                yield label, changed
 
 
 @pytest.mark.parametrize(
     "operation",
-    _builtin_operations(),
+    BUILTIN_TOOLS,
     ids=lambda operation: operation.operation_id,
 )
 def test_every_distinct_accepted_boundary_mutation_returns_the_declared_result(
@@ -139,12 +97,9 @@ def test_every_distinct_accepted_boundary_mutation_returns_the_declared_result(
 ) -> None:
     seen_requests: set[str] = set()
     for invocation_example in operation.examples:
-        mutations = _mutations(invocation_example.input, root=invocation_example.input)
-        for index, (mutation, payload) in enumerate(mutations):
-            if index >= MAX_MUTATIONS_PER_EXAMPLE:
-                break
-            if not isinstance(payload, dict):
-                continue
+        mutations = _mutations(invocation_example.input)
+        for mutation, payload in islice(mutations, MAX_MUTATIONS_PER_EXAMPLE):
+            assert isinstance(payload, dict)
             try:
                 request = parse_operation_input(operation.request_type, payload)
             except ValidationError:
@@ -168,19 +123,14 @@ def test_every_distinct_accepted_boundary_mutation_returns_the_declared_result(
                 continue
             except BackendUnavailableError as exc:
                 pytest.skip(f"optional backend unavailable: {exc}")
-            except RuntimeError as exc:
-                if "address-space limit" in str(exc):
+            except Exception as exc:
+                if isinstance(exc, RuntimeError) and "address-space limit" in str(exc):
                     pytest.skip(f"host cannot bound the worker: {exc}")
                 pytest.fail(
                     f"{operation.operation_id} accepted {mutation} but raised "
                     f"{type(exc).__name__}: {exc}"
                 )
-            except Exception as exc:
-                pytest.fail(
-                    f"{operation.operation_id} accepted {mutation} but raised "
-                    f"{type(exc).__name__}: {exc}"
-                )
-            assert isinstance(result, operation.result_type), (
+            assert type(result) is operation.result_type, (
                 operation.operation_id,
                 mutation,
                 type(result),

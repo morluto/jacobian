@@ -1,6 +1,8 @@
 """Discovery and schema contract for the anonymous vertex-deck quotient."""
 
 from jacobian.catalog.catalog import Catalog
+from jacobian.dispatch import invoke_operation
+from jacobian.math.graphs.decks._models import AnonymousGraphCardMultiset
 from jacobian.math.graphs.decks.anonymous_vertex_edge_count import (
     AnonymousVertexDeckEdgeCount,
 )
@@ -23,15 +25,9 @@ def test_published_description_states_the_presupposition() -> None:
     assert tool is not None
     assert "realizing_edge_count" in tool.description
     assert "whether or not such a graph exists" in tool.description
-
-
-def test_published_example_states_the_presupposition() -> None:
-    tool = Catalog.open().operation(OPERATION_ID)
-    assert tool is not None
-    assert "does not itself establish realizability" in tool.examples[0].description
-
-
-def test_operation_remains_published_and_discoverable() -> None:
-    operation = Catalog.open().operation(OPERATION_ID)
-    assert operation is not None
-    assert operation.operation_id == OPERATION_ID
+    assert tool.request_type is AnonymousGraphCardMultiset
+    assert tool.result_type is AnonymousVertexDeckEdgeCount
+    example = tool.examples[0]
+    assert "does not itself establish realizability" in example.description
+    result = invoke_operation(OPERATION_ID, example.input, Catalog.open())
+    assert result.output["realizing_edge_count"] == 2

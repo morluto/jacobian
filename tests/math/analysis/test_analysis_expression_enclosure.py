@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from fractions import Fraction
+from importlib import import_module
 from itertools import product
 from typing import Literal
 
@@ -49,14 +50,14 @@ def test_dyadic_signed_mantissa_boundary(
 
 
 def _run(
-    expression: dict[str, object], argument: str = "0"
+    expression: dict[str, object], argument: str = "0", precision_bits: int = 128
 ) -> IntervalExpressionEnclosureResult:
     request = IntervalExpressionEnclosureRequest.model_validate_json(
         json.dumps(
             {
                 "expression": expression,
                 "argument": {"num": argument, "den": "1"},
-                "precision_bits": 128,
+                "precision_bits": precision_bits,
             }
         )
     )
@@ -95,9 +96,9 @@ def test_trusted_constant_without_value_is_rejected_before_arb() -> None:
 
 @pytest.mark.parametrize(
     ("op", "num", "den"),
-    [("log", "137", "80"), ("sqrt", "2", "1"), ("exp", "1", "1"), ("sin", "1", "1")],
+    [("log", "137", "80"), ("exp", "1", "1"), ("sin", "1", "1")],
 )
-def test_transcendental_known_answers_are_rigorously_enclosed(
+def test_transcendental_enclosures_contain_high_precision_reference(
     op: str, num: str, den: str
 ) -> None:
     result = _run(
@@ -106,8 +107,14 @@ def test_transcendental_known_answers_are_rigorously_enclosed(
 
     assert result.status == "ENCLOSED"
     assert result.lower is not None and result.upper is not None
-    assert result.lower.as_fraction() <= result.upper.as_fraction()
     assert result.exact is False
+    mp = import_module("mpmath").mp
+    with mp.workprec(512):
+        reference = getattr(mp, op)(mp.mpf(num) / int(den))
+        lower, upper = result.lower, result.upper
+        assert mp.ldexp(lower.mantissa, lower.exponent) <= reference
+        assert reference <= mp.ldexp(upper.mantissa, upper.exponent)
+    assert upper.as_fraction() - lower.as_fraction() < Fraction(1, 2**110)
 
 
 def test_exact_polynomial_preserves_its_defining_value() -> None:
@@ -182,32 +189,17 @@ def test_uncertain_denominator_reports_precision_instead_of_domain_error() -> No
         "op": "exp",
         "children": [{"op": "const", "value": {"num": "1", "den": "1"}}],
     }
-    request = IntervalExpressionEnclosureRequest.model_validate_json(
-        json.dumps(
-            {
-                "expression": {
-                    "op": "div",
-                    "children": [
-                        {"op": "const", "value": {"num": "1", "den": "1"}},
-                        {
-                            "op": "add",
-                            "children": [
-                                {
-                                    "op": "const",
-                                    "value": {"num": "1", "den": str(2**100)},
-                                },
-                                {"op": "sub", "children": [exp_one, exp_one]},
-                            ],
-                        },
-                    ],
-                },
-                "argument": {"num": "0", "den": "1"},
-                "precision_bits": 32,
-            }
-        )
-    )
-    result = expression_enclosure(
-        request.expression, request.argument, request.precision_bits
+    tiny = {"op": "const", "value": {"num": "1", "den": str(2**100)}}
+    cancellation = {"op": "sub", "children": [exp_one, exp_one]}
+    result = _run(
+        {
+            "op": "div",
+            "children": [
+                {"op": "const", "value": {"num": "1", "den": "1"}},
+                {"op": "add", "children": [tiny, cancellation]},
+            ],
+        },
+        precision_bits=32,
     )
     assert result.status == "PRECISION_INSUFFICIENT"
 
@@ -365,77 +357,38 @@ def test_unrepresentable_expression_enclosure_is_an_execution_failure() -> None:
         _run({"op": "exp", "children": [{"op": "var"}]}, str(10**17))
 
 
-def _run_at(
-    expression: dict[str, object], argument: str, precision_bits: int
-) -> IntervalExpressionEnclosureResult:
-    request = IntervalExpressionEnclosureRequest.model_validate_json(
-        json.dumps(
-            {
-                "expression": expression,
-                "argument": {"num": argument, "den": "1"},
-                "precision_bits": precision_bits,
-            }
-        )
-    )
-    return expression_enclosure(
-        request.expression, request.argument, request.precision_bits
-    )
-
-
-def test_sqrt_two_enclosure_contains_true_value_by_squaring() -> None:
-    result = _run(
-        {"op": "sqrt", "children": [{"op": "const", "value": {"num": "2", "den": "1"}}]}
-    )
-    assert result.status == "ENCLOSED"
-    assert result.lower is not None and result.upper is not None
-    lower = result.lower.as_fraction()
-    upper = result.upper.as_fraction()
-    assert lower <= upper
-    assert lower >= 0
-    # l <= sqrt(2) <= u  <=>  l^2 <= 2 <= u^2 for nonnegative endpoints.
-    assert lower * lower <= 2 <= upper * upper
-    # Independently rule out a trivially wide enclosure.
-    assert upper - lower < Fraction(1, 10**6)
-
-
-def test_higher_precision_nests_inside_lower_precision() -> None:
+def test_sqrt_two_encloses_the_root_and_refines_with_precision() -> None:
     expression: dict[str, object] = {
         "op": "sqrt",
         "children": [{"op": "const", "value": {"num": "2", "den": "1"}}],
     }
-    low = _run_at(expression, "0", 32)
-    high = _run_at(expression, "0", 256)
-    assert low.status == "ENCLOSED" and high.status == "ENCLOSED"
-    assert low.lower is not None and low.upper is not None
-    assert high.lower is not None and high.upper is not None
-    assert low.lower.as_fraction() <= high.lower.as_fraction()
-    assert high.upper.as_fraction() <= low.upper.as_fraction()
-    assert (high.upper.as_fraction() - high.lower.as_fraction()) <= (
-        low.upper.as_fraction() - low.lower.as_fraction()
-    )
+    previous = Fraction(0), Fraction(2)
+    for bits in (32, 128, 256):
+        result = _run(expression, precision_bits=bits)
+        assert result.status == "ENCLOSED" and not result.exact
+        assert result.lower is not None and result.upper is not None
+        lower, upper = result.lower.as_fraction(), result.upper.as_fraction()
+        assert previous[0] <= lower <= upper <= previous[1]
+        assert lower * lower <= 2 <= upper * upper
+        assert upper - lower < Fraction(1, 2 ** (bits - 5))
+        previous = lower, upper
 
 
-def test_branch_endpoints_enclose_their_exact_values() -> None:
-    sqrt_zero = _run(
-        {"op": "sqrt", "children": [{"op": "const", "value": {"num": "0", "den": "1"}}]}
+@pytest.mark.parametrize(
+    ("op", "argument", "expected"), [("sqrt", "0", 0), ("log", "1", 0), ("exp", "0", 1)]
+)
+def test_branch_endpoints_enclose_their_exact_values(
+    op: str, argument: str, expected: int
+) -> None:
+    result = _run(
+        {
+            "op": op,
+            "children": [{"op": "const", "value": {"num": argument, "den": "1"}}],
+        }
     )
-    assert sqrt_zero.status == "ENCLOSED"
-    assert sqrt_zero.lower is not None and sqrt_zero.upper is not None
-    assert sqrt_zero.lower.as_fraction() <= 0 <= sqrt_zero.upper.as_fraction()
-
-    log_one = _run(
-        {"op": "log", "children": [{"op": "const", "value": {"num": "1", "den": "1"}}]}
-    )
-    assert log_one.status == "ENCLOSED"
-    assert log_one.lower is not None and log_one.upper is not None
-    assert log_one.lower.as_fraction() <= 0 <= log_one.upper.as_fraction()
-
-    exp_zero = _run(
-        {"op": "exp", "children": [{"op": "const", "value": {"num": "0", "den": "1"}}]}
-    )
-    assert exp_zero.status == "ENCLOSED"
-    assert exp_zero.lower is not None and exp_zero.upper is not None
-    assert exp_zero.lower.as_fraction() <= 1 <= exp_zero.upper.as_fraction()
+    assert result.status == "ENCLOSED"
+    assert result.lower is not None and result.upper is not None
+    assert result.lower.as_fraction() <= expected <= result.upper.as_fraction()
 
 
 def test_affine_evaluation_matches_exact_rational_arithmetic() -> None:

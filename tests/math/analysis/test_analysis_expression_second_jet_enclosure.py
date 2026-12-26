@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
-from copy import deepcopy
 from fractions import Fraction
+from itertools import combinations_with_replacement
 from typing import Any
 
 import pytest
@@ -303,7 +303,9 @@ def test_source_bound_result_round_trips_without_replaying_mutated_partials() ->
         )
         == result
     )
-    payload = deepcopy(payload)
+    # On [1, 2], (1/x)'' = 2/x^3 ranges from 1/4 to 2.
+    curvature = _hessian(result)[("x", "x")]
+    assert _contains(curvature, Fraction(1, 4)) and _contains(curvature, Fraction(2))
     payload["hessian"][0]["enclosure"]["lower"] = {"mantissa": "0", "exponent": 0}
     parsed = IntervalExpressionSecondJetEnclosureResult.model_validate_json(
         json.dumps(payload)
@@ -339,32 +341,8 @@ def _balanced_binary_tree(op: str, leaf_cycle: tuple[str, ...]) -> dict[str, Any
     return build(leaves)
 
 
-def test_four_variable_affine_jet_fits_its_dimension_derived_budget() -> None:
-    expression: dict[str, Any] = _var("a")
-    for variable in ("b", "c", "d"):
-        expression = {"op": "add", "children": [expression, _var(variable)]}
-    result = _run(
-        expression,
-        tuple(
-            (variable, Fraction(0), Fraction(1)) for variable in ("a", "b", "c", "d")
-        ),
-    )
-
-    assert result.status == "ENCLOSED"
-    assert result.value is not None
-    assert _contains(result.value, Fraction(4))
-    gradient = _gradient(result)
-    assert tuple(gradient) == ("a", "b", "c", "d")
-    for variable in ("a", "b", "c", "d"):
-        assert _contains(gradient[variable], Fraction(1))
-    hessian = _hessian(result)
-    assert len(hessian) == 10
-    for pair in hessian:
-        assert _contains(hessian[pair], Fraction(0))
-
-
-def test_full_box_affine_jet_encloses_all_eight_variables() -> None:
-    variables = tuple("abcdefgh")
+@pytest.mark.parametrize("variables", [tuple("abcd"), tuple("abcdefgh")])
+def test_affine_jet_covers_every_coordinate(variables: tuple[str, ...]) -> None:
     expression: dict[str, Any] = _var(variables[0])
     for variable in variables[1:]:
         expression = {"op": "add", "children": [expression, _var(variable)]}
@@ -375,11 +353,14 @@ def test_full_box_affine_jet_encloses_all_eight_variables() -> None:
 
     assert result.status == "ENCLOSED"
     assert result.value is not None
-    assert _contains(result.value, Fraction(4))
+    assert _contains(result.value, Fraction(0))
+    assert _contains(result.value, Fraction(len(variables)))
     gradient = _gradient(result)
     assert tuple(gradient) == variables
+    assert all(_contains(entry, Fraction(1)) for entry in gradient.values())
     hessian = _hessian(result)
-    assert len(hessian) == 36
+    assert tuple(hessian) == tuple(combinations_with_replacement(variables, 2))
+    assert all(_contains(entry, Fraction(0)) for entry in hessian.values())
 
 
 def test_work_budget_scales_with_the_jet_dimension() -> None:
@@ -398,22 +379,6 @@ def test_work_budget_scales_with_the_jet_dimension() -> None:
     assert _run(same_shaped_tree, narrow_box).status == "ENCLOSED"
 
 
-def test_backend_failure_is_an_execution_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import jacobian.math.analysis.operations as operations
-
-    def fail(*args: Any, **kwargs: Any) -> Any:
-        raise ValueError("synthetic backend rejection")
-
-    monkeypatch.setattr(operations, "_evaluate_second_jet", fail)
-    with pytest.raises(RuntimeError, match="Pinned Arb rejected"):
-        _run(
-            {"op": "exp", "children": [_var("x")]},
-            (("x", Fraction(0), Fraction(1)),),
-        )
-
-
 def test_backend_failure_does_not_retry_or_construct_a_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -430,7 +395,7 @@ def test_backend_failure_does_not_retry_or_construct_a_result(
         return original(*args, **kwargs)
 
     monkeypatch.setattr(operations, "_evaluate_second_jet", transient_then_original)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="Pinned Arb rejected"):
         _run(
             {"op": "exp", "children": [_var("x")]},
             (("x", Fraction(0), Fraction(1)),),

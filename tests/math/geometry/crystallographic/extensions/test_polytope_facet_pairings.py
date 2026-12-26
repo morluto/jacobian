@@ -15,10 +15,10 @@ from jacobian.catalog.models import (
 from jacobian.math.geometry.crystallographic.extensions._models import (
     CrystallographicAffineRealization,
     CrystallographicPolytopePairingRequest,
-    CrystallographicPolytopePairingResult,
     FiniteLatticeExtension,
     PolytopeFacetPairing,
 )
+from jacobian.math.geometry.crystallographic.extensions._tools import _pair_polytope
 from jacobian.math.geometry.crystallographic.extensions.operations import (
     affine_section_realization,
     check_crystallographic_fundamental_domain,
@@ -125,23 +125,12 @@ def test_oversized_pairing_coordinates_are_resource_refusals() -> None:
     )
 
 
-def _pair(
-    request: CrystallographicPolytopePairingRequest,
-) -> CrystallographicPolytopePairingResult:
-    """Call the native pairing function with unpacked domain arguments."""
-    return pair_crystallographic_polytope_facets(
-        request.affine_realization,
-        request.polytope,
-        request.lattice_axes,
-        request.pairings,
-    )
-
-
 def test_unit_square_translation_pairings_are_exact_and_source_bound() -> None:
-    result = _pair(_request())
+    request = _request()
+    result = _pair_polytope(request)
 
-    assert result.polytope == _request().polytope
-    assert result.affine_realization == _request().affine_realization
+    assert result.polytope == request.polytope
+    assert result.affine_realization == request.affine_realization
     assert result.lattice_axes == ("x", "y")
     assert tuple(
         (
@@ -173,7 +162,7 @@ def test_pairing_rejects_wrong_axis_binding() -> None:
     request = _request().model_copy(update={"lattice_axes": ("y", "x")})
 
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        _pair(request)
+        _pair_polytope(request)
     assert (
         exc_info.value.errors()[0]["type"]
         == "crystallographic.extension.polytope_pairing_axes"
@@ -187,7 +176,7 @@ def test_pairing_rejects_noninverse_or_mismatched_facet_map() -> None:
     request = request.model_copy(update={"pairings": tuple(pairings)})
 
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        _pair(request)
+        _pair_polytope(request)
     assert (
         exc_info.value.errors()[0]["type"]
         == "crystallographic.extension.polytope_pairing_inverse"
@@ -202,7 +191,7 @@ def test_pairing_rejects_inverse_elements_that_miss_target_facet() -> None:
     request = request.model_copy(update={"pairings": tuple(pairings)})
 
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        _pair(request)
+        _pair_polytope(request)
     assert (
         exc_info.value.errors()[0]["type"]
         == "crystallographic.extension.polytope_pairing_image"
@@ -213,7 +202,7 @@ def test_pairing_rejects_incomplete_ledger() -> None:
     request = _request().model_copy(update={"pairings": _request().pairings[:-1]})
 
     with pytest.raises(OperationDomainValidationError) as exc_info:
-        _pair(request)
+        _pair_polytope(request)
     assert (
         exc_info.value.errors()[0]["type"]
         == "crystallographic.extension.polytope_pairing_complete"
@@ -221,7 +210,7 @@ def test_pairing_rejects_incomplete_ledger() -> None:
 
 
 def test_unit_square_is_fundamental_domain_including_boundary_only_contacts() -> None:
-    result = check_crystallographic_fundamental_domain(_pair(_request()))
+    result = check_crystallographic_fundamental_domain(_pair_polytope(_request()))
     assert result.is_fundamental_domain
     assert result.polytope_volume.as_fraction() == 1
     assert result.quotient_covolume.as_fraction() == 1
@@ -258,7 +247,7 @@ def test_width_two_square_fails_with_full_dimensional_translate_witness() -> Non
     wide_request = request.model_copy(
         update={"polytope": wide_polytope, "pairings": pairings}
     )
-    result = check_crystallographic_fundamental_domain(_pair(wide_request))
+    result = check_crystallographic_fundamental_domain(_pair_polytope(wide_request))
     assert not result.is_fundamental_domain
     assert result.overlap_translation is not None
     assert result.overlap_holonomy_element == 0
@@ -284,13 +273,13 @@ def test_off_origin_rational_square_is_fundamental_domain() -> None:
     moved = request.model_copy(
         update={"polytope": request.polytope.model_copy(update={"vertices": vertices})}
     )
-    result = check_crystallographic_fundamental_domain(_pair(moved))
+    result = check_crystallographic_fundamental_domain(_pair_polytope(moved))
     assert result.is_fundamental_domain
     assert result.polytope_volume.as_fraction() == 1
 
 
 def test_negative_fundamental_domain_result_requires_explanation() -> None:
-    checked = check_crystallographic_fundamental_domain(_pair(_request()))
+    checked = check_crystallographic_fundamental_domain(_pair_polytope(_request()))
     forged = checked.model_dump()
     forged["is_fundamental_domain"] = False
 
@@ -307,7 +296,7 @@ def test_negative_fundamental_domain_result_requires_explanation() -> None:
 
 
 def test_fundamental_domain_check_rejects_stale_facet_profile() -> None:
-    checked = _pair(_request())
+    checked = _pair_polytope(_request())
     profile = checked.facet_profile
     first = profile.facets[0]
     stale_facet = first.model_copy(
@@ -326,7 +315,7 @@ def test_fundamental_domain_check_rejects_stale_facet_profile() -> None:
 
 
 def test_fundamental_domain_check_rejects_stale_group_claim() -> None:
-    checked = _pair(_request())
+    checked = _pair_polytope(_request())
     source = checked.affine_realization.source.model_copy(
         update={"factor_set": (((1, 0),),)}
     )

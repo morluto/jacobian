@@ -22,7 +22,7 @@ from jacobian.math.gauge import (
 from jacobian.math.gauge._models import GaugeTransformResult, PlaquetteResult
 
 
-def _field() -> GaugeField:
+def _field(last: tuple[int, ...] = (0, 2, 1)) -> GaugeField:
     lattice = GaugeLattice(
         vertices=("a", "b", "c"),
         edges=(
@@ -38,7 +38,7 @@ def _field() -> GaugeField:
             GaugeFieldEdgeLabel(
                 edge_id=edge, label=PermutationLabel(degree=3, image=image)
             )
-            for edge, image in (("ab", (1, 2, 0)), ("bc", (2, 1, 0)), ("ca", (0, 2, 1)))
+            for edge, image in (("ab", (1, 2, 0)), ("bc", (2, 1, 0)), ("ca", last))
         ),
     )
 
@@ -70,9 +70,8 @@ def test_plaquette_orientation_reverses_curvature() -> None:
 
 
 def test_gauge_transform_conjugates_closed_holonomy() -> None:
-    field = _field()
-    # A 3-cycle is not self-inverse, so this distinguishes g H g^-1 from
-    # g^-1 H g as well as from the identity.
+    # A transposition and a 3-cycle distinguish both conjugation directions.
+    field = _field(last=(0, 1, 2))
     frames = tuple(
         GaugeVertexValue(vertex=vertex, value=PermutationLabel(degree=3, image=image))
         for vertex, image in (("a", (1, 2, 0)), ("b", (0, 1, 2)), ("c", (0, 1, 2)))
@@ -102,12 +101,8 @@ def test_gauge_transform_conjugates_closed_holonomy() -> None:
 
     old = path_holonomy(field, _path()).holonomy
     new = path_holonomy(transformed, _path()).holonomy
-    h = frames[0].value.image
-    inv = [0, 0, 0]
-    for i, image in enumerate(h):
-        inv[image] = i
-    expected = tuple(h[old.image[inv[i]]] for i in range(3))
-    assert tuple(new.image) == expected
+    assert old.image == (1, 0, 2)
+    assert new.image == (2, 1, 0)
 
 
 def test_forged_transform_result_rejects_a_foreign_lattice() -> None:
@@ -204,5 +199,6 @@ def test_transformed_field_retains_lattice_parent() -> None:
         )
         for vertex in ("a", "b", "c")
     )
-    result = gauge_transform(_field(), frames)
-    assert result.transformed.lattice == result.source.lattice
+    field = _field()
+    result = gauge_transform(field, frames)
+    assert result.transformed == result.source == field

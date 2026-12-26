@@ -57,55 +57,41 @@ def test_inventory_covers_every_ordinary_rational_position_in_the_four_owners() 
 
 
 @pytest.mark.parametrize("case", ANALYSIS_RATIONAL_CASES)
-@pytest.mark.parametrize(
-    "value",
-    [
+def test_analysis_ratio_request_and_canonical_schemas(
+    case: AnalysisRationalCase,
+) -> None:
+    catalog = Catalog.open()
+    descriptor = catalog.inspect(case.operation)
+    operation = catalog.operation(case.operation)
+    assert descriptor is not None and operation is not None
+    schema = descriptor.input_schema
+    assert schema == operation.request_type.model_json_schema(mode="validation")
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    canonical = Draft202012Validator(
+        operation.request_type.model_json_schema(mode="serialization")
+    )
+    for value in (
         ratio("2", "4"),
         ratio("-2", "-4"),
         ratio("0", "-5"),
         ratio("-" + "9" * 32768, "9" * 32768),
-    ],
-)
-def test_schema_and_decoder_accept_full_carrier_request_presentations(
-    case: AnalysisRationalCase, value: dict[str, Any]
-) -> None:
-    operation = Catalog.open().operation(case.operation)
-    assert operation is not None
-    payload = case.payload(value)
-    schema = operation.request_type.model_json_schema(mode="validation")
-    Draft202012Validator.check_schema(schema)
-    Draft202012Validator(schema).validate(payload)
-    parsed = operation.request_type.model_validate_json(
-        json.dumps(payload), strict=True
-    )
-    canonical = parsed.model_dump(mode="json")
-    Draft202012Validator(
-        operation.request_type.model_json_schema(mode="serialization")
-    ).validate(canonical)
-    if value["den"].startswith("-"):
-        assert not Draft202012Validator(
-            operation.request_type.model_json_schema(mode="serialization")
-        ).is_valid(payload)
-
-
-@pytest.mark.parametrize("case", ANALYSIS_RATIONAL_CASES)
-@pytest.mark.parametrize(
-    "value",
-    [
+    ):
+        payload = case.payload(value)
+        validator.validate(payload)
+        parsed = operation.request_type.model_validate_json(
+            json.dumps(payload), strict=True
+        )
+        canonical.validate(parsed.model_dump(mode="json"))
+        if value["den"].startswith("-"):
+            assert not canonical.is_valid(payload)
+    for value in (
         ratio("1", "0"),
         ratio("1", "-0"),
         ratio("9" * 32769, "9" * 32769),
         ratio("1", "9" * 32769),
-    ],
-)
-def test_schema_and_decoder_reject_raw_bounds_and_zero_denominator(
-    case: AnalysisRationalCase, value: dict[str, Any]
-) -> None:
-    operation = Catalog.open().operation(case.operation)
-    assert operation is not None
-    payload = case.payload(value)
-    assert not Draft202012Validator(
-        operation.request_type.model_json_schema()
-    ).is_valid(payload)
-    with pytest.raises(ValidationError):
-        operation.request_type.model_validate_json(json.dumps(payload), strict=True)
+    ):
+        payload = case.payload(value)
+        assert not validator.is_valid(payload), value
+        with pytest.raises(ValidationError):
+            operation.request_type.model_validate_json(json.dumps(payload), strict=True)

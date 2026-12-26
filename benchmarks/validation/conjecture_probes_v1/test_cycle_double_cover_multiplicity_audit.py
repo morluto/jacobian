@@ -23,29 +23,28 @@ def _module():
     return load_task_verifier(TASK, module_name="cycle_double_cover_verifier")
 
 
-def _result(module):
+def _result():
     repair = [cycle.copy() for cycle in CYCLES]
     flawed = [cycle.copy() for cycle in repair[:-1]]
-    flawed_counts = module._multiplicities(flawed)
-    repair_counts = module._multiplicities(repair)
-    assert flawed_counts and repair_counts
+    # Removing the last pentagon leaves only its five edges singly covered.
+    singles = [4, 5, 6, 10, 14]
     return {
         "flawed_cycles": flawed,
-        "flawed_multiplicities": flawed_counts,
-        "non_double_edge_indices": [i for i, c in enumerate(flawed_counts) if c != 2],
+        "flawed_multiplicities": [1 if i in singles else 2 for i in range(15)],
+        "non_double_edge_indices": singles,
         "repair_cycles": repair,
-        "repair_multiplicities": repair_counts,
+        "repair_multiplicities": [2] * 15,
     }
 
 
 def test_oracle_mathematics() -> None:
     module = _module()
-    assert module.mathematics(_result(module))
+    assert module.mathematics(_result())
 
 
 def test_rejects_union_only_as_repair() -> None:
     module = _module()
-    result = _result(module)
+    result = _result()
     result["repair_cycles"] = result["flawed_cycles"]
     result["repair_multiplicities"] = result["flawed_multiplicities"]
     assert not module.mathematics(result)
@@ -53,23 +52,25 @@ def test_rejects_union_only_as_repair() -> None:
 
 def test_rejects_omitted_bad_edge_and_noninteger_multiplicity() -> None:
     module = _module()
-    result = _result(module)
+    result = _result()
     result["non_double_edge_indices"] = result["non_double_edge_indices"][:-1]
     assert not module.mathematics(result)
-    result = _result(module)
+    result = _result()
     result["flawed_multiplicities"][0] = float(result["flawed_multiplicities"][0])
     assert not module.mathematics(result)
 
 
 def test_accepts_rotations_and_reversal() -> None:
     module = _module()
-    result = _result(module)
-    result["repair_cycles"] = [cycle[2:] + cycle[:2] for cycle in reversed(CYCLES)]
+    result = _result()
+    result["repair_cycles"] = [
+        (cycle[2:] + cycle[:2])[::-1] for cycle in reversed(CYCLES)
+    ]
     assert module.mathematics(result)
 
 
 def test_rejects_unhashable_cycle_vertex_without_crashing() -> None:
     module = _module()
-    result = _result(module)
+    result = _result()
     result["flawed_cycles"][0][0] = []
     assert not module.mathematics(result)

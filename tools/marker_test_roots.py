@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,7 +21,13 @@ class MarkerTestRootIndex:
 
 
 def _markers_used(path: Path) -> frozenset[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    # Keep syntax errors visible even in unmarked modules. Python normalizes
+    # identifiers, so a non-ASCII spelling can still produce a marker attribute.
+    text = unicodedata.normalize("NFKC", source)
+    if not any(marker in text for marker in SEMANTIC_MARKERS):
+        return frozenset()
     return frozenset(
         node.attr
         for node in ast.walk(tree)

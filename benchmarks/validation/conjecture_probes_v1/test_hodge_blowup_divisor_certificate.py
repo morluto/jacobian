@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import json
-import shutil
 from pathlib import Path
 
-from benchmarks.validation._solution import run_solution
-from benchmarks.validation._verifier_child import run_verifier_in_child
+from benchmarks.validation.conjecture_probes_v1._cases import (
+    prepare_case,
+    verify,
+    write_submission,
+)
 
 ROOT = Path(__file__).parents[3]
 TASK = (
@@ -13,57 +14,36 @@ TASK = (
 )
 
 
-def case(tmp_path):
-    app, logs = (tmp_path / "app", tmp_path / "logs")
-    app.mkdir(parents=True)
-    logs.mkdir(parents=True)
-    shutil.copy2(TASK / "environment/input.json", app / "input.json")
-    run_solution(TASK, app)
-    return (app, logs, json.loads((app / "submission.json").read_text()))
-
-
-def write(app, s):
-    s = dict(s)
-    s.pop("witness", None)
-    (app / "submission.json").write_text(
-        __import__("json").dumps({"result": s["result"]}) + "\n"
-    )
-
-
-def run(app, logs):
-    return run_verifier_in_child(task=TASK, app=app, logs=logs)
-
-
 def test_oracle_and_negative_cubic_pass(tmp_path):
-    app, logs, _ = case(tmp_path)
-    assert run(app, logs).details["aggregate_reward"] == 1.0
-    app, logs, s = case(tmp_path / "neg")
+    app, logs, _ = prepare_case(TASK, tmp_path)
+    assert verify(TASK, app, logs).details["aggregate_reward"] == 1.0
+    app, logs, s = prepare_case(TASK, tmp_path / "neg")
     s["result"]["coefficients"] = [-x for x in s["result"]["coefficients"]]
     for row in s["result"]["point_checks"]:
         row["gradient"] = [-x for x in row["gradient"]]
-    write(app, s)
-    assert run(app, logs).details["aggregate_reward"] == 1.0
+    write_submission(app, s)
+    assert verify(TASK, app, logs).details["aggregate_reward"] == 1.0
 
 
 def test_nonvanishing_point_and_fake_gradient_fail(tmp_path):
-    app, logs, s = case(tmp_path)
+    app, logs, s = prepare_case(TASK, tmp_path)
     s["result"]["coefficients"][9] = 1
-    write(app, s)
-    assert run(app, logs).details["mathematics"] == 0.0
-    app, logs, s = case(tmp_path / "g")
+    write_submission(app, s)
+    assert verify(TASK, app, logs).details["mathematics"] == 0.0
+    app, logs, s = prepare_case(TASK, tmp_path / "g")
     s["result"]["point_checks"][0]["gradient"] = [0, 0, 0]
-    write(app, s)
-    assert run(app, logs).details["aggregate_reward"] == 0.0
+    write_submission(app, s)
+    assert verify(TASK, app, logs).details["aggregate_reward"] == 0.0
 
 
 def test_scaled_polynomial_and_wrong_intersection_fail(tmp_path):
-    app, logs, s = case(tmp_path)
+    app, logs, s = prepare_case(TASK, tmp_path)
     s["result"]["coefficients"] = [2 * x for x in s["result"]["coefficients"]]
     for row in s["result"]["point_checks"]:
         row["gradient"] = [2 * x for x in row["gradient"]]
-    write(app, s)
-    assert run(app, logs).details["aggregate_reward"] == 0.0
-    app, logs, s = case(tmp_path / "i")
+    write_submission(app, s)
+    assert verify(TASK, app, logs).details["aggregate_reward"] == 0.0
+    app, logs, s = prepare_case(TASK, tmp_path / "i")
     s["result"]["self_intersection"] = 4
-    write(app, s)
-    assert run(app, logs).details["aggregate_reward"] == 0.0
+    write_submission(app, s)
+    assert verify(TASK, app, logs).details["aggregate_reward"] == 0.0

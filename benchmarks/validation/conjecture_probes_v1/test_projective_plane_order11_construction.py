@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import json
-import shutil
 from pathlib import Path
 
-from benchmarks.validation._solution import run_solution
-from benchmarks.validation._verifier_child import run_verifier_in_child
+from benchmarks.validation.conjecture_probes_v1._cases import (
+    prepare_case,
+    verify,
+    write_submission,
+)
 
 ROOT = Path(__file__).parents[3]
 TASK = (
@@ -14,47 +15,34 @@ TASK = (
 )
 
 
-def _case(tmp_path: Path) -> tuple[Path, Path, dict]:
-    app, logs = tmp_path / "app", tmp_path / "logs"
-    app.mkdir(parents=True)
-    logs.mkdir(parents=True)
-    shutil.copy2(TASK / "environment/input.json", app / "input.json")
-    run_solution(TASK, app)
-    return app, logs, json.loads((app / "submission.json").read_text())
-
-
-def _write(app: Path, submission: object) -> None:
-    (app / "submission.json").write_text(json.dumps(submission) + "\n")
-
-
 def test_oracle_and_point_relabeling_get_full_reward(tmp_path: Path) -> None:
-    app, logs, submission = _case(tmp_path)
-    assert run_verifier_in_child(task=TASK, app=app, logs=logs).reward == 1.0
+    app, logs, submission = prepare_case(TASK, tmp_path)
+    assert verify(TASK, app, logs).reward == 1.0
     permutation = list(reversed(range(133)))
     submission["result"]["lines"] = [
         [permutation[point] for point in reversed(line)]
         for line in reversed(submission["result"]["lines"])
     ]
-    _write(app, submission)
-    assert run_verifier_in_child(task=TASK, app=app, logs=logs).reward == 1.0
+    write_submission(app, submission)
+    assert verify(TASK, app, logs).reward == 1.0
 
 
 def test_repeated_pair_and_boolean_point_fail(tmp_path: Path) -> None:
-    app, logs, submission = _case(tmp_path)
+    app, logs, submission = prepare_case(TASK, tmp_path)
     submission["result"]["lines"][0][0] = submission["result"]["lines"][1][0]
-    _write(app, submission)
-    assert run_verifier_in_child(task=TASK, app=app, logs=logs).reward == 0.0
-    _write(app, {"result": {"lines": [[False] * 12] * 133}})
-    assert run_verifier_in_child(task=TASK, app=app, logs=logs).reward == 0.0
+    write_submission(app, submission)
+    assert verify(TASK, app, logs).reward == 0.0
+    write_submission(app, {"result": {"lines": [[False] * 12] * 133}})
+    assert verify(TASK, app, logs).reward == 0.0
 
 
 def test_input_and_extra_field_fail_closed(tmp_path: Path) -> None:
-    app, logs, submission = _case(tmp_path)
+    app, logs, submission = prepare_case(TASK, tmp_path)
     (app / "input.json").write_text("{}\n")
-    result = run_verifier_in_child(task=TASK, app=app, logs=logs)
+    result = verify(TASK, app, logs)
     assert result.details["input_binding"] == 0.0
     assert result.details["correctness"] == 1.0
     assert result.reward == 0.0
     submission["extra"] = None
-    _write(app, submission)
-    assert run_verifier_in_child(task=TASK, app=app, logs=logs).reward == 0.0
+    write_submission(app, submission)
+    assert verify(TASK, app, logs).reward == 0.0

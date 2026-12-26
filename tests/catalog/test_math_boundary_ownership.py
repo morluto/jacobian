@@ -1,7 +1,5 @@
 """Catalog-owned discovery for operations kept out of math test collection."""
 
-import json
-
 from jacobian.catalog.catalog import Catalog
 
 
@@ -19,4 +17,9 @@ def test_autocorrelation_catalog_schema_registers_canonical_rational_defs() -> N
     catalog = Catalog.open()
     descriptor = catalog.inspect("sequence.autocorrelation.aperiodic.compute")
     assert descriptor is not None
-    assert "CanonicalRational" in json.dumps(descriptor.input_schema)
+    schema = descriptor.input_schema
+    assert "CanonicalRational" in schema["$defs"]
+    assert {"$ref": "#/$defs/FiniteRationalSequence"} in schema["anyOf"]
+    sequence = schema["$defs"]["FiniteRationalSequence"]
+    items = sequence["properties"]["values"]["items"]
+    assert {"$ref": "#/$defs/CanonicalRational"} in items["oneOf"]

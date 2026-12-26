@@ -8,7 +8,6 @@ from jacobian._exact import CanonicalRational
 from jacobian.catalog.builtins import BUILTIN_TOOLS
 from jacobian.catalog.catalog import Catalog
 from jacobian.catalog.models import OperationMatchRequest
-from jacobian.catalog.search import matches_namespace
 
 
 def test_catalog_rejects_duplicate_tool_ids() -> None:
@@ -22,10 +21,11 @@ def test_catalog_rejects_duplicate_tool_ids() -> None:
 
 def test_each_tool_contract_and_function_have_one_math_owner() -> None:
     for operation in BUILTIN_TOOLS:
-        modules = {
+        home_modules = {
             operation.request_type.__module__,
             operation.run.__module__,
         }
+        modules = home_modules.copy()
         # Exact scalars have a shared canonical owner rather than an
         # operation-specific wrapper under jacobian.math.
         if operation.result_type is not CanonicalRational:
@@ -40,10 +40,6 @@ def test_each_tool_contract_and_function_have_one_math_owner() -> None:
         # function.  A result may be another math domain's canonical value:
         # producers return the domain-owned canonical type unchanged
         # (AGENTS.md) instead of recreating it per operation.
-        home_modules = {
-            operation.request_type.__module__,
-            operation.run.__module__,
-        }
         home_owners = {
             module.removeprefix("jacobian.math.").split(".", 1)[0]
             for module in home_modules
@@ -161,15 +157,13 @@ def test_match_browse_and_inspect_results_stay_within_the_public_catalog() -> No
     )
     assert search.total_matches >= len(search.matches)
 
-    assert len(browse.operations) <= 5
-    assert all(
-        catalog.operation(operation.operation_id) is not None
-        for operation in browse.operations
-    )
-    assert browse.total_operations == sum(
-        1 for tool in BUILTIN_TOOLS if matches_namespace(tool, "graph")
-    )
-    assert browse.total_operations >= len(browse.operations)
+    graph_ids = [
+        tool.operation_id
+        for tool in BUILTIN_TOOLS
+        if tool.operation_id.startswith("graph.")
+    ]
+    assert [card.operation_id for card in browse.operations] == graph_ids[:5]
+    assert browse.total_operations == len(graph_ids)
 
     assert inspected is not None
     assert inspected.operation_id == "integer.compute.extended_gcd"

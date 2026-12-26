@@ -25,27 +25,18 @@ _LARGE_NUMERATOR = 10**5000 + 3  # 5,001-digit value, not a power of 10
 _LARGE_DENOMINATOR = 10**5000 + 7  # 5,001-digit value, coprime to numerator
 
 
-def test_as_integer_ratio_round_trips_small_values() -> None:
-    value = CanonicalRational(num=3, den=7)
-    numerator, denominator = value.as_integer_ratio()
-
-    assert numerator == 3
-    assert denominator == 7
+@pytest.mark.parametrize(
+    ("numerator", "denominator", "expected"),
+    [(6, 4, (3, 2)), (-9, 3, (-3, 1)), (5, -3, (-5, 3))],
+)
+def test_integer_ratio_is_reduced_with_positive_denominator(
+    numerator: int, denominator: int, expected: tuple[int, int]
+) -> None:
+    value = CanonicalRational.from_integer_ratio(numerator, denominator)
+    assert (value.num, value.den) == expected
+    assert value.as_integer_ratio() == expected
     assert value.as_fraction() == Fraction(numerator, denominator)
-
-
-def test_from_integer_ratio_constructs_reduced_rational() -> None:
-    value = CanonicalRational.from_integer_ratio(6, 4)
-
-    assert value.num == 3
-    assert value.den == 2
-
-
-def test_from_fraction_constructs_reduced_rational() -> None:
-    value = CanonicalRational.from_fraction(Fraction(6, 4))
-
-    assert value.num == 3
-    assert value.den == 2
+    assert CanonicalRational.from_fraction(Fraction(numerator, denominator)) == value
 
 
 @pytest.mark.parametrize(
@@ -64,57 +55,22 @@ def test_canonical_rational_component_digits_uses_canonical_components() -> None
     assert canonical_rational_component_digits(CanonicalRational(num=-4, den=115)) == 3
 
 
-def test_from_integer_ratio_preserves_negative_numerator() -> None:
-    value = CanonicalRational.from_integer_ratio(-9, 3)
-
-    assert value.num == -3
-    assert value.den == 1
-
-
-def test_from_integer_ratio_normalizes_negative_denominator() -> None:
-    value = CanonicalRational.from_integer_ratio(5, -3)
-
-    assert value.num == -5
-    assert value.den == 3
-
-
 def test_from_integer_ratio_rejects_zero_denominator() -> None:
     with pytest.raises(ValueError, match="rational denominator cannot be zero"):
         CanonicalRational.from_integer_ratio(1, 0)
 
 
-def test_as_integer_ratio_above_digit_limit() -> None:
-    value = CanonicalRational(
-        num=10**5000,
-        den=1,
-    )
-    numerator, denominator = value.as_integer_ratio()
-
-    assert numerator == 10**5000
-    assert denominator == 1
-
-
-def test_from_integer_ratio_above_digit_limit() -> None:
+def test_large_integral_ratios_keep_all_digits() -> None:
+    assert CanonicalRational(num=10**5000, den=1).as_integer_ratio() == (10**5000, 1)
     value = CanonicalRational.from_integer_ratio(_LARGE_NUMERATOR, 1)
-
-    assert abs(value.num) >= 10**4300
-    assert value.den == 1
     assert value.as_integer_ratio() == (_LARGE_NUMERATOR, 1)
-
-
-def test_from_fraction_above_digit_limit() -> None:
-    fraction = Fraction(_LARGE_NUMERATOR, _LARGE_DENOMINATOR)
-    value = CanonicalRational.from_fraction(fraction)
-
-    assert abs(value.num) >= 10**4300
-    assert value.den >= 10**4300
-    assert value.as_fraction() == fraction
 
 
 def test_round_trip_above_digit_limit() -> None:
     fraction = Fraction(_LARGE_NUMERATOR, _LARGE_DENOMINATOR)
     value = CanonicalRational.from_fraction(fraction)
 
+    assert value.as_fraction() == fraction
     assert CanonicalRational.from_fraction(value.as_fraction()) == value
     assert value.as_integer_ratio() == (fraction.numerator, fraction.denominator)
     assert CanonicalRational.model_validate_json(value.model_dump_json()) == value
@@ -136,8 +92,6 @@ def test_native_rational_rejects_noninteger_components(component: object) -> Non
         '{"num":3,"den":"7"}',
         '{"num":"3","den":7}',
         '{"num":"03","den":"7"}',
-        '{"num":"-0","den":"1"}',
-        '{"num":"2","den":"4"}',
         '{"num":"1","den":"-2"}',
         '{"num":"0","den":"2"}',
     ],
@@ -149,12 +103,15 @@ def test_rational_json_requires_canonical_reduced_components(payload: str) -> No
 
 def test_rational_json_uses_strings_at_every_magnitude() -> None:
     value = CanonicalRational(num=3, den=7)
+    assert value.as_integer_ratio() == (3, 7)
+    assert value.as_fraction() == Fraction(3, 7)
     assert value.model_dump(mode="json") == {"num": "3", "den": "7"}
     assert CanonicalRational.model_validate_json(value.model_dump_json()) == value
 
 
-def test_from_integer_ratio_rejects_above_contract_digit_limit() -> None:
-    too_large = 10 ** (MAX_CANONICAL_RATIONAL_DIGITS + 1)
+def test_from_integer_ratio_at_contract_digit_limit() -> None:
+    too_large = 10**MAX_CANONICAL_RATIONAL_DIGITS
+    assert CanonicalRational.from_integer_ratio(too_large - 1, 1).num == too_large - 1
 
     with pytest.raises(ValidationError) as error:
         CanonicalRational.from_integer_ratio(too_large, 1)

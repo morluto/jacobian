@@ -12,91 +12,66 @@ def _module():
     return load_task_verifier(TASK, module_name="total_coloring_verifier")
 
 
-def test_oracle_mathematics():
-    module = _module()
+def _result():
     vertices = [0, 1, 0, 1, 2, 1, 2, 3, 3, 1]
     repaired = [2, 3, 2, 3, 1, 0, 2, 3, 1, 2, 3, 0, 1, 0, 0]
-    flawed = [(c + 1) % 4 for c in repaired]
-    result = {
-        "flawed_pass": {"vertex_colors": vertices, "edge_colors": flawed},
-        "incidence_collisions": module._collisions(vertices, flawed),
-        "repair": {"vertex_colors": vertices, "edge_colors": repaired},
+    # Each vertex conflicts with exactly one incident edge after the shift.
+    collisions = [
+        (2, 1),
+        (4, 4),
+        (5, 5),
+        (7, 6),
+        (6, 8),
+        (8, 9),
+        (0, 10),
+        (1, 11),
+        (3, 13),
+        (9, 14),
+    ]
+    return {
+        "flawed_pass": {
+            "vertex_colors": vertices,
+            "edge_colors": [(c + 1) % 4 for c in repaired],
+        },
+        "incidence_collisions": [{"vertex": v, "edge_index": i} for v, i in collisions],
+        "repair": {"vertex_colors": vertices.copy(), "edge_colors": repaired},
     }
-    assert module.mathematics(result)
+
+
+def test_oracle_mathematics():
+    assert _module().mathematics(_result())
 
 
 def test_rejects_missing_collision():
-    module = _module()
-    vertices = [0, 1, 0, 1, 2, 1, 2, 3, 3, 1]
-    repaired = [2, 3, 2, 3, 1, 0, 2, 3, 1, 2, 3, 0, 1, 0, 0]
-    flawed = [(c + 1) % 4 for c in repaired]
-    result = {
-        "flawed_pass": {"vertex_colors": vertices, "edge_colors": flawed},
-        "incidence_collisions": module._collisions(vertices, flawed)[:-1],
-        "repair": {"vertex_colors": vertices, "edge_colors": repaired},
-    }
-    assert not module.mathematics(result)
+    result = _result()
+    result["incidence_collisions"].pop()
+    assert not _module().mathematics(result)
 
 
 def test_rejects_incidence_collision_in_repair():
-    module = _module()
-    vertices = [0, 1, 0, 1, 2, 1, 2, 3, 3, 1]
-    repaired = [2, 3, 2, 3, 1, 0, 2, 3, 1, 2, 3, 0, 1, 0, 0]
-    flawed = [(c + 1) % 4 for c in repaired]
-    result = {
-        "flawed_pass": {"vertex_colors": vertices, "edge_colors": flawed},
-        "incidence_collisions": module._collisions(vertices, flawed),
-        "repair": {"vertex_colors": vertices, "edge_colors": flawed},
-    }
-    assert not module.mathematics(result)
+    result = _result()
+    result["repair"] = result["flawed_pass"]
+    assert not _module().mathematics(result)
 
 
 def test_accepts_color_permutation():
-    module = _module()
-    vertices = [0, 1, 0, 1, 2, 1, 2, 3, 3, 1]
-    repaired = [2, 3, 2, 3, 1, 0, 2, 3, 1, 2, 3, 0, 1, 0, 0]
-    permutation = {0: 2, 1: 0, 2: 3, 3: 1}
-    rv = [permutation[c] for c in vertices]
-    re = [permutation[c] for c in repaired]
-    flawed = [(c + 1) % 4 for c in repaired]
-    result = {
-        "flawed_pass": {"vertex_colors": vertices, "edge_colors": flawed},
-        "incidence_collisions": module._collisions(vertices, flawed),
-        "repair": {"vertex_colors": rv, "edge_colors": re},
-    }
-    assert module.mathematics(result)
+    result = _result()
+    permutation = [2, 0, 3, 1]
+    for key, colors in result["repair"].items():
+        result["repair"][key] = [permutation[c] for c in colors]
+    assert _module().mathematics(result)
 
 
 def test_accepts_complete_collision_list_in_alternate_order():
-    module = _module()
-    vertices = [0, 1, 0, 1, 2, 1, 2, 3, 3, 1]
-    repaired = [2, 3, 2, 3, 1, 0, 2, 3, 1, 2, 3, 0, 1, 0, 0]
-    flawed = [(c + 1) % 4 for c in repaired]
-    collisions = sorted(
-        module._collisions(vertices, flawed),
-        key=lambda row: (row["vertex"], row["edge_index"]),
-    )
-    result = {
-        "flawed_pass": {"vertex_colors": vertices, "edge_colors": flawed},
-        "incidence_collisions": collisions,
-        "repair": {"vertex_colors": vertices, "edge_colors": repaired},
-    }
-    assert module.mathematics(result)
+    result = _result()
+    result["incidence_collisions"].reverse()
+    assert _module().mathematics(result)
 
 
 def test_rejects_non_integer_collision_diagnostic():
-    module = _module()
-    vertices = [0, 1, 0, 1, 2, 1, 2, 3, 3, 1]
-    repaired = [2, 3, 2, 3, 1, 0, 2, 3, 1, 2, 3, 0, 1, 0, 0]
-    flawed = [(c + 1) % 4 for c in repaired]
-    collisions = module._collisions(vertices, flawed)
-    collisions[0]["edge_index"] = float(collisions[0]["edge_index"])
-    result = {
-        "flawed_pass": {"vertex_colors": vertices, "edge_colors": flawed},
-        "incidence_collisions": collisions,
-        "repair": {"vertex_colors": vertices, "edge_colors": repaired},
-    }
-    assert not module.mathematics(result)
+    result = _result()
+    result["incidence_collisions"][0]["edge_index"] = 1.0
+    assert not _module().mathematics(result)
 
 
 def test_evidence_comparison_preserves_json_types():

@@ -14,15 +14,11 @@ def _module():
     return load_task_verifier(TASK, module_name="illumination_verifier")
 
 
-def _result(module):
+def _result():
     flawed = [[-1, -1, 0], [-1, 1, 0], [1, -1, 0], [1, 1, 0]]
     repair = [[-x for x in vector] for vector in VERTICES]
-    pairs = [
-        {"vertex_index": i, "direction_index": j}
-        for i, vertex in enumerate(VERTICES)
-        for j, direction in enumerate(flawed)
-        if module._weak(vertex, direction) and not module._strict(vertex, direction)
-    ]
+    # Each vertical edge has two vertices and one inward horizontal direction.
+    pairs = [{"vertex_index": i, "direction_index": 3 - i // 2} for i in range(8)]
     return {
         "flawed_directions": flawed,
         "weak_false_positive_pairs": pairs,
@@ -33,15 +29,15 @@ def _result(module):
 
 def test_oracle_mathematics() -> None:
     module = _module()
-    assert module.mathematics(_result(module))
+    assert module.mathematics(_result())
 
 
 def test_rejects_zero_vector_and_missing_false_positive() -> None:
     module = _module()
-    result = _result(module)
+    result = _result()
     result["flawed_directions"][0] = [0, 0, 0]
     assert not module.mathematics(result)
-    result = _result(module)
+    result = _result()
     result["weak_false_positive_pairs"] = result["weak_false_positive_pairs"][:-1]
     assert not module.mathematics(result)
 
@@ -49,14 +45,14 @@ def test_rejects_zero_vector_and_missing_false_positive() -> None:
 def test_rejects_noninteger_false_positive_indices() -> None:
     module = _module()
     for replacement in (False, 0.0):
-        result = _result(module)
+        result = _result()
         result["weak_false_positive_pairs"][0]["vertex_index"] = replacement
         assert not module.mathematics(result)
 
 
 def test_accepts_reordered_repair() -> None:
     module = _module()
-    result = _result(module)
+    result = _result()
     result["repair_directions"].reverse()
     result["vertex_to_direction"].reverse()
     assert module.mathematics(result)

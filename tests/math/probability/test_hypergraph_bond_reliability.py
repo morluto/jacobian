@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
+from itertools import product
 from time import monotonic
 
 import pytest
@@ -57,22 +58,18 @@ def _source(
     )
 
 
-def _brute_force(
+def _expected_states(
     edges: tuple[tuple[str, tuple[str, ...]], ...],
     probabilities: dict[str, Fraction],
     terminals: tuple[str, str],
-) -> Fraction:
-    total = Fraction(0)
-    for mask in range(1 << len(edges)):
-        open_members = [
-            set(members)
-            for index, (_, members) in enumerate(edges)
-            if mask & (1 << index)
-        ]
+) -> dict[tuple[str, ...], tuple[Fraction, bool]]:
+    states = {}
+    for bits in product((False, True), repeat=len(edges)):
+        opened = tuple(name for (name, _), bit in zip(edges, bits, strict=True) if bit)
+        open_members = [set(members) for name, members in edges if name in opened]
         mass = Fraction(1)
-        for index, (edge_id, _) in enumerate(edges):
-            probability = probabilities[edge_id]
-            mass *= probability if mask & (1 << index) else 1 - probability
+        for name, probability in probabilities.items():
+            mass *= probability if name in opened else 1 - probability
         reached = {terminals[0]}
         changed = True
         while changed:
@@ -81,9 +78,8 @@ def _brute_force(
                 if members & reached and not members <= reached:
                     reached |= members
                     changed = True
-        if terminals[1] in reached:
-            total += mass
-    return total
+        states[opened] = (mass, terminals[1] in reached)
+    return states
 
 
 def test_chain_through_a_shared_vertex_connects() -> None:
@@ -117,7 +113,11 @@ def test_high_height_inputs_are_admitted_by_the_complete_result_carrier() -> Non
         )
     )
     assert result.visited_states == 32
-    assert len(str(result.states[-1].state_probability.as_fraction().denominator)) > 512
+    assert (
+        result.states[-1].state_probability.as_fraction()
+        == result.connection_probability.as_fraction()
+        == Fraction(1, denominator**5)
+    )
 
 
 def test_disjoint_open_hyperedges_do_not_connect() -> None:
@@ -166,36 +166,15 @@ def test_three_hyperedges_form_a_chain_in_order() -> None:
     assert result.connection_probability.as_fraction() == Fraction(1)
 
 
-def test_states_partition_and_successful_mass_matches_the_scalar() -> None:
-    """The ledger is a probability partition and its success mass is the total."""
-    result = compute_hypergraph_bond_connection_probability(
-        _source(
+def test_matches_independent_brute_force() -> None:
+    """Several small hypergraphs agree with an independent subset enumeration."""
+    cases = (
+        (
             ("a", "b", "c"),
             (("ab", ("a", "b")), ("bc", ("b", "c"))),
             {"ab": Fraction(1, 3), "bc": Fraction(2, 5)},
             ("a", "c"),
-        )
-    )
-    total = sum(
-        (state.state_probability.as_fraction() for state in result.states),
-        Fraction(0),
-    )
-    assert total == Fraction(1)
-    successful = sum(
-        (
-            state.state_probability.as_fraction()
-            for state in result.states
-            if state.terminals_connected
         ),
-        Fraction(0),
-    )
-    assert successful == result.connection_probability.as_fraction()
-    assert result.visited_states == 4
-
-
-def test_matches_independent_brute_force() -> None:
-    """Several small hypergraphs agree with an independent subset enumeration."""
-    cases = (
         (("a", "b"), (("ab", ("a", "b")),), {"ab": Fraction(1, 4)}, ("a", "b")),
         (
             ("a", "b", "c", "d"),
@@ -214,15 +193,29 @@ def test_matches_independent_brute_force() -> None:
         result = compute_hypergraph_bond_connection_probability(
             _source(vertices, edges, probabilities, terminals)
         )
-        assert result.connection_probability.as_fraction() == _brute_force(
-            edges, probabilities, terminals
+        expected = _expected_states(edges, probabilities, terminals)
+        assert result.visited_states == len(result.states) == len(expected)
+        assert [row.state_index for row in result.states] == list(range(len(expected)))
+        assert {
+            row.open_hyperedge_ids: (
+                row.state_probability.as_fraction(),
+                row.terminals_connected,
+            )
+            for row in result.states
+        } == expected
+        assert sum(mass for mass, _ in expected.values()) == 1
+        assert result.connection_probability.as_fraction() == sum(
+            mass for mass, connected in expected.values() if connected
         )
 
 
-def test_duplicate_or_unknown_terminals_are_rejected() -> None:
+@pytest.mark.parametrize("terminals", [("a", "a"), ("a", "missing")])
+def test_duplicate_or_unknown_terminals_are_rejected(
+    terminals: tuple[str, str],
+) -> None:
     """Terminals must be two distinct declared vertices of the hypergraph."""
     with pytest.raises(ValidationError):
-        _source(("a", "b"), (("ab", ("a", "b")),), {"ab": Fraction(1, 2)}, ("a", "a"))
+        _source(("a", "b"), (("ab", ("a", "b")),), {"ab": Fraction(1, 2)}, terminals)
 
 
 def test_probability_outside_unit_interval_is_rejected() -> None:
@@ -260,18 +253,13 @@ def test_forged_hyperedge_state_ids_are_rejected_after_json_round_trip() -> None
             ("a", "b"),
         )
     )
-    payload = result.model_dump(mode="json")
-    payload["states"][1]["open_hyperedge_ids"] = []
-    with pytest.raises(ValidationError, match="state IDs"):
-        HypergraphBondConnectionProbabilityResult.model_validate_json(
-            encode_strict_json(payload), strict=True
-        )
-    payload = result.model_dump(mode="json")
-    payload["states"][1]["open_hyperedge_ids"] = ["unknown"]
-    with pytest.raises(ValidationError, match="state IDs"):
-        HypergraphBondConnectionProbabilityResult.model_validate_json(
-            encode_strict_json(payload), strict=True
-        )
+    for wrong in ([], ["unknown"]):
+        payload = result.model_dump(mode="json")
+        payload["states"][1]["open_hyperedge_ids"] = wrong
+        with pytest.raises(ValidationError, match="state IDs"):
+            HypergraphBondConnectionProbabilityResult.model_validate_json(
+                encode_strict_json(payload), strict=True
+            )
 
 
 def test_hyperedge_bound_is_owned_by_operation_admission() -> None:
@@ -327,32 +315,15 @@ def test_hypergraph_ledger_allocation_is_admitted_before_enumeration(
     )
 
 
-def test_hypergraph_enumeration_observes_an_expired_deadline() -> None:
-    source = _source(
-        ("a", "b", "c", "d"),
-        (
-            ("ab", ("a", "b")),
-            ("bc", ("b", "c")),
-            ("cd", ("c", "d")),
-        ),
-        {"ab": Fraction(1, 2), "bc": Fraction(1, 2), "cd": Fraction(1, 2)},
-        ("a", "d"),
-    )
-    with (
-        request_execution(monotonic(), outer_deadline=monotonic() - 1),
-        pytest.raises(OperationExecutionTimeoutError),
-    ):
-        compute_hypergraph_bond_connection_probability(source)
-
-
-def test_twelve_hyperedge_enumeration_observes_an_expired_deadline() -> None:
-    vertices = tuple(f"v{index}" for index in range(13))
-    edges = tuple((f"e{index}", (f"v{index}", f"v{index + 1}")) for index in range(12))
+@pytest.mark.parametrize("count", [3, 12])
+def test_hypergraph_enumeration_observes_an_expired_deadline(count: int) -> None:
+    vertices = tuple(f"v{i}" for i in range(count + 1))
+    edges = tuple((f"e{i}", (vertices[i], vertices[i + 1])) for i in range(count))
     source = _source(
         vertices,
         edges,
-        {edge_id: Fraction(1, 2) for edge_id, _ in edges},
-        ("v0", "v12"),
+        {key: Fraction(1, 2) for key, _ in edges},
+        (vertices[0], vertices[-1]),
     )
     with (
         request_execution(monotonic(), outer_deadline=monotonic() - 1),

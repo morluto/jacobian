@@ -4,9 +4,10 @@ These fixtures exercise optional mathematical backends in isolated, pinned
 environments. They are integration evidence for Jacobian development, not
 Harbor tasks and not agent-evaluation data.
 
-Each provider directory keeps only the executable spike, frozen input and pin,
-and its reproducible container definition. The corresponding boundary tests
-exercise the spike's parser, pin binding, and typed unavailable outcomes:
+Each container copies its executable spike from `benchmarks/tooling/providers/`.
+The provider pin contains the frozen reproduction cases and dependency versions.
+The corresponding boundary tests exercise parser behavior, pin binding, and
+typed unavailable outcomes:
 
 ```sh
 uv run pytest tests/process/providers

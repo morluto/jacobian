@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
+from itertools import product
 
 import pytest
 from pydantic import ValidationError
@@ -34,38 +35,34 @@ def _source(
     probabilities: tuple[Fraction, ...],
     terminals: tuple[str, str],
 ) -> GraphSiteReliabilitySource:
-    ordered = tuple(sorted(vertices))
-    lookup = dict(zip(vertices, probabilities, strict=True))
     return GraphSiteReliabilitySource(
         graph=SimpleUndirectedGraph(vertices=vertices, edges=edges),
         vertex_probabilities=tuple(
             SiteReliabilityVertexProbability(
-                vertex=vertex, open_probability=_probability(lookup[vertex])
+                vertex=vertex, open_probability=_probability(probability)
             )
-            for vertex in ordered
+            for vertex, probability in zip(vertices, probabilities, strict=True)
         ),
         terminals=terminals,
     )
 
 
-def _brute_force(
+def _expected_states(
     vertices: tuple[str, ...],
     edges: tuple[tuple[str, str], ...],
     probabilities: tuple[Fraction, ...],
     terminals: tuple[str, str],
-) -> Fraction:
-    total = Fraction(0)
-    for mask in range(1 << len(vertices)):
-        open_set = {
-            vertex for index, vertex in enumerate(vertices) if mask & (1 << index)
-        }
+) -> dict[tuple[str, ...], tuple[Fraction, bool]]:
+    states = {}
+    for bits in product((False, True), repeat=len(vertices)):
+        opened = tuple(v for v, b in zip(vertices, bits, strict=True) if b)
         mass = Fraction(1)
-        for index, vertex in enumerate(vertices):
-            probability = probabilities[index]
-            mass *= probability if vertex in open_set else 1 - probability
-        if terminals[0] not in open_set or terminals[1] not in open_set:
+        for bit, probability in zip(bits, probabilities, strict=True):
+            mass *= probability if bit else 1 - probability
+        if not set(terminals).issubset(opened):
+            states[opened] = (mass, False)
             continue
-        adjacency: dict[str, set[str]] = {vertex: set() for vertex in open_set}
+        adjacency: dict[str, set[str]] = {vertex: set() for vertex in opened}
         for left, right in edges:
             if left in adjacency and right in adjacency:
                 adjacency[left].add(right)
@@ -77,9 +74,8 @@ def _brute_force(
             for neighbor in adjacency[vertex] - seen:
                 seen.add(neighbor)
                 pending.append(neighbor)
-        if terminals[1] in seen:
-            total += mass
-    return total
+        states[opened] = (mass, terminals[1] in seen)
+    return states
 
 
 def test_two_vertex_path_requires_both_terminals_open() -> None:
@@ -127,23 +123,6 @@ def test_open_induced_subgraph_uses_only_open_vertices() -> None:
     assert result.connection_probability.as_fraction() == Fraction(1, 2)
 
 
-def test_states_partition_the_sample_space() -> None:
-    """Every state probability is nonnegative and sums exactly to one."""
-    result = compute_site_connection_probability(
-        _source(
-            ("a", "b", "c"),
-            (("a", "b"), ("b", "c")),
-            (Fraction(1, 3), Fraction(2, 5), Fraction(1, 7)),
-            ("a", "c"),
-        )
-    )
-    total = sum(
-        (state.state_probability.as_fraction() for state in result.states),
-        Fraction(0),
-    )
-    assert total == Fraction(1)
-
-
 def test_high_height_inputs_are_admitted_by_the_complete_result_carrier() -> None:
     """Five 128-digit factors exceed the old 512-digit late validator cap."""
     denominator = 10**128 - 1
@@ -156,7 +135,11 @@ def test_high_height_inputs_are_admitted_by_the_complete_result_carrier() -> Non
         )
     )
     assert result.visited_states == 32
-    assert len(str(result.states[-1].state_probability.as_fraction().denominator)) > 512
+    assert (
+        result.states[-1].state_probability.as_fraction()
+        == result.connection_probability.as_fraction()
+        == Fraction(1, denominator**5)
+    )
     assert all(state.state_probability.as_fraction() >= 0 for state in result.states)
 
 
@@ -195,27 +178,6 @@ def test_repeated_state_labels_are_charged_in_the_ledger_bound() -> None:
     )
 
 
-def test_successful_state_mass_equals_reported_total() -> None:
-    """The reported scalar is the exact sum of the successful ledger rows."""
-    result = compute_site_connection_probability(
-        _source(
-            ("a", "b", "c", "d"),
-            (("a", "b"), ("b", "c"), ("c", "d")),
-            (Fraction(1, 3), Fraction(1, 2), Fraction(2, 3), Fraction(1, 5)),
-            ("a", "d"),
-        )
-    )
-    successful = sum(
-        (
-            state.state_probability.as_fraction()
-            for state in result.states
-            if state.terminals_connected
-        ),
-        Fraction(0),
-    )
-    assert successful == result.connection_probability.as_fraction()
-
-
 def test_terminal_order_does_not_change_the_result() -> None:
     """The event is symmetric in its two terminals."""
     forward = compute_site_connection_probability(
@@ -228,41 +190,25 @@ def test_terminal_order_does_not_change_the_result() -> None:
 
 
 def test_declared_vertex_axis_is_authoritative() -> None:
-    source = GraphSiteReliabilitySource(
-        graph=SimpleUndirectedGraph(
-            vertices=("b", "a"),
-            edges=(("a", "b"),),
-        ),
-        vertex_probabilities=(
-            SiteReliabilityVertexProbability(
-                vertex="b", open_probability=_probability(Fraction(1, 2))
-            ),
-            SiteReliabilityVertexProbability(
-                vertex="a", open_probability=_probability(Fraction(1, 3))
-            ),
-        ),
-        terminals=("b", "a"),
+    source = _source(
+        ("b", "a"), (("a", "b"),), (Fraction(1, 2), Fraction(1, 3)), ("b", "a")
     )
     result = compute_site_connection_probability(source)
     assert result.states[1].open_vertices == ("b",)
+    assert result.states[1].state_probability.as_fraction() == Fraction(1, 3)
 
 
 def test_forged_site_state_subset_is_rejected_after_json_round_trip() -> None:
     result = compute_site_connection_probability(
         _source(("a", "b"), (("a", "b"),), (Fraction(1, 2),) * 2, ("a", "b"))
     )
-    payload = result.model_dump(mode="json")
-    payload["states"][1]["open_vertices"] = ["b"]
-    with pytest.raises(ValidationError, match="state vertices"):
-        GraphSiteReliabilityResult.model_validate_json(
-            encode_strict_json(payload), strict=True
-        )
-    payload = result.model_dump(mode="json")
-    payload["states"][1]["open_vertices"] = ["z"]
-    with pytest.raises(ValidationError, match="state vertices"):
-        GraphSiteReliabilityResult.model_validate_json(
-            encode_strict_json(payload), strict=True
-        )
+    for wrong in (["b"], ["z"]):
+        payload = result.model_dump(mode="json")
+        payload["states"][1]["open_vertices"] = wrong
+        with pytest.raises(ValidationError, match="state vertices"):
+            GraphSiteReliabilityResult.model_validate_json(
+                encode_strict_json(payload), strict=True
+            )
 
 
 def test_site_resource_bound_uses_resource_admission_error() -> None:
@@ -344,18 +290,7 @@ def test_site_ledger_charges_every_retained_source_label(
     monkeypatch.setattr(site_module, "MAX_SITE_RELIABILITY_LEDGER_UNITS", 50_000)
     left = "a" * 10_000
     right = "b" * 10_000
-    source = GraphSiteReliabilitySource(
-        graph=SimpleUndirectedGraph(vertices=(left, right), edges=()),
-        vertex_probabilities=(
-            SiteReliabilityVertexProbability(
-                vertex=left, open_probability=_probability(Fraction(1, 2))
-            ),
-            SiteReliabilityVertexProbability(
-                vertex=right, open_probability=_probability(Fraction(1, 2))
-            ),
-        ),
-        terminals=(left, right),
-    )
+    source = _source((left, right), (), (Fraction(1, 2),) * 2, (left, right))
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         compute_site_connection_probability(source)
     assert (
@@ -367,6 +302,18 @@ def test_site_ledger_charges_every_retained_source_label(
 def test_matches_independent_brute_force() -> None:
     """Several small graphs agree with an independent vertex-subset enumeration."""
     cases = (
+        (
+            ("a", "b", "c"),
+            (("a", "b"), ("b", "c")),
+            (Fraction(1, 3), Fraction(2, 5), Fraction(1, 7)),
+            ("a", "c"),
+        ),
+        (
+            ("a", "b", "c", "d"),
+            (("a", "b"), ("b", "c"), ("c", "d")),
+            (Fraction(1, 3), Fraction(1, 2), Fraction(2, 3), Fraction(1, 5)),
+            ("a", "d"),
+        ),
         (("a", "b", "c"), (("a", "b"), ("b", "c")), (Fraction(1, 2),) * 3, ("a", "c")),
         (
             ("a", "b", "c", "d"),
@@ -379,15 +326,29 @@ def test_matches_independent_brute_force() -> None:
         result = compute_site_connection_probability(
             _source(vertices, edges, probabilities, terminals)
         )
-        assert result.connection_probability.as_fraction() == _brute_force(
-            vertices, edges, probabilities, terminals
+        expected = _expected_states(vertices, edges, probabilities, terminals)
+        assert result.visited_states == len(result.states) == len(expected)
+        assert [row.state_index for row in result.states] == list(range(len(expected)))
+        assert {
+            row.open_vertices: (
+                row.state_probability.as_fraction(),
+                row.terminals_connected,
+            )
+            for row in result.states
+        } == expected
+        assert sum(mass for mass, _ in expected.values()) == 1
+        assert result.connection_probability.as_fraction() == sum(
+            mass for mass, connected in expected.values() if connected
         )
 
 
-def test_duplicate_or_unknown_terminals_are_rejected() -> None:
+@pytest.mark.parametrize("terminals", [("a", "a"), ("a", "missing")])
+def test_duplicate_or_unknown_terminals_are_rejected(
+    terminals: tuple[str, str],
+) -> None:
     """Terminals must be two distinct declared graph vertices."""
     with pytest.raises(ValidationError):
-        _source(("a", "b"), (("a", "b"),), (Fraction(1, 2),) * 2, ("a", "a"))
+        _source(("a", "b"), (("a", "b"),), (Fraction(1, 2),) * 2, terminals)
 
 
 def test_probability_outside_unit_interval_is_rejected() -> None:

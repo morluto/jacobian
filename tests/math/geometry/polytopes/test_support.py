@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -116,20 +118,25 @@ def _square_payload() -> dict[str, Any]:
     }
 
 
-def _forbid_extremality_proof(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail the test if the exact extremality proof is ever reached."""
-
+@contextmanager
+def _rejected_before_hull(
+    code: str, location: tuple[str | int, ...] = ()
+) -> Iterator[None]:
     def unexpected_proof(polytope: object) -> None:
-        raise AssertionError("extremality proof ran before the covector preflight")
+        pytest.fail("invalid support payload reached the extremality proof")
 
-    monkeypatch.setattr(
-        polytope_operations,
-        "require_full_dimensional_extreme_vertices",
-        unexpected_proof,
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            polytope_operations,
+            "require_full_dimensional_extreme_vertices",
+            unexpected_proof,
+        )
+        with pytest.raises(ValidationError) as error:
+            yield
+    assert [(e["loc"], e["type"]) for e in error.value.errors()] == [(location, code)]
 
 
-@pytest.fixture()
+@pytest.fixture(scope="module")
 def square_result() -> PolytopeSupportResult:
     return compute_polytope_support(
         PolytopeSupportRequest(polytope=_square(), covector=_covector(0, 1))
@@ -269,131 +276,55 @@ def test_support_request_rejects_over_envelope_vertex_coordinates() -> None:
         PolytopeSupportRequest(polytope=polytope, covector=_covector(1, 0))
 
 
-def test_request_preflights_oversized_coordinates_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A raw payload with canonical-but-over-envelope coordinates is
-    rejected by the pre-parsing envelope check; the exact extremality
-    proof inside nested V-polytope construction is never reached."""
-
-    def unexpected_proof(polytope: object) -> None:
-        raise AssertionError("extremality proof ran before the envelope preflight")
-
-    monkeypatch.setattr(
-        polytope_operations,
-        "require_full_dimensional_extreme_vertices",
-        unexpected_proof,
-    )
-
-    with pytest.raises(ValidationError):
+def test_request_preflights_oversized_coordinates_before_hull_proof() -> None:
+    with _rejected_before_hull("polytope.component_digit_bound"):
         PolytopeSupportRequest.model_validate(_oversized_simplex_payload())
 
 
-def test_request_preflights_oversized_covector_payload_before_nested_parsing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The covector half of a raw payload is preflighted the same way."""
+def test_request_preflights_oversized_covector_payload_before_nested_parsing() -> None:
+    payload = _square_payload()
+    payload["covector"]["components"][0] = _large_rational(
+        MAX_SUPPORT_COMPONENT_DIGITS + 1
+    ).model_dump()
 
-    def unexpected_proof(polytope: object) -> None:
-        raise AssertionError("extremality proof ran before the envelope preflight")
-
-    monkeypatch.setattr(
-        polytope_operations,
-        "require_full_dimensional_extreme_vertices",
-        unexpected_proof,
-    )
-    payload = {
-        "polytope": {
-            "space": {"axes": ["x", "y"]},
-            "vertices": [
-                {
-                    "vertex_id": name,
-                    "coordinates": [
-                        {"num": str(a), "den": "1"},
-                        {"num": str(b), "den": "1"},
-                    ],
-                }
-                for name, a, b in (
-                    ("bottom_left", 0, 0),
-                    ("bottom_right", 1, 0),
-                    ("top_left", 0, 1),
-                    ("top_right", 1, 1),
-                )
-            ],
-        },
-        "covector": {
-            "space": {"axes": ["x", "y"]},
-            "components": [
-                _large_rational(MAX_SUPPORT_COMPONENT_DIGITS + 1).model_dump(),
-                {"num": "0", "den": "1"},
-            ],
-        },
-    }
-
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.component_digit_bound"):
         PolytopeSupportRequest.model_validate(payload)
 
 
-def test_request_rejects_forbidden_extra_field_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A forbidden outer field is rejected before the valid V-polytope
-    pays its exact extremality proof."""
-
-    _forbid_extremality_proof(monkeypatch)
+def test_request_rejects_forbidden_extra_field_before_hull_proof() -> None:
     payload = _square_payload()
     payload["junk"] = 1
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.unexpected_fields"):
         PolytopeSupportRequest.model_validate(payload)
 
 
-def test_request_preflights_missing_covector_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A raw payload omitting the covector is rejected before the valid
-    V-polytope pays its exact extremality proof."""
-
-    _forbid_extremality_proof(monkeypatch)
+def test_request_preflights_missing_covector_before_hull_proof() -> None:
     payload = _square_payload()
     del payload["covector"]
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.covector_required"):
         PolytopeSupportRequest.model_validate(payload)
 
 
-def test_request_preflights_malformed_covector_components_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Component shapes that cannot construct a canonical rational are
-    rejected before the hull proof instead of after it."""
-
-    _forbid_extremality_proof(monkeypatch)
+def test_request_preflights_malformed_covector_components_before_hull_proof() -> None:
     payload = _square_payload()
     payload["covector"]["components"] = [
         {"num": "1", "den": "1"},
         {"num": "0"},
     ]
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.canonical_rational"):
         PolytopeSupportRequest.model_validate(payload)
 
     payload = _square_payload()
     payload["covector"]["components"] = [{"num": "1", "den": "1"}, "0"]
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.canonical_rational"):
         PolytopeSupportRequest.model_validate(payload)
 
 
-def test_request_preflights_noncanonical_covector_strings_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Exact-key string-shaped components must also parse as canonical
-    rationals: a payload retaining a valid near-limit V-polytope is
-    rejected before the hull proof instead of paying up to the full
-    orientation-test bound for a covector nested validation rejects."""
-
-    _forbid_extremality_proof(monkeypatch)
+def test_request_preflights_noncanonical_covector_strings_before_hull_proof() -> None:
     for malformed in (
         {"num": "invalid", "den": "1"},
         {"num": "1.5", "den": "1"},
@@ -410,53 +341,34 @@ def test_request_preflights_noncanonical_covector_strings_before_hull_proof(
             {"num": "0", "den": "1"},
         ]
 
-        with pytest.raises(ValidationError):
+        with _rejected_before_hull("polytope.canonical_rational"):
             PolytopeSupportRequest.model_validate(payload)
 
 
-def test_request_preflights_covector_dimension_mismatch_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A covector whose components do not match its declared axis count
-    is rejected before the hull proof."""
-
-    _forbid_extremality_proof(monkeypatch)
+def test_request_preflights_covector_dimension_mismatch_before_hull_proof() -> None:
     payload = _square_payload()
     payload["covector"]["components"] = [{"num": "1", "den": "1"}]
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.covector_components"):
         PolytopeSupportRequest.model_validate(payload)
 
 
-def test_request_preflights_foreign_covector_space_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A covector declaring a different raw space is rejected before the
-    hull proof."""
-
-    _forbid_extremality_proof(monkeypatch)
+def test_request_preflights_foreign_covector_space_before_hull_proof() -> None:
     payload = _square_payload()
     payload["covector"]["space"] = {"axes": ["x", "z"]}
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.coordinate_space_mismatch"):
         PolytopeSupportRequest.model_validate(payload)
 
 
-def test_request_preflights_built_foreign_covector_space_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A serialized near-limit polytope paired with an already-built
-    covector from a different space is rejected by the same raw gate
-    before nested parsing reconstructs (and proves) the source."""
-
-    _forbid_extremality_proof(monkeypatch)
+def test_request_preflights_built_foreign_covector_space_before_hull_proof() -> None:
     payload = _square_payload()
     payload["covector"] = RationalCovector(
         space=RationalCoordinateSpace(axes=("u", "v")),
         components=(_rational(0), _rational(1)),
     )
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.coordinate_space_mismatch"):
         PolytopeSupportRequest.model_validate(payload)
 
 
@@ -500,23 +412,17 @@ def test_built_matching_covector_composes_with_serialized_polytope() -> None:
     )
 
 
-def test_request_preflights_malformed_covector_space_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A covector space violating a published constraint is rejected
-    before the hull proof."""
-
-    _forbid_extremality_proof(monkeypatch)
+def test_request_preflights_malformed_covector_space_before_hull_proof() -> None:
     payload = _square_payload()
     payload["covector"]["space"] = {"axes": []}
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.coordinate_space_shape"):
         PolytopeSupportRequest.model_validate(payload)
 
     payload = _square_payload()
     payload["covector"]["space"] = {"axes": ["x", "x"]}
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.coordinate_axes_unique"):
         PolytopeSupportRequest.model_validate(payload)
 
 
@@ -662,23 +568,9 @@ def test_constructed_result_rejects_unadmitted_source() -> None:
         )
 
 
-def test_result_preflights_oversized_covector_before_nested_parsing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Result deserialization measures the retained covector before the
-    nested V-polytope's exact extremality proof can execute outside the
-    operation's envelope."""
-
-    def unexpected_proof(polytope: object) -> None:
-        raise AssertionError("extremality proof ran before the envelope preflight")
-
+def test_result_preflights_oversized_covector_before_nested_parsing() -> None:
     oversized = _large_rational(MAX_SUPPORT_COMPONENT_DIGITS + 1).model_dump()
     polytope_payload = _square().model_dump(mode="json")
-    monkeypatch.setattr(
-        polytope_operations,
-        "require_full_dimensional_extreme_vertices",
-        unexpected_proof,
-    )
     payload = {
         "polytope": polytope_payload,
         "covector": {
@@ -696,102 +588,75 @@ def test_result_preflights_oversized_covector_before_nested_parsing(
         },
     }
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.component_digit_bound"):
         PolytopeSupportResult.model_validate(payload)
 
 
 def test_result_preflights_missing_covector_before_nested_parsing(
-    monkeypatch: pytest.MonkeyPatch,
+    square_result: PolytopeSupportResult,
 ) -> None:
-    """Result deserialization gates the retained covector's presence
-    before the nested V-polytope's exact extremality proof executes."""
-
-    result = compute_polytope_support(
-        PolytopeSupportRequest(polytope=_square(), covector=_covector(0, 1))
-    )
-    _forbid_extremality_proof(monkeypatch)
-    payload = result.model_dump(mode="json")
+    payload = square_result.model_dump(mode="json")
     del payload["covector"]
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.covector_required"):
         PolytopeSupportResult.model_validate(payload)
 
 
 def test_result_preflights_missing_support_value_before_nested_parsing(
     square_result: PolytopeSupportResult,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A serialized result omitting ``support_value`` is rejected before
-    the retained V-polytope pays its exact extremality proof."""
-
-    _forbid_extremality_proof(monkeypatch)
     payload = square_result.model_dump(mode="json")
     del payload["support_value"]
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.support_value_binding"):
         PolytopeSupportResult.model_validate(payload)
 
 
 def test_result_preflights_malformed_support_value_before_nested_parsing(
     square_result: PolytopeSupportResult,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A ``support_value`` that cannot construct a canonical rational is
-    rejected before the hull proof."""
-
-    _forbid_extremality_proof(monkeypatch)
     payload = square_result.model_dump(mode="json")
     payload["support_value"] = {"num": "0"}
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.canonical_rational"):
         PolytopeSupportResult.model_validate(payload)
 
     payload = square_result.model_dump(mode="json")
     payload["support_value"] = {"num": "invalid", "den": "1"}
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.canonical_rational"):
         PolytopeSupportResult.model_validate(payload)
 
     payload = square_result.model_dump(mode="json")
     payload["support_value"] = {"num": "2", "den": "4"}
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.canonical_rational"):
         PolytopeSupportResult.model_validate(payload)
 
 
 def test_result_preflights_missing_exposed_face_before_nested_parsing(
     square_result: PolytopeSupportResult,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A serialized result omitting ``exposed_face`` is rejected before
-    the retained V-polytope pays its exact extremality proof."""
-
-    _forbid_extremality_proof(monkeypatch)
     payload = square_result.model_dump(mode="json")
     del payload["exposed_face"]
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.exposed_face_required"):
         PolytopeSupportResult.model_validate(payload)
 
 
 def test_result_preflights_malformed_exposed_face_before_nested_parsing(
     square_result: PolytopeSupportResult,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An exposed face violating a published structural constraint is
-    rejected before the hull proof."""
-
-    _forbid_extremality_proof(monkeypatch)
     payload = square_result.model_dump(mode="json")
     payload["exposed_face"] = {"space": {"axes": ["x", "y"]}}
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.exposed_face_shape"):
         PolytopeSupportResult.model_validate(payload)
 
     payload = square_result.model_dump(mode="json")
     payload["exposed_face"]["vertices"][0]["vertex_id"] = 7
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.exposed_face_vertex_shape"):
         PolytopeSupportResult.model_validate(payload)
 
     payload = square_result.model_dump(mode="json")
@@ -800,22 +665,17 @@ def test_result_preflights_malformed_exposed_face_before_nested_parsing(
         "den": "1",
     }
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.canonical_rational"):
         PolytopeSupportResult.model_validate(payload)
 
 
 def test_result_preflights_broken_face_invariants_before_nested_parsing(
     square_result: PolytopeSupportResult,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An exposed face whose entries violate the defining ordering or
-    distinctness invariants is rejected before the hull proof."""
-
-    _forbid_extremality_proof(monkeypatch)
     payload = square_result.model_dump(mode="json")
     payload["exposed_face"]["vertices"].reverse()
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.exposed_face_vertex"):
         PolytopeSupportResult.model_validate(payload)
 
     payload = square_result.model_dump(mode="json")
@@ -823,41 +683,29 @@ def test_result_preflights_broken_face_invariants_before_nested_parsing(
     duplicated["vertex_id"] = "zz_dup"
     payload["exposed_face"]["vertices"].append(duplicated)
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.exposed_face_coordinates_unique"):
         PolytopeSupportResult.model_validate(payload)
 
 
 def test_result_preflights_foreign_exposed_face_space_before_nested_parsing(
     square_result: PolytopeSupportResult,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An exposed face declaring a different, individually valid raw space
-    is rejected before the retained source pays its exact extremality
-    proof, exactly as the covector space is compared in the same gate."""
-
-    _forbid_extremality_proof(monkeypatch)
     payload = square_result.model_dump(mode="json")
     payload["exposed_face"]["space"] = {"axes": ["u", "v"]}
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.coordinate_space_mismatch"):
         PolytopeSupportResult.model_validate(payload)
 
     payload = square_result.model_dump(mode="json")
     payload["exposed_face"]["space"] = {"axes": ["y", "x"]}
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.coordinate_space_mismatch"):
         PolytopeSupportResult.model_validate(payload)
 
 
 def test_result_preflights_built_foreign_exposed_face_space_before_nested_parsing(
     square_result: PolytopeSupportResult,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A serialized near-limit source paired with an already-built face
-    from a different space is rejected by the same raw gate before nested
-    parsing reconstructs (and proves) the retained polytope."""
-
-    _forbid_extremality_proof(monkeypatch)
     payload = square_result.model_dump(mode="json")
     payload["exposed_face"] = RationalExposedFace(
         space=RationalCoordinateSpace(axes=("u", "v")),
@@ -873,7 +721,7 @@ def test_result_preflights_built_foreign_exposed_face_space_before_nested_parsin
         ),
     )
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.coordinate_space_mismatch"):
         PolytopeSupportResult.model_validate(payload)
 
 
@@ -941,16 +789,11 @@ def test_built_matching_exposed_face_composes_with_serialized_result(
 
 def test_result_rejects_forbidden_extra_field_before_nested_parsing(
     square_result: PolytopeSupportResult,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A forbidden outer field is rejected before the retained
-    V-polytope pays its exact extremality proof."""
-
-    _forbid_extremality_proof(monkeypatch)
     payload = square_result.model_dump(mode="json")
     payload["junk"] = 1
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.unexpected_fields"):
         PolytopeSupportResult.model_validate(payload)
 
 
@@ -1209,59 +1052,42 @@ def test_support_example_teaches_common_space_precondition() -> None:
     assert "identical to the polytope's" in only_example.description
 
 
-def test_surrogate_axis_label_rejected_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A lone surrogate axis label cannot cross strict JSON serialization,
-    so the request must fail on label validation before the exact
-    extremality proof runs."""
-    _forbid_extremality_proof(monkeypatch)
+def test_surrogate_axis_label_rejected_before_hull_proof() -> None:
     payload = _square_payload()
     payload["polytope"]["space"]["axes"] = ["x\ud800", "y"]
     payload["covector"]["space"]["axes"] = ["x\ud800", "y"]
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.unicode_scalar_label"):
         PolytopeSupportRequest.model_validate(payload)
 
 
-def test_surrogate_vertex_id_rejected_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _forbid_extremality_proof(monkeypatch)
-    payload = _square_payload()
+def test_surrogate_vertex_id_rejected_before_hull_proof() -> None:
+    payload = PolytopeSupportRequest(
+        polytope=_square(), covector=_covector(1, 0)
+    ).model_dump()
     payload["polytope"]["vertices"][1]["vertex_id"] = "br\ud800"
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull(
+        "string_unicode", ("polytope", "vertices", 1, "vertex_id")
+    ):
         PolytopeSupportRequest.model_validate(payload)
 
 
 def test_result_preflights_surrogate_face_vertex_id_before_nested_parsing(
     square_result: PolytopeSupportResult,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An exposed-face vertex ID outside the Unicode scalar label grammar
-    fails the raw conclusion gate before nested parsing can reach the
-    retained source's exact extremality proof."""
-    _forbid_extremality_proof(monkeypatch)
     payload = square_result.model_dump(mode="json")
     payload["exposed_face"]["vertices"][0]["vertex_id"] = "top_left\ud800"
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.unicode_scalar_label"):
         PolytopeSupportResult.model_validate(payload)
 
 
-def test_seven_axis_polytope_rejects_support_pairing_before_hull_proof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The canonical space may carry seven axes for facet-profile sources,
-    but support pairs a V-polytope with a covector of at most six
-    components, so the space mismatch is reported by the raw covector gate
-    before any exact proof runs."""
-    _forbid_extremality_proof(monkeypatch)
+def test_seven_axis_polytope_rejects_support_pairing_before_hull_proof() -> None:
     payload = _square_payload()
     payload["polytope"]["space"]["axes"] = [f"x{axis}" for axis in range(7)]
 
-    with pytest.raises(ValidationError):
+    with _rejected_before_hull("polytope.coordinate_space_mismatch"):
         PolytopeSupportRequest.model_validate(payload)
 
 

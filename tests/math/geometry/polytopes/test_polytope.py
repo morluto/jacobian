@@ -1880,13 +1880,8 @@ class TestCanonicalVPolytopeFacetComposition:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A serialized V-polytope whose coordinates are lawful canonical
-        values but outside this operation's facet envelope is guaranteed to
-        fail after reconstruction, so the per-component envelope must be
-        measured before the exact extremality proof can run."""
-
         def unexpected_proof(polytope: object) -> None:
-            raise AssertionError("extremality proof ran before the envelope preflight")
+            pytest.fail("oversized facet coordinates reached the hull proof")
 
         monkeypatch.setattr(
             polytope_operations,
@@ -1894,9 +1889,9 @@ class TestCanonicalVPolytopeFacetComposition:
             unexpected_proof,
         )
         payload = self._serialized_support_simplex(MAX_FACET_COORDINATE_DIGITS + 1)
-
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError) as error:
             FacetIncidenceRequest.model_validate({"vertices": payload})
+        assert error.value.errors()[0]["type"] == "polytope.component_digit_bound"
 
     def test_support_coordinates_at_the_facet_envelope_still_compose(self) -> None:
         """The preflight admits exactly the published envelope: a simplex

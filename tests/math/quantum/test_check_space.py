@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from itertools import product
 from typing import cast
 
 import pytest
+from pydantic import ValidationError
 
 from jacobian.catalog.models import MathTool, OperationDomainValidationError
 from jacobian.math.quantum import (
@@ -96,9 +98,13 @@ class TestAdversarial:
             canonicalize_check_space(("q0", "q0"), (_row("x", [1, 0], [0, 0]),))
 
     @pytest.mark.parametrize("qubit_ids", [(0,), ("",), ("q\ud800",), ("q" * 65,)])
-    def test_native_rejects_noncanonical_qubit_ids(
+    def test_request_and_native_reject_noncanonical_qubit_ids(
         self, qubit_ids: tuple[object, ...]
     ) -> None:
+        with pytest.raises(ValidationError):
+            CheckSpaceCanonicalizeRequest.model_validate(
+                {"qubit_ids": qubit_ids, "generators": (_row("x", [1], [0]),)}
+            )
         with pytest.raises(OperationDomainValidationError):
             canonicalize_check_space(
                 qubit_ids,  # type: ignore[arg-type]
@@ -115,27 +121,13 @@ class TestAdversarial:
     def test_catalog_and_native_reject_noncanonical_generator_ids(
         self, rows: tuple[BinaryPauliRow, ...]
     ) -> None:
-        from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
             CheckSpaceCanonicalizeRequest(qubit_ids=("q",), generators=rows)
         with pytest.raises(OperationDomainValidationError):
             canonicalize_check_space(("q",), rows)
 
-    def test_catalog_and_native_reject_non_string_qubit_ids(self) -> None:
-        from pydantic import ValidationError
-
-        row = _row("x", [1], [0])
-        with pytest.raises(ValidationError):
-            CheckSpaceCanonicalizeRequest(
-                qubit_ids=(0,),  # type: ignore[arg-type]
-                generators=(row,),
-            )
-        with pytest.raises(OperationDomainValidationError):
-            canonicalize_check_space((0,), (row,))  # type: ignore[arg-type]
-
     def test_nonbinary_bits_rejected_at_value_boundary(self) -> None:
-        from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
             BinaryPauliRow(row_id="bad", x_bits=(2,), z_bits=(0,))
@@ -146,23 +138,8 @@ class TestAdversarial:
 
 
 class TestDefiningInvariant:
-    def test_pairing_zero_iff_commute(self) -> None:
-        # Y ~ (1,1) anticommutes with X ~ (1,0): pairing 1*0+1*1 = 1.
-        result = canonicalize_check_space(
-            ("q0",),
-            (_row("x", [1], [0]), _row("y", [1], [1])),
-        )
-        assert result.status == "NOT_ISOTROPIC"
-
     @pytest.mark.parametrize(
-        ("first", "second"),
-        [
-            ((x, z), (x2, z2))
-            for x in (0, 1)
-            for z in (0, 1)
-            for x2 in (0, 1)
-            for z2 in (0, 1)
-        ],
+        ("first", "second"), tuple(product(product((0, 1), repeat=2), repeat=2))
     )
     def test_one_qubit_pairing_matches_binary_symplectic_formula(
         self,
@@ -177,9 +154,14 @@ class TestDefiningInvariant:
                 _row("b", [second[0]], [second[1]]),
             ),
         )
+        assert result.qubit_ids == ("q",)
         if expected:
             assert result.status == "NOT_ISOTROPIC"
             assert result.witness is not None and result.witness.pairing == 1
+            assert (result.witness.first_row_id, result.witness.second_row_id) == (
+                "a",
+                "b",
+            )
         else:
             assert result.status == "ISOTROPIC_CHECK_SPACE"
             assert result.witness is None
@@ -242,9 +224,5 @@ class TestNativeVsCatalogParity:
             ),
         )
         assert tool.run(request) == canonicalize_check_space(
-            ("q0", "q1"),
-            (
-                _row("xx", [1, 1], [0, 0]),
-                _row("zz", [0, 0], [1, 1]),
-            ),
+            request.qubit_ids, request.generators
         )

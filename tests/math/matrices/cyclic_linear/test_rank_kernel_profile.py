@@ -126,7 +126,6 @@ def test_scalar_x_minus_one_drops_only_the_trivial_component() -> None:
         _symbol(period=6, entries=((0, 0, 0, -1), (0, 0, 1, 1)))
     )
 
-    assert tuple(component.order for component in result.components) == (1, 2, 3, 6)
     assert tuple(
         (component.order, component.rank, component.nullity)
         for component in result.components
@@ -141,10 +140,17 @@ def test_scalar_x_minus_one_drops_only_the_trivial_component() -> None:
     assert vector[0] != 0
 
 
-def test_serialized_profile_verifier_rejects_forged_crt_claim() -> None:
-    result = cyclic_rational_rank_kernel_profile(
+@pytest.fixture(scope="module")
+def identity_profile() -> CyclicRationalRankKernelProfile:
+    return cyclic_rational_rank_kernel_profile(
         _symbol(period=3, entries=((0, 0, 0, 1),))
     )
+
+
+def test_serialized_profile_verifier_rejects_forged_crt_claim(
+    identity_profile: CyclicRationalRankKernelProfile,
+) -> None:
+    result = identity_profile
     decoded = type(result).model_validate_json(result.model_dump_json(), strict=True)
     assert verify_cyclic_rational_rank_kernel_profile(decoded)
 
@@ -156,13 +162,14 @@ def test_serialized_profile_verifier_rejects_forged_crt_claim() -> None:
     assert not verify_cyclic_rational_rank_kernel_profile(forged)
 
 
-def test_profile_verifier_propagates_expired_request() -> None:
-    claim = cyclic_rational_rank_kernel_profile(_symbol(period=1, entries=()))
+def test_profile_verifier_propagates_expired_request(
+    identity_profile: CyclicRationalRankKernelProfile,
+) -> None:
     started = time.monotonic()
     with request_execution(started):
         bind_request_deadline(started - 1)
         with pytest.raises(OperationExecutionTimeoutError, match="deadline expired"):
-            verify_cyclic_rational_rank_kernel_profile(claim)
+            verify_cyclic_rational_rank_kernel_profile(identity_profile)
 
 
 def test_forged_worker_kernel_certificate_is_rejected(
@@ -180,18 +187,17 @@ def test_forged_worker_kernel_certificate_is_rejected(
 
 
 def test_profile_verifier_propagates_backend_failure(
+    identity_profile: CyclicRationalRankKernelProfile,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from jacobian.math.matrices.cyclic_linear import _kernel_process
-
-    claim = cyclic_rational_rank_kernel_profile(_symbol(period=1, entries=()))
 
     def unavailable_worker(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("cyclic worker unavailable")
 
     monkeypatch.setattr(_kernel_process, "run_cyclotomic_kernels", unavailable_worker)
     with pytest.raises(RuntimeError, match="cyclic worker unavailable"):
-        verify_cyclic_rational_rank_kernel_profile(claim)
+        verify_cyclic_rational_rank_kernel_profile(identity_profile)
 
 
 def _rational_rowspace(
@@ -429,16 +435,9 @@ def test_zero_and_identity_operators_have_complete_exact_profiles(kind: str) -> 
     assert result.global_rank == expected_rank
     assert result.global_nullity == 8 - expected_rank
     assert len(result.global_kernel_basis.vectors) == result.global_nullity
-    assert all(
-        component.nonzero_minor is None
-        for component in result.components
-        if kind == "zero"
-    )
-    assert all(
-        component.nonzero_minor is not None
-        for component in result.components
-        if kind == "identity"
-    )
+    assert tuple(c.order for c in result.components) == (1, 2, 4)
+    for component in result.components:
+        assert (component.nonzero_minor is None) == (kind == "zero")
 
 
 def test_period_59_phi_59_flips_rank_and_reconstructs_nontrivial_kernel() -> None:
@@ -497,46 +496,27 @@ def test_period_59_phi_59_flips_rank_and_reconstructs_nontrivial_kernel() -> Non
     )
     assert (mutated.global_rank, mutated.global_nullity) == (59, 0)
 
-    assert (
-        RationalCyclotomicField.model_validate_json(
-            json.dumps(result.components[1].field.model_dump(mode="json")), strict=True
+    component = result.components[1]
+    for model, value in (
+        (RationalCyclotomicField, component.field),
+        (RationalCyclotomicMatrix, component.component_matrix),
+        (RationalCyclotomicVectorSpaceBasis, component.kernel_basis),
+        (RationalCyclotomicElement, component.kernel_basis.vectors[0][0]),
+    ):
+        assert (
+            model.model_validate_json(
+                json.dumps(value.model_dump(mode="json")), strict=True
+            )
+            == value
         )
-        == result.components[1].field
-    )
-    assert (
-        RationalCyclotomicMatrix.model_validate_json(
-            json.dumps(result.components[1].component_matrix.model_dump(mode="json")),
-            strict=True,
-        )
-        == result.components[1].component_matrix
-    )
-    assert (
-        RationalCyclotomicVectorSpaceBasis.model_validate_json(
-            json.dumps(result.components[1].kernel_basis.model_dump(mode="json")),
-            strict=True,
-        )
-        == result.components[1].kernel_basis
-    )
-    assert (
-        RationalCyclotomicElement.model_validate_json(
-            json.dumps(
-                result.components[1].kernel_basis.vectors[0][0].model_dump(mode="json")
-            ),
-            strict=True,
-        )
-        == result.components[1].kernel_basis.vectors[0][0]
-    )
 
 
-def test_cyclotomic_parent_is_bound_to_exact_component_order() -> None:
-    result = cyclic_rational_rank_kernel_profile(
-        _symbol(period=3, entries=((0, 0, 0, 1),))
-    )
+def test_cyclotomic_parent_is_bound_to_exact_component_order(
+    identity_profile: CyclicRationalRankKernelProfile,
+) -> None:
+    result = identity_profile
     payload = result.model_dump(mode="json")
-    components = payload["components"]
-    assert isinstance(components, list)
-    component = components[1]
-    assert isinstance(component, dict)
+    component = payload["components"][1]
     component["order"] = 2
 
     with pytest.raises(ValueError) as exc_info:
@@ -612,8 +592,13 @@ def test_global_profile_matches_independently_expanded_rational_map(
 
     expanded = _expanded_matrix(source)
     result = cyclic_rational_rank_kernel_profile(source)
-    assert result.global_rank == expanded.rank()
-    assert result.global_nullity == expanded.cols - expanded.rank()
+    rank = expanded.rank()
+    assert result.global_rank == rank
+    assert (
+        len(result.global_kernel_basis.vectors)
+        == result.global_nullity
+        == expanded.cols - rank
+    )
 
     rows = []
     for vector in result.global_kernel_basis.vectors:
@@ -627,19 +612,19 @@ def test_global_profile_matches_independently_expanded_rational_map(
 
 
 def test_mutation_changes_the_exact_nonvanishing_witness() -> None:
-    full_rank = cyclic_rational_rank_kernel_profile(
+    rank_drop = cyclic_rational_rank_kernel_profile(
         _symbol(period=5, entries=((0, 0, 0, -1), (0, 0, 1, 1)))
     )
     mutated = cyclic_rational_rank_kernel_profile(
         _symbol(period=5, entries=((0, 0, 0, 1),))
     )
 
-    assert full_rank.components[0].nonzero_minor is None
+    assert rank_drop.components[0].nonzero_minor is None
     assert mutated.components[0].nonzero_minor is not None
     assert _coefficients(mutated.components[0].nonzero_minor.determinant) == (
         Fraction(1),
     )
-    assert full_rank.symbol != mutated.symbol
+    assert rank_drop.symbol != mutated.symbol
 
 
 def test_request_and_result_round_trip_strictly() -> None:
@@ -662,32 +647,18 @@ def test_request_and_result_round_trip_strictly() -> None:
     )
 
 
-def test_native_profile_is_not_rejected_by_the_transport_byte_cap() -> None:
+@pytest.mark.parametrize("published", [False, True], ids=["native", "catalog"])
+def test_mathematical_admission_above_transport_cap(published: bool) -> None:
     source = _symbol(
-        period=1,
-        source_dimension=128,
-        target_dimension=1,
-        entries=((0, 0, 0, 10**63),),
+        period=1, source_dimension=128, target_dimension=1, entries=((0, 0, 0, 10**63),)
     )
-
-    result = cyclic_rational_rank_kernel_profile(source)
-
-    assert (result.global_rank, result.global_nullity) == (1, 127)
-
-
-def test_published_profile_adapter_uses_the_mathematical_admission() -> None:
-    request = CyclicRationalRankKernelProfileRequest(
-        symbol=_symbol(
-            period=1,
-            source_dimension=128,
-            target_dimension=1,
-            entries=((0, 0, 0, 10**63),),
-        )
+    result = (
+        TOOLS[0].run(CyclicRationalRankKernelProfileRequest(symbol=source))
+        if published
+        else cyclic_rational_rank_kernel_profile(source)
     )
-
-    result = TOOLS[0].run(request)
-
     assert (result.global_rank, result.global_nullity) == (1, 127)
+    assert len(result.global_kernel_basis.vectors) == 127
 
 
 def test_symbol_requires_canonical_support_and_bounded_rationals() -> None:

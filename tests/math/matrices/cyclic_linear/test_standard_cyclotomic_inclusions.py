@@ -30,6 +30,12 @@ from jacobian.math.matrices.cyclic_linear._models import (
 from jacobian.math.matrices.cyclic_linear._tools import TOOLS
 
 
+def _inclusion(source: int, target: int) -> CyclotomicFieldInclusion:
+    return cyclotomic_field_inclusion(
+        RationalCyclotomicField(order=source), RationalCyclotomicField(order=target)
+    )
+
+
 def _element(order: int, *coordinates: tuple[int, int]) -> RationalCyclotomicElement:
     return RationalCyclotomicElement(
         field=RationalCyclotomicField(order=order),
@@ -41,9 +47,7 @@ def _element(order: int, *coordinates: tuple[int, int]) -> RationalCyclotomicEle
 
 
 def test_standard_inclusion_has_reduced_generator_image_and_maps_exactly() -> None:
-    inclusion = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=3), RationalCyclotomicField(order=6)
-    )
+    inclusion = _inclusion(3, 6)
     assert tuple(value.as_fraction() for value in inclusion.generator_image) == (
         Fraction(-1),
         Fraction(1),
@@ -58,12 +62,8 @@ def test_standard_inclusion_has_reduced_generator_image_and_maps_exactly() -> No
 
 @pytest.mark.parametrize("operand", ("first", "second"))
 def test_composition_reports_forged_generator_image_operand(operand: str) -> None:
-    first = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=3), RationalCyclotomicField(order=6)
-    )
-    second = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=6), RationalCyclotomicField(order=12)
-    )
+    first = _inclusion(3, 6)
+    second = _inclusion(6, 12)
     forged = first if operand == "first" else second
     forged = forged.model_copy(
         update={
@@ -99,6 +99,7 @@ def test_element_map_matches_independent_polynomial_substitution(
     )
     actual = apply_cyclotomic_field_inclusion(inclusion, element)
 
+    assert actual.field == inclusion.target
     x = symbols("x")
     modulus = Poly(cyclotomic_poly(target_order, x), x, domain="QQ")
     substituted = Poly(0, x, domain="QQ")
@@ -125,13 +126,10 @@ def test_standard_inclusions_compose_and_apply_after_json_round_trip() -> None:
             {"source": {"order": 3}, "target": {"order": 12}}
         )
     ).model_dump(mode="json")
-    first = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=3), RationalCyclotomicField(order=6)
-    )
-    second = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=6), RationalCyclotomicField(order=12)
-    )
+    first = _inclusion(3, 6)
+    second = _inclusion(6, 12)
     composed = compose_cyclotomic_field_inclusions(first, second)
+    assert composed == _inclusion(3, 12)
     assert composed.model_dump(mode="json") == direct
 
     request = CyclotomicElementMapRequest(
@@ -151,28 +149,9 @@ def test_standard_inclusions_compose_and_apply_after_json_round_trip() -> None:
 
 
 def test_composition_is_native_only_and_not_a_catalog_operation() -> None:
-    """Composition is a call-order helper, not a distinct postcondition.
-
-    ``cyclotomic_field_inclusion(first.source, second.target)`` already
-    publishes the same canonical inclusion, so a catalog entry for
-    composition would add a redundant discovery target that describes a
-    call order rather than a mathematical relation.
-    """
-
     assert all(
         tool.operation_id != "matrix.cyclic.cyclotomic_inclusion.compose"
         for tool in TOOLS
-    )
-    first = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=3), RationalCyclotomicField(order=6)
-    )
-    second = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=6), RationalCyclotomicField(order=12)
-    )
-    assert compose_cyclotomic_field_inclusions(first, second) == (
-        cyclotomic_field_inclusion(
-            RationalCyclotomicField(order=3), RationalCyclotomicField(order=12)
-        )
     )
 
 
@@ -185,9 +164,7 @@ def test_identity_inclusion_accepts_large_bounded_element() -> None:
 
 
 def test_sparse_constant_maps_at_height_boundary_under_nonidentity_inclusion() -> None:
-    inclusion = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=5), RationalCyclotomicField(order=10)
-    )
+    inclusion = _inclusion(5, 10)
     element = _element(5, (10**255, 1), (0, 1), (0, 1), (0, 1))
     mapped = apply_cyclotomic_field_inclusion(inclusion, element)
     assert mapped.field == inclusion.target
@@ -196,9 +173,7 @@ def test_sparse_constant_maps_at_height_boundary_under_nonidentity_inclusion() -
 
 
 def test_target_coordinate_cancellation_is_kept_within_height_boundary() -> None:
-    inclusion = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=3), RationalCyclotomicField(order=6)
-    )
+    inclusion = _inclusion(3, 6)
     value = 9 * 10**255
     element = _element(3, (value, 1), (value, 1))
 
@@ -211,9 +186,7 @@ def test_target_coordinate_cancellation_is_kept_within_height_boundary() -> None
 
 
 def test_mapped_coordinate_denominators_are_bounded_after_reduction() -> None:
-    inclusion = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=4), RationalCyclotomicField(order=8)
-    )
+    inclusion = _inclusion(4, 8)
     p = 10**255 + 1
     q = 10**255 + 3
     element = _element(4, (1, p), (1, q))
@@ -232,9 +205,7 @@ def test_mapped_scalar_growth_is_admitted_before_coordinate_accumulation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(cyclic_operations, "MAX_CYCLIC_MAP_INTERMEDIATE_DIGITS", 500)
-    inclusion = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=3), RationalCyclotomicField(order=6)
-    )
+    inclusion = _inclusion(3, 6)
     p = 10**255 + 1
     q = 10**255 + 3
     element = _element(3, (1, p), (1, q))
@@ -248,9 +219,7 @@ def test_mapped_scalar_growth_is_admitted_before_coordinate_accumulation(
 
 
 def test_catalog_element_map_preserves_resource_admission_classification() -> None:
-    inclusion = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=3), RationalCyclotomicField(order=6)
-    )
+    inclusion = _inclusion(3, 6)
     value = 9 * 10**255
     element = _element(3, (value, 1), (-value, 1))
     tool = next(
@@ -279,12 +248,8 @@ def test_inclusion_rejects_nondividing_parent() -> None:
 
 
 def test_composition_and_element_parent_errors_point_to_real_fields() -> None:
-    first = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=3), RationalCyclotomicField(order=6)
-    )
-    second = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=4), RationalCyclotomicField(order=8)
-    )
+    first = _inclusion(3, 6)
+    second = _inclusion(4, 8)
     with pytest.raises(OperationDomainValidationError) as composition_error:
         compose_cyclotomic_field_inclusions(first, second)
     assert composition_error.value.errors()[0]["loc"] == ("second", "source")
@@ -296,9 +261,7 @@ def test_composition_and_element_parent_errors_point_to_real_fields() -> None:
 
 
 def test_invalid_map_operands_report_their_own_paths() -> None:
-    inclusion = cyclotomic_field_inclusion(
-        RationalCyclotomicField(order=3), RationalCyclotomicField(order=6)
-    )
+    inclusion = _inclusion(3, 6)
     element = _element(3, (1, 1), (0, 1))
     forged_inclusion = inclusion.model_copy(update={"generator_image": ()})
     with pytest.raises(OperationDomainValidationError) as inclusion_error:

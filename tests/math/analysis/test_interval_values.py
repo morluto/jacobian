@@ -8,7 +8,6 @@ import pytest
 from pydantic import ValidationError
 
 from jacobian._exact import CanonicalRational
-from jacobian.math.analysis import intervals
 from jacobian.math.analysis.intervals import ClosedRationalInterval, RationalBox
 
 
@@ -22,7 +21,6 @@ def test_zero_dimensional_box_round_trips_with_its_parent_and_axis() -> None:
     assert RationalBox.model_validate_json(box.model_dump_json(), strict=True) == box
     assert box.domain == "QQ"
     assert box.variables == ()
-    assert intervals.RationalBox is RationalBox
 
 
 def test_box_preserves_ordered_axes_and_zero_width_coordinates() -> None:
@@ -35,49 +33,26 @@ def test_box_preserves_ordered_axes_and_zero_width_coordinates() -> None:
 
 
 @pytest.mark.parametrize(
-    ("payload", "error_type"),
-    (
-        (
-            {
-                "variables": ["x", "x"],
-                "intervals": [
-                    {
-                        "lower": {"num": "0", "den": "1"},
-                        "upper": {"num": "1", "den": "1"},
-                    },
-                    {
-                        "lower": {"num": "0", "den": "1"},
-                        "upper": {"num": "1", "den": "1"},
-                    },
-                ],
-            },
-            "interval.duplicate_variable",
-        ),
-        (
-            {
-                "variables": ["x"],
-                "intervals": [],
-            },
-            "interval.axis_length",
-        ),
-        (
-            {
-                "variables": ["x"],
-                "intervals": [
-                    {
-                        "lower": {"num": "2", "den": "1"},
-                        "upper": {"num": "1", "den": "1"},
-                    },
-                ],
-            },
-            "interval.endpoint_order",
-        ),
-    ),
+    ("variables", "bounds", "error_type"),
+    [
+        (("x", "x"), ((0, 1), (0, 1)), "interval.duplicate_variable"),
+        (("x",), (), "interval.axis_length"),
+        (("x",), ((2, 1),), "interval.endpoint_order"),
+    ],
 )
 def test_box_rejects_noncanonical_axes_and_intervals(
-    payload: dict[str, object],
-    error_type: str,
+    variables: tuple[str, ...], bounds: tuple[tuple[int, int], ...], error_type: str
 ) -> None:
+    payload = {
+        "variables": variables,
+        "intervals": [
+            {
+                "lower": _q(lo).model_dump(mode="json"),
+                "upper": _q(hi).model_dump(mode="json"),
+            }
+            for lo, hi in bounds
+        ],
+    }
     with pytest.raises(ValidationError) as error:
         RationalBox.model_validate_json(json.dumps(payload))
     assert error.value.errors()[0]["type"] == error_type

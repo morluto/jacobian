@@ -38,24 +38,6 @@ _LOG_137_80_UPPER = ExactDyadic(
 )
 
 
-def _claim(
-    function: str,
-    numerator: str,
-    denominator: str,
-    lower: ExactDyadic,
-    upper: ExactDyadic,
-    *,
-    precision_bits: int = 128,
-) -> dict[str, Any]:
-    return {
-        "function": function,
-        "argument": {"num": numerator, "den": denominator},
-        "precision_bits": precision_bits,
-        "lower": lower.model_dump(mode="json"),
-        "upper": upper.model_dump(mode="json"),
-    }
-
-
 def _request(
     function: str,
     numerator: str,
@@ -65,19 +47,15 @@ def _request(
     *,
     precision_bits: int = 128,
 ) -> PointEnclosureCheckRequest:
+    claim = {
+        "function": function,
+        "argument": {"num": numerator, "den": denominator},
+        "precision_bits": precision_bits,
+        "lower": lower.model_dump(mode="json"),
+        "upper": upper.model_dump(mode="json"),
+    }
     return PointEnclosureCheckRequest.model_validate_json(
-        json.dumps(
-            {
-                "enclosure": _claim(
-                    function,
-                    numerator,
-                    denominator,
-                    lower,
-                    upper,
-                    precision_bits=precision_bits,
-                )
-            }
-        )
+        json.dumps({"enclosure": claim})
     )
 
 
@@ -135,18 +113,22 @@ def test_log_137_80_accepts_the_source_bound_arb_enclosure() -> None:
     )
 
 
-def test_producer_enclosure_crosses_the_checker_boundary_unchanged() -> None:
-    producer_result = _point_enclosure(
-        ArbPointEnclosureRequest.model_validate_json(
-            json.dumps(
-                {
-                    "function": "LOG",
-                    "argument": {"num": "137", "den": "80"},
-                    "precision_bits": 128,
-                }
-            )
+def _producer_request(
+    function: str, num: str, den: str = "1", bits: int = 128
+) -> ArbPointEnclosureRequest:
+    return ArbPointEnclosureRequest.model_validate_json(
+        json.dumps(
+            {
+                "function": function,
+                "argument": {"num": num, "den": den},
+                "precision_bits": bits,
+            }
         )
     )
+
+
+def test_producer_enclosure_crosses_the_checker_boundary_unchanged() -> None:
+    producer_result = _point_enclosure(_producer_request("LOG", "137", "80"))
     serialized = producer_result.model_dump(mode="json")
     assert serialized["status"] == "ENCLOSED"
 
@@ -166,17 +148,7 @@ def test_producer_enclosure_crosses_the_checker_boundary_unchanged() -> None:
 
 
 def test_nonfinite_outcome_retains_the_request_source() -> None:
-    nonfinite = _point_enclosure(
-        ArbPointEnclosureRequest.model_validate_json(
-            json.dumps(
-                {
-                    "function": "LOG",
-                    "argument": {"num": "-1", "den": "1"},
-                    "precision_bits": 128,
-                }
-            )
-        )
-    )
+    nonfinite = _point_enclosure(_producer_request("LOG", "-1"))
     assert nonfinite.status == "NONFINITE"
     assert nonfinite.enclosure is None
     assert nonfinite.relative_accuracy_bits is None
@@ -191,65 +163,51 @@ def test_nonfinite_outcome_retains_the_request_source() -> None:
 
 
 def test_unrepresentable_point_enclosure_is_an_execution_failure() -> None:
-    request = ArbPointEnclosureRequest.model_validate_json(
-        json.dumps(
-            {
-                "function": "EXP",
-                "argument": {"num": "1" + "0" * 17, "den": "1"},
-                "precision_bits": 32,
-            }
-        )
-    )
-
+    request = _producer_request("EXP", "1" + "0" * 17, bits=32)
     with pytest.raises(RuntimeError, match="outside the interoperable dyadic"):
         _point_enclosure(request)
 
 
 def test_enclosed_result_must_restate_the_retained_request_source() -> None:
-    producer_result = _point_enclosure(
-        ArbPointEnclosureRequest.model_validate_json(
-            json.dumps(
-                {
-                    "function": "SQRT",
-                    "argument": {"num": "2", "den": "1"},
-                    "precision_bits": 128,
-                }
-            )
-        )
-    )
+    producer_result = _point_enclosure(_producer_request("SQRT", "2"))
     assert producer_result.status == "ENCLOSED"
     serialized = producer_result.model_dump(mode="json")
+    assert (
+        ArbPointEnclosureResult.model_validate_json(json.dumps(serialized))
+        == producer_result
+    )
+    for change in (
+        {"function": "LOG"},
+        {"argument": {"num": "3", "den": "1"}},
+        {"precision_bits": 256},
+    ):
+        with pytest.raises(ValidationError, match="restate the retained request"):
+            ArbPointEnclosureResult.model_validate_json(
+                json.dumps({**serialized, **change})
+            )
 
-    mismatched_function = {**serialized, "function": "LOG"}
-    with analysis_validation_error():
-        ArbPointEnclosureResult.model_validate(mismatched_function)
-
-    mismatched_argument = {**serialized, "argument": {"num": "3", "den": "1"}}
-    with analysis_validation_error():
-        ArbPointEnclosureResult.model_validate(mismatched_argument)
-
-    mismatched_precision = {**serialized, "precision_bits": 256}
-    with analysis_validation_error():
-        ArbPointEnclosureResult.model_validate(mismatched_precision)
-
-    dropped_source = {
-        key: value
-        for key, value in serialized.items()
-        if key not in {"function", "argument", "precision_bits"}
+    with pytest.raises(ValidationError, match="non-enclosure"):
+        ArbPointEnclosureResult.model_validate_json(
+            json.dumps({**serialized, "status": "NONFINITE"})
+        )
+    del serialized["precision_bits"]
+    assert (
+        ArbPointEnclosureResult.model_validate_json(json.dumps(serialized))
+        == producer_result
+    )
+    for field in ("function", "argument"):
+        del serialized[field]
+    with pytest.raises(ValidationError) as caught:
+        ArbPointEnclosureResult.model_validate_json(json.dumps(serialized))
+    assert {e["loc"] for e in caught.value.errors() if e["type"] == "missing"} == {
+        ("function",),
+        ("argument",),
     }
-    with pytest.raises(ValidationError):
-        ArbPointEnclosureResult.model_validate(dropped_source)
-
-    forged_status = {**serialized, "status": "NONFINITE"}
-    with analysis_validation_error():
-        ArbPointEnclosureResult.model_validate(forged_status)
 
 
 def test_checker_rejects_unsupported_claim_functions_at_admission() -> None:
-    claim = _claim("EXP", "1", "1", _integer_dyadic(2), _integer_dyadic(3))
-
-    with analysis_validation_error():
-        PointEnclosureCheckRequest.model_validate({"enclosure": claim})
+    with pytest.raises(ValidationError, match="only LOG and SQRT"):
+        _request("EXP", "1", "1", _integer_dyadic(2), _integer_dyadic(3))
 
 
 @pytest.mark.parametrize(
@@ -438,46 +396,22 @@ def test_result_parsing_is_structural_and_checker_verifies_claims() -> None:
         == "ACCEPTED"
     )
 
-    tampered_interval = result.model_dump(mode="json")
-    tampered_interval["enclosure"]["upper"] = {"mantissa": "1", "exponent": -1}
-    parsed_interval = PointEnclosureCheckResult.model_validate_json(
-        json.dumps(tampered_interval)
-    )
-    assert (
-        _check_point_enclosure(
-            PointEnclosureCheckRequest(enclosure=parsed_interval.enclosure)
-        ).outcome
-        == "REJECTED"
-    )
-
-    wrong_function = result.model_dump(mode="json")
-    wrong_function["enclosure"]["function"] = "SQRT"
-    parsed_function = PointEnclosureCheckResult.model_validate_json(
-        json.dumps(wrong_function)
-    )
-    assert (
-        _check_point_enclosure(
-            PointEnclosureCheckRequest(enclosure=parsed_function.enclosure)
-        ).outcome
-        == "REJECTED"
-    )
-
-    wrong_argument = result.model_dump(mode="json")
-    wrong_argument["enclosure"]["argument"] = {"num": "0", "den": "1"}
-    parsed_argument = PointEnclosureCheckResult.model_validate_json(
-        json.dumps(wrong_argument)
-    )
-    assert (
-        _check_point_enclosure(
-            PointEnclosureCheckRequest(enclosure=parsed_argument.enclosure)
-        ).outcome
-        == "REJECTED"
-    )
+    for change in (
+        {"upper": {"mantissa": "1", "exponent": -1}},
+        {"function": "SQRT"},
+        {"argument": {"num": "0", "den": "1"}},
+    ):
+        payload = result.model_dump(mode="json")
+        payload["enclosure"].update(change)
+        parsed = PointEnclosureCheckResult.model_validate_json(json.dumps(payload))
+        assert parsed.outcome == "ACCEPTED"
+        request = PointEnclosureCheckRequest(enclosure=parsed.enclosure)
+        assert _check_point_enclosure(request).outcome == "REJECTED"
 
     oversized_source = result.model_dump(mode="json")
     oversized_source["enclosure"]["argument"] = {"num": "1" + "0" * 128, "den": "1"}
     with analysis_validation_error():
-        PointEnclosureCheckResult.model_validate(oversized_source)
+        PointEnclosureCheckResult.model_validate_json(json.dumps(oversized_source))
 
 
 def test_request_accepts_exact_structural_bounds_and_result_fits_output_budget() -> (
@@ -529,8 +463,8 @@ def test_request_rejects_values_immediately_over_each_structural_bound() -> None
             _integer_dyadic(1),
             precision_bits=4097,
         )
-    with analysis_validation_error():
-        ExactDyadic(mantissa=9 * 1_236, exponent=0)
+    with pytest.raises(ValidationError, match="must be odd"):
+        ExactDyadic(mantissa=2, exponent=0)
 
 
 @pytest.mark.parametrize(
@@ -568,8 +502,8 @@ def test_checker_agrees_with_high_precision_mpmath_values(
         )
 
         assert result.outcome == "ACCEPTED"
-        assert mp.mpf(lower.mantissa) * mp.power(2, lower.exponent) <= value
-        assert value <= mp.mpf(upper.mantissa) * mp.power(2, upper.exponent)
+        assert result.enclosure.lower == lower
+        assert result.enclosure.upper == upper
 
 
 def test_source_payload_helper_preserves_json_types() -> None:

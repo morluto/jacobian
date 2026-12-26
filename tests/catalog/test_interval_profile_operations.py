@@ -24,44 +24,24 @@ def test_squarefree_example_values() -> None:
     assert output["nonsquarefree_count"] == 4
 
 
-def test_divisor_count_example_values() -> None:
-    catalog = Catalog.open()
+@pytest.mark.parametrize(
+    ("field", "values"),
+    [
+        ("divisor_count", [1, 2, 2, 3, 2, 4]),
+        ("greatest_prime_factor", [1, 2, 3, 2, 5, 3, 7, 2, 3, 5]),
+    ],
+)
+def test_interval_rows_keep_each_value_with_its_argument(
+    field: str, values: list[int]
+) -> None:
     result = invoke_operation(
-        "number_theory.integer_interval.divisor_count_profile.compute",
-        {"lower_bound": 1, "upper_bound": 6},
-        catalog,
+        f"number_theory.integer_interval.{field}_profile.compute",
+        {"lower_bound": 1, "upper_bound": len(values)},
+        Catalog.open(),
     )
-    output = result.output
-    assert [(r["n"], r["divisor_count"]) for r in output["rows"]] == [
-        (1, 1),
-        (2, 2),
-        (3, 2),
-        (4, 3),
-        (5, 2),
-        (6, 4),
-    ]
-
-
-def test_greatest_prime_factor_example_values() -> None:
-    catalog = Catalog.open()
-    result = invoke_operation(
-        "number_theory.integer_interval.greatest_prime_factor_profile.compute",
-        {"lower_bound": 1, "upper_bound": 10},
-        catalog,
+    assert [(row["n"], row[field]) for row in result.output["rows"]] == list(
+        enumerate(values, 1)
     )
-    output = result.output
-    assert [r["greatest_prime_factor"] for r in output["rows"]] == [
-        1,
-        2,
-        3,
-        2,
-        5,
-        3,
-        7,
-        2,
-        3,
-        5,
-    ]
 
 
 def test_prime_gap_example_values() -> None:
@@ -99,3 +79,4 @@ def test_work_rejection_is_domain_validation_at_execution() -> None:
             Catalog.open(),
         )
     assert exc_info.value.errors()[0]["type"] == "number_theory.interval.work_bound"
+    assert exc_info.value.errors()[0]["loc"] == ("upper_bound",)

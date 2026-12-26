@@ -1,11 +1,12 @@
 """Checking queries must retain the mathematical object and coefficient domain."""
 
 import json
+from typing import Any
 
 import pytest
 
 from jacobian.catalog.catalog import Catalog
-from jacobian.catalog.models import OperationMatchRequest
+from jacobian.catalog.models import MathTool, OperationMatchRequest
 
 
 @pytest.mark.parametrize(
@@ -69,20 +70,18 @@ def test_missing_integer_identity_checker_does_not_claim_neighbor_support(
     assert not matches
 
 
-def test_discovered_factorization_consumes_the_actual_degree_108_polynomial() -> None:
-    from jacobian.math.number_theory.galois._tools import TOOLS
+def _first_operation(need: str) -> MathTool[Any, Any]:
+    catalog = Catalog.open()
+    match = catalog.match(OperationMatchRequest(need=need, limit=1)).matches[0]
+    operation = catalog.operation(match.operation_id)
+    assert operation is not None
+    return operation
 
-    match = (
-        Catalog.open()
-        .match(
-            OperationMatchRequest(
-                need="verify finite field irreducibility of a degree 108 polynomial using Frobenius",
-                limit=1,
-            )
-        )
-        .matches[0]
+
+def test_discovered_factorization_consumes_the_actual_degree_108_polynomial() -> None:
+    operation = _first_operation(
+        "verify finite field irreducibility of a degree 108 polynomial using Frobenius"
     )
-    operation = next(tool for tool in TOOLS if tool.operation_id == match.operation_id)
     coefficients = [1] + [0] * 107 + [1]
     request = operation.request_type.model_validate_json(
         json.dumps({"field_order": 3, "coefficients": coefficients})
@@ -90,25 +89,20 @@ def test_discovered_factorization_consumes_the_actual_degree_108_polynomial() ->
     result = operation.run(request)
     assert result.source_coefficients == tuple(coefficients)
     assert not result.is_irreducible
-    assert any(factor.multiplicity > 1 for factor in result.factors)
+    # Over GF(3), x^108 + 1 = (x^4 + 1)^27.
+    assert result.unit == 1
+    assert sorted((f.coefficients, f.multiplicity) for f in result.factors) == [
+        ((2, 1, 1), 27),
+        ((2, 2, 1), 27),
+    ]
 
 
 def test_discovered_lp_checker_consumes_supplied_candidates_and_rejects_a_perturbation() -> (
     None
 ):
-    from jacobian.math.optimization._tools import TOOLS
-
-    match = (
-        Catalog.open()
-        .match(
-            OperationMatchRequest(
-                need="verify exact rational linear programming primal dual optimality",
-                limit=1,
-            )
-        )
-        .matches[0]
+    operation = _first_operation(
+        "verify exact rational linear programming primal dual optimality"
     )
-    operation = next(tool for tool in TOOLS if tool.operation_id == match.operation_id)
     payload = dict(operation.examples[0].input)
     request = operation.request_type.model_validate_json(json.dumps(payload))
     assert operation.run(request).is_optimal

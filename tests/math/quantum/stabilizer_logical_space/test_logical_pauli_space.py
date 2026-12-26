@@ -68,8 +68,8 @@ def _coordinates(vector: int, positions: tuple[int, ...]) -> tuple[int, ...]:
         (1, ()),
         (1, (0b10,)),  # A maximal check space has zero symplectic rank.
         (2, (0b0100,)),  # Z0 leaves one logical qubit.
-        (2, (0b1001, 0b0110)),  # Bell checks have no logical quotient.
-        (2, (0b0011, 0b1100)),  # A mixed, non-CSS presentation.
+        (2, (0b1001, 0b0110)),  # Mixed XZ and ZX give a maximal space.
+        (2, (0b0011, 0b1100)),  # Bell checks XX and ZZ.
     ],
 )
 def test_quotient_maps_and_form_match_exhaustive_pauli_oracle(
@@ -82,7 +82,15 @@ def test_quotient_maps_and_form_match_exhaustive_pauli_oracle(
     )
     space = logical_pauli_space(source)
 
-    stabilizer = _span(tuple(_bits(row) for row in space.check_space.basis))
+    stabilizer = _span(checks)
+    basis = tuple(_bits(row) for row in space.check_space.basis)
+    assert _span(basis) == stabilizer
+    for i, row in enumerate(basis):
+        unit = tuple(int(i == j) for j in range(len(basis)))
+        included = _apply_map(space.stabilizer_inclusion, unit)
+        assert _apply_map(space.normalizer_embedding, included) == tuple(
+            (row >> j) & 1 for j in range(2 * n)
+        )
     normalizer = frozenset(
         value
         for value in range(1 << (2 * n))
@@ -96,7 +104,7 @@ def test_quotient_maps_and_form_match_exhaustive_pauli_oracle(
 
     # Each ambient normalizer vector gets its canonical coordinates by reading
     # the retained coordinate-selector positions. The projection's kernel is S.
-    projected_classes: set[frozenset[int]] = set()
+    assert len(quotient_basis) == 2 * space.logical_qubits
     for value in normalizer:
         normalizer_coordinates = _coordinates(
             value, space.normalizer_coordinate_positions
@@ -110,25 +118,10 @@ def test_quotient_maps_and_form_match_exhaustive_pauli_oracle(
         representative_coordinates = _apply_map(
             space.quotient_lift, quotient_coordinates
         )
-        representative = 0
-        for row, coefficient in zip(
-            space.normalizer_basis, representative_coordinates, strict=True
-        ):
-            if coefficient:
-                representative ^= _bits(row)
-        assert _apply_map(
-            space.normalizer_embedding, representative_coordinates
-        ) == tuple((representative >> index) & 1 for index in range(2 * n))
-        projected_classes.add(
-            frozenset(representative ^ element for element in stabilizer)
-        )
-
-    oracle_classes = {
-        frozenset(value ^ stabilizer_element for stabilizer_element in stabilizer)
-        for value in normalizer
-    }
-    assert projected_classes == oracle_classes
-    assert len(projected_classes) == 1 << (2 * space.logical_qubits)
+        assert (not any(quotient_coordinates)) == (value in stabilizer)
+        lifted = _apply_map(space.normalizer_embedding, representative_coordinates)
+        representative = sum(bit << i for i, bit in enumerate(lifted))
+        assert representative ^ value in stabilizer
 
     # The stored matrix is the exact form induced from ambient Pauli pairing.
     form = space.induced_symplectic_form.entries
@@ -140,36 +133,17 @@ def test_quotient_maps_and_form_match_exhaustive_pauli_oracle(
 
     # The quotient pairing must be nondegenerate, and changing either ambient
     # representative by an element of S must not change its pairing.
-    quotient_vectors = tuple(range(1 << len(quotient_basis)))
-    for left_coordinates in quotient_vectors:
-        left = 0
-        for index, quotient_vector in enumerate(quotient_basis):
-            if (left_coordinates >> index) & 1:
-                left ^= quotient_vector
+    representatives = _span(quotient_basis)
+    assert len(representatives) == 1 << len(quotient_basis)
+    for left in representatives:
         assert _pairing(left, left, n) == 0
-        if left_coordinates:
-            assert any(
-                sum(
-                    ((left_coordinates >> i) & 1)
-                    * ((right_coordinates >> j) & 1)
-                    * form[i][j].coordinates[0]
-                    for i in range(len(quotient_basis))
-                    for j in range(len(quotient_basis))
-                )
-                % 2
-                for right_coordinates in quotient_vectors
-                if right_coordinates
-            )
-        for right_coordinates in quotient_vectors:
-            right = 0
-            for index, quotient_vector in enumerate(quotient_basis):
-                if (right_coordinates >> index) & 1:
-                    right ^= quotient_vector
+        if left:
+            assert any(_pairing(left, right, n) for right in representatives)
+        for right in representatives:
             assert all(
-                _pairing(left ^ stabilizer_element, right ^ other_stabilizer, n)
-                == _pairing(left, right, n)
-                for stabilizer_element in stabilizer
-                for other_stabilizer in stabilizer
+                _pairing(left ^ a, right ^ b, n) == _pairing(left, right, n)
+                for a in stabilizer
+                for b in stabilizer
             )
 
     # The representative section is a right inverse to quotient projection.
@@ -211,6 +185,7 @@ def test_catalog_manifest_publishes_the_issue_operation_and_example() -> None:
     result = tool.run(request)
     assert isinstance(result, LogicalPauliSpace)
     assert result.logical_qubits == 1
+    assert result.check_space == request
 
 
 def test_nonisotropic_checks_are_not_a_logical_quotient() -> None:

@@ -150,6 +150,26 @@ def test_paired_jobs_collect_runtime_evidence_available_in_each_condition() -> N
     assert control["artifacts"] == ["/logs/agent/trajectory.json"]
 
 
+def _make(
+    tmp_path: Path,
+    arguments: tuple[str, ...],
+    *,
+    environment: dict[str, str],
+    timeout_seconds: float = 120,
+) -> str:
+    # Make imports environment variables as defaults, including the job selection.
+    completed = run_operator_command(
+        "make",
+        arguments,
+        cwd=ROOT,
+        environment={"PATH": os.environ["PATH"], "HOME": str(tmp_path), **environment},
+        timeout_seconds=timeout_seconds,
+    )
+    assert completed.status is ToolCommandStatus.EXITED
+    assert completed.exit_code == 0, completed.stderr.decode(errors="replace")
+    return completed.stdout.decode()
+
+
 def test_agent_eval_resolves_a_current_image_when_not_explicitly_set(
     tmp_path: Path,
 ) -> None:
@@ -174,14 +194,14 @@ def test_agent_eval_resolves_a_current_image_when_not_explicitly_set(
         encoding="utf-8",
     )
     fake_harbor.chmod(0o755)
-    environment = os.environ | {
+    environment = {
         "JACOBIAN_IMAGE": "",
         "SELECTED_IMAGE": selected,
         "TRACE": str(trace),
     }
 
-    completed = run_operator_command(
-        "make",
+    _make(
+        tmp_path,
         (
             "agent-eval",
             "EVAL_EXECUTE=1",
@@ -190,13 +210,8 @@ def test_agent_eval_resolves_a_current_image_when_not_explicitly_set(
             f"HARBOR_RUNNER={fake_harbor}",
             "JACOBIAN_REGISTRY_IMAGE=registry.invalid/jacobian",
         ),
-        cwd=ROOT,
         environment=environment,
-        timeout_seconds=120.0,
     )
-
-    assert completed.status is ToolCommandStatus.EXITED
-    assert completed.exit_code == 0, completed.stderr.decode("utf-8", errors="replace")
     assert trace.read_text(encoding="utf-8").splitlines() == [
         "python -m tools.manage_jacobian_image select --registry-image registry.invalid/jacobian",
         f"harbor image={selected}",
@@ -244,16 +259,13 @@ def test_agent_eval_keeps_the_local_mcp_endpoint_independent_of_egress_proxy(
     )
     fake_harbor.chmod(0o755)
 
-    environment = os.environ | {
+    environment = {
         "TRACE": str(trace),
         "ENV_TRACE": str(env_trace),
         "UV_TRACE": str(uv_trace),
-        "HOME": str(tmp_path),
     }
-    environment.pop("OPENAI_API_KEY", None)
-    environment.pop("CODEX_FORCE_AUTH_JSON", None)
-    completed = run_operator_command(
-        "make",
+    _make(
+        tmp_path,
         (
             "agent-eval",
             "EVAL_EXECUTE=1",
@@ -264,7 +276,7 @@ def test_agent_eval_keeps_the_local_mcp_endpoint_independent_of_egress_proxy(
             "JACOBIAN_EVAL_HTTPS_PROXY=https://proxy.invalid:7891",
             "JACOBIAN_EVAL_ALL_PROXY=socks5://proxy.invalid:7892",
             "JACOBIAN_EVAL_NO_PROXY=localhost,127.0.0.1,jacobian,custom.example",
-            "JACOBIAN_EVAL_UPSTREAM_PROXY=https://upstream.invalid:443",
+            "JACOBIAN_EVAL_UPSTREAM_PROXY=http://upstream.invalid:8080",
             f"JACOBIAN_EVAL_GOST_CONFIG={gost_config}",
             "JACOBIAN_EVAL_BUILDX_BUILDER=eval-builder",
             "CODEX_WEB_SEARCH=enabled",
@@ -273,13 +285,8 @@ def test_agent_eval_keeps_the_local_mcp_endpoint_independent_of_egress_proxy(
             f"UV_RUN={fake_uv}",
             f"HARBOR_RUNNER={fake_harbor}",
         ),
-        cwd=ROOT,
         environment=environment,
-        timeout_seconds=120.0,
     )
-
-    assert completed.status is ToolCommandStatus.EXITED
-    assert completed.exit_code == 0, completed.stderr.decode("utf-8", errors="replace")
     arguments = trace.read_text(encoding="utf-8").splitlines()
     assert arguments[arguments.index("-c") + 1].endswith(expected_job)
     mcp_index = arguments.index("--mcp-config")
@@ -299,7 +306,7 @@ def test_agent_eval_keeps_the_local_mcp_endpoint_independent_of_egress_proxy(
     if proxy == "1":
         assert uv_trace.read_text(encoding="utf-8").splitlines() == [
             "python -m benchmarks.tooling.harbor_proxy --output "
-            f"{gost_config}|https://upstream.invalid:443"
+            f"{gost_config}|http://upstream.invalid:8080"
         ]
         assert gost_config.is_file()
     else:
@@ -315,8 +322,8 @@ def test_agent_eval_validate_dispatches_to_observation_results(tmp_path: Path) -
     )
     fake_python.chmod(0o755)
 
-    completed = run_operator_command(
-        "make",
+    _make(
+        tmp_path,
         (
             "agent-eval-validate",
             "RESULTS=results",
@@ -325,13 +332,9 @@ def test_agent_eval_validate_dispatches_to_observation_results(tmp_path: Path) -
             "OUTPUT=observation.json",
             f"HARBOR_PROJECT_PYTHON={fake_python}",
         ),
-        cwd=ROOT,
-        environment=os.environ | {"TRACE": str(invocation)},
+        environment={"TRACE": str(invocation)},
         timeout_seconds=15,
     )
-
-    assert completed.status is ToolCommandStatus.EXITED
-    assert completed.exit_code == 0, completed.stderr.decode("utf-8", errors="replace")
     assert invocation.read_text(encoding="utf-8").splitlines() == [
         "-m",
         "benchmarks.tooling.observation_results",
@@ -375,6 +378,7 @@ def test_agent_eval_maps_host_proxy_defaults_for_harbor(
     fake_harbor = tmp_path / "harbor"
     fake_harbor.write_text(
         "#!/bin/sh\n"
+        'printf "%s\\n" "$@" > "$HOME/args"\n'
         'printf \'%s\\n\' "$JACOBIAN_EVAL_HTTP_PROXY" "$JACOBIAN_EVAL_HTTPS_PROXY" "$JACOBIAN_EVAL_ALL_PROXY" > "$TRACE"\n',
         encoding="utf-8",
     )
@@ -387,7 +391,7 @@ def test_agent_eval_maps_host_proxy_defaults_for_harbor(
         encoding="utf-8",
     )
     fake_uv.chmod(0o755)
-    environment = os.environ | {
+    environment = {
         "TRACE": str(env_trace),
         "UV_TRACE": str(uv_trace),
         "HTTP_PROXY": http_proxy,
@@ -395,16 +399,8 @@ def test_agent_eval_maps_host_proxy_defaults_for_harbor(
         "ALL_PROXY": all_proxy,
         "JACOBIAN_MODEL": "test-model",
     }
-    for name in (
-        "JACOBIAN_EVAL_HTTP_PROXY",
-        "JACOBIAN_EVAL_HTTPS_PROXY",
-        "JACOBIAN_EVAL_ALL_PROXY",
-        "JACOBIAN_EVAL_UPSTREAM_PROXY",
-    ):
-        environment.pop(name, None)
-
-    completed = run_operator_command(
-        "make",
+    _make(
+        tmp_path,
         (
             "agent-eval",
             "EVAL_EXECUTE=1",
@@ -412,16 +408,16 @@ def test_agent_eval_maps_host_proxy_defaults_for_harbor(
             "JACOBIAN_EVAL_BUILDX_BUILDER=eval-builder",
             f"JACOBIAN_EVAL_GOST_CONFIG={gost_config}",
             "JACOBIAN_ENABLED=0",
+            "MCP_CONFIG=unexpected.json",
             f"UV_RUN={fake_uv}",
             f"HARBOR_RUNNER={fake_harbor}",
         ),
-        cwd=ROOT,
         environment=environment,
         timeout_seconds=30,
     )
-
-    assert completed.status is ToolCommandStatus.EXITED
-    assert completed.exit_code == 0, completed.stderr.decode("utf-8", errors="replace")
+    args = (tmp_path / "args").read_text().splitlines()
+    assert "--mcp-config" not in args
+    assert args[args.index("-c") + 1].endswith("control-proxy.json")
     assert env_trace.read_text(encoding="utf-8").splitlines() == [
         http_proxy.replace("127.0.0.1", "host.docker.internal").replace(
             "localhost", "host.docker.internal"
@@ -448,8 +444,8 @@ def test_agent_eval_forwards_an_explicit_buildx_builder(tmp_path: Path) -> None:
     )
     fake_harbor.chmod(0o755)
 
-    completed = run_operator_command(
-        "make",
+    _make(
+        tmp_path,
         (
             "agent-eval",
             "EVAL_EXECUTE=1",
@@ -458,13 +454,8 @@ def test_agent_eval_forwards_an_explicit_buildx_builder(tmp_path: Path) -> None:
             "JACOBIAN_EVAL_BUILDX_BUILDER=jacobian-eval-proxy",
             f"HARBOR_RUNNER={fake_harbor}",
         ),
-        cwd=ROOT,
-        environment=os.environ | {"TRACE": str(trace)},
-        timeout_seconds=120.0,
+        environment={"TRACE": str(trace)},
     )
-
-    assert completed.status is ToolCommandStatus.EXITED
-    assert completed.exit_code == 0, completed.stderr.decode("utf-8", errors="replace")
     assert trace.read_text(encoding="utf-8") == "jacobian-eval-proxy\n"
 
 
@@ -481,20 +472,15 @@ def test_agent_eval_creates_an_explicit_proxy_builder(tmp_path: Path) -> None:
     )
     fake_docker.chmod(0o755)
 
-    completed = run_operator_command(
-        "make",
+    _make(
+        tmp_path,
         (
             "agent-eval-proxy-builder-create",
             f"DOCKER={fake_docker}",
             "JACOBIAN_EVAL_BUILDX_PROXY=http://proxy.invalid:7890",
         ),
-        cwd=ROOT,
-        environment=os.environ | {"TRACE": str(trace)},
-        timeout_seconds=120.0,
+        environment={"TRACE": str(trace)},
     )
-
-    assert completed.status is ToolCommandStatus.EXITED
-    assert completed.exit_code == 0, completed.stderr.decode("utf-8", errors="replace")
     assert trace.read_text(encoding="utf-8").splitlines() == [
         "buildx inspect jacobian-eval-proxy",
         "buildx create --name jacobian-eval-proxy --driver docker-container --driver-opt network=host --driver-opt env.HTTP_PROXY=http://proxy.invalid:7890 --driver-opt env.HTTPS_PROXY=http://proxy.invalid:7890 --driver-opt env.http_proxy=http://proxy.invalid:7890 --driver-opt env.https_proxy=http://proxy.invalid:7890 --bootstrap",
@@ -515,8 +501,8 @@ def test_agent_eval_reports_direct_egress_and_only_warns_for_a_configured_proxy(
     fake_harbor.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     fake_harbor.chmod(0o755)
 
-    completed = run_operator_command(
-        "make",
+    output = _make(
+        tmp_path,
         (
             "agent-eval",
             "EVAL_EXECUTE=1",
@@ -528,14 +514,8 @@ def test_agent_eval_reports_direct_egress_and_only_warns_for_a_configured_proxy(
             f"JACOBIAN_EVAL_ALL_PROXY={configured_proxy}",
             f"HARBOR_RUNNER={fake_harbor}",
         ),
-        cwd=ROOT,
-        environment=os.environ,
-        timeout_seconds=120.0,
+        environment={},
     )
-
-    assert completed.status is ToolCommandStatus.EXITED
-    assert completed.exit_code == 0, completed.stderr.decode("utf-8", errors="replace")
-    output = completed.stdout.decode("utf-8", errors="replace")
     assert "Provider egress: direct" in output
     warning = "Detected HTTP_PROXY / HTTPS_PROXY / ALL_PROXY on the host."
     hint = "If this network requires the proxy, rerun with JACOBIAN_EVAL_PROXY=1."

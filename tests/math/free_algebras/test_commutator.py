@@ -6,12 +6,12 @@ from collections import defaultdict
 from fractions import Fraction
 
 import pytest
+from tests.math.free_algebras._polynomials import coefficient_map as _coefficient_map
+from tests.math.free_algebras._polynomials import polynomial
 
-from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.free_algebras._models import (
     FreeAlgebraPolynomial,
-    FreeAlgebraTerm,
 )
 from jacobian.math.free_algebras.commutator._models import (
     FreeAlgebraCommutatorRequest,
@@ -24,17 +24,7 @@ from jacobian.math.free_algebras.commutator.operations import commutator
 def _polynomial(
     terms: tuple[tuple[tuple[str, ...], Fraction], ...],
 ) -> FreeAlgebraPolynomial:
-    ordered = sorted(terms, key=lambda item: (len(item[0]), item[0]), reverse=True)
-    return FreeAlgebraPolynomial(
-        alphabet=("x", "y"),
-        terms=tuple(
-            FreeAlgebraTerm(
-                word=word,
-                coefficient=CanonicalRational.from_fraction(coefficient),
-            )
-            for word, coefficient in ordered
-        ),
-    )
+    return polynomial(("x", "y"), dict(terms))
 
 
 def _word_product(
@@ -63,27 +53,10 @@ def _oracle_commutator(
     }
 
 
-def _coefficient_map(value: FreeAlgebraPolynomial) -> dict[tuple[str, ...], Fraction]:
-    return {term.word: term.coefficient.as_fraction() for term in value.terms}
-
-
 def _dense_operand() -> FreeAlgebraPolynomial:
     alphabet = tuple("abcdefghijklmnopqrstuvwxyz")
-    words = tuple((alphabet[index // 26], alphabet[index % 26]) for index in range(64))
-    ranks = {letter: rank for rank, letter in enumerate(alphabet)}
-    return FreeAlgebraPolynomial(
-        alphabet=alphabet,
-        terms=tuple(
-            FreeAlgebraTerm(
-                word=word,
-                coefficient=CanonicalRational.from_fraction(Fraction(1)),
-            )
-            for word in sorted(
-                words,
-                key=lambda word: (len(word), tuple(ranks[letter] for letter in word)),
-                reverse=True,
-            )
-        ),
+    return polynomial(
+        alphabet, {(alphabet[i // 26], alphabet[i % 26]): 1 for i in range(64)}
     )
 
 
@@ -105,6 +78,7 @@ def test_commutator_matches_independent_word_product_difference() -> None:
 
     result = commutator(left, right)
 
+    assert (result.left, result.right) == (left, right)
     actual = _coefficient_map(result.commutator)
     assert actual == _oracle_commutator(left, right)
     assert actual.get(("x", "x"), Fraction()) == 0
@@ -128,7 +102,7 @@ def test_commutator_zero_identity_and_serialization() -> None:
     restored_result = FreeAlgebraCommutatorResult.model_validate_json(
         result.model_dump_json()
     )
-    assert restored_result == result
+    assert restored_result == result == zero_bracket
     assert TOOLS[0].operation_id == "free_algebra.polynomial.commutator.compute"
 
 
@@ -154,8 +128,6 @@ def test_commutator_accepts_dense_self_bracket_before_candidate_bound() -> None:
 
 
 def test_commutator_reduces_cancellable_cross_factor_before_coefficient_cap() -> None:
-    from fractions import Fraction
-
     n = 10**63 + 7
     left = _polynomial(((("x",), Fraction(1, n)),))
     right = _polynomial(((("y",), Fraction(n)),))
@@ -223,25 +195,6 @@ def test_the_accumulated_output_width_is_bounded_before_result_construction() ->
     )
 
 
-def test_a_cancellable_pair_still_widens_nothing() -> None:
-    """Negative control: the bound must read reduced contributions.
-
-    An input-only bound charges this pair two full operand widths and refuses,
-    even though the product is exactly 1. Working from the reduced
-    contribution is what keeps it admitted.
-    """
-    n = 10**63 + 7
-    left = _polynomial(((("x",), Fraction(1, n)),))
-    right = _polynomial(((("y",), Fraction(n)),))
-
-    result = commutator(left, right).commutator
-
-    assert {term.word: term.coefficient.as_fraction() for term in result.terms} == {
-        ("x", "y"): Fraction(1),
-        ("y", "x"): Fraction(-1),
-    }
-
-
 def test_a_cheap_commutator_still_computes_exactly() -> None:
     """Negative control: ordinary input is unaffected by the accumulation bound."""
     left = _polynomial(((("x",), Fraction(1)), (("y",), Fraction(2))))
@@ -250,7 +203,7 @@ def test_a_cheap_commutator_still_computes_exactly() -> None:
     result = commutator(left, right).commutator
 
     # (x + 2y)(3x + 4y) - (3x + 4y)(x + 2y) = -2xy + 2yx
-    assert {term.word: term.coefficient.as_fraction() for term in result.terms} == {
+    assert _coefficient_map(result) == {
         ("x", "y"): Fraction(-2),
         ("y", "x"): Fraction(2),
     }

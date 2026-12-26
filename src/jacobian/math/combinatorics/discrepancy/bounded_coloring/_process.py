@@ -16,7 +16,7 @@ from jacobian._execution import (
     OperationResourceExhaustedError,
     request_checkpoint,
 )
-from jacobian.math.combinatorics.discrepancy.bounded_coloring._z3 import (
+from jacobian.math.combinatorics.discrepancy.bounded_coloring._worker import (
     BackendReply,
     BackendStatus,
     Constraints,

@@ -1,15 +1,18 @@
 import pytest
 from tests.math.function_fields._examples import affine_cubic as _field
 from tests.math.function_fields._examples import mod_five_ratio as _rf
+from tests.math.function_fields._examples import quadratic_extension, rational
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.function_fields._models import (
     FiniteFunctionField,
-    PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
+    FiniteFunctionFieldElement,
 )
 from jacobian.math.function_fields.hyperelliptic_affine_places import (
     enumerate_hyperelliptic_affine_places,
+)
+from jacobian.math.function_fields.operations import (
+    function_field_hyperelliptic_affine_valuation,
 )
 
 
@@ -27,24 +30,22 @@ def test_enumeration_is_complete_canonical_and_composes_with_valuation() -> None
         place.local_parameter == ("y" if place.y == 0 else "x_minus_x0")
         for place in result.places
     )
-    assert type(result).model_validate_json(result.model_dump_json()) == result
+    decoded = type(result).model_validate_json(result.model_dump_json())
+    assert decoded == result
+    element = FiniteFunctionFieldElement(
+        field=field, coordinates=(_rf((1,)), _rf((0,)))
+    )
+    for place in decoded.places:
+        valued = function_field_hyperelliptic_affine_valuation(place, element)
+        assert valued.place == place
+        assert valued.valuation.kind == "FINITE"
+        assert valued.valuation.value == 0
 
 
 def test_composite_characteristic_is_rejected_before_rational_normalization() -> None:
     # Native malformed values must fail prime-field admission before rational
     # coefficient normalization attempts inversion modulo a composite.
-    def rational(coefficients: tuple[int, ...]) -> PrimeFieldRationalFunction:
-        return PrimeFieldRationalFunction(
-            numerator=PrimeFieldPolynomial(characteristic=4, coefficients=coefficients),
-            denominator=PrimeFieldPolynomial(characteristic=4, coefficients=(1,)),
-        )
-
-    field = FiniteFunctionField(
-        characteristic=4,
-        variable="x",
-        generator="y",
-        defining_polynomial=(rational((2,)), rational((0,)), rational((1,))),
-    )
+    field = quadratic_extension((2,), characteristic=4)
     with pytest.raises(OperationDomainValidationError) as exc_info:
         enumerate_hyperelliptic_affine_places(field)
     assert (
@@ -69,74 +70,27 @@ def test_non_squarefree_model_is_rejected_by_shape_recognition() -> None:
     )
 
 
-def test_every_enumerated_place_is_accepted_by_existing_valuation() -> None:
-    from jacobian.math.function_fields._models import FiniteFunctionFieldElement
-    from jacobian.math.function_fields.operations import (
-        function_field_hyperelliptic_affine_valuation,
-    )
-
-    field = _field()
-    element = FiniteFunctionFieldElement(
-        field=field, coordinates=(_rf((1,)), _rf((0,)))
-    )
-    for place in enumerate_hyperelliptic_affine_places(field).places:
-        result = function_field_hyperelliptic_affine_valuation(place, element)
-        assert result.place == place
-        assert result.valuation.kind == "FINITE"
-        assert result.valuation.value == 0
-
-
-def test_enumeration_accepts_the_maximum_admitted_prime_characteristic() -> None:
+@pytest.mark.parametrize("large", [False, True])
+def test_complete_scan_at_maximum_prime(large: bool) -> None:
     prime = 257
-
-    def rational(coefficients: tuple[int, ...]) -> PrimeFieldRationalFunction:
-        return PrimeFieldRationalFunction(
-            numerator=PrimeFieldPolynomial(
-                characteristic=prime, coefficients=coefficients
+    if large:
+        # Keep the maximum polynomial degree and long variable names.
+        field = FiniteFunctionField(
+            characteristic=prime,
+            variable="coordinate_var_1",
+            generator="extension_gen1",
+            defining_polynomial=(
+                rational(prime, (0, prime - 1, *([0] * 10), prime - 1)),
+                rational(prime, (0,)),
+                rational(prime, (1,)),
             ),
-            denominator=PrimeFieldPolynomial(characteristic=prime, coefficients=(1,)),
         )
-
-    field = FiniteFunctionField(
-        characteristic=prime,
-        variable="x",
-        generator="y",
-        defining_polynomial=(
-            rational((0, 1, 0, prime - 1)),
-            rational((0,)),
-            rational((1,)),
-        ),
-    )
+    else:
+        field = quadratic_extension((0, prime - 1, 0, 1), characteristic=prime)
     result = enumerate_hyperelliptic_affine_places(field)
-    assert len(result.places) <= 2 * prime
-    assert len(result.places) <= 514
-    assert len(result.places) == sum(
-        (y * y - (x**3 - x)) % prime == 0 for x in range(prime) for y in range(prime)
-    )
-
-
-def test_intrinsic_output_cardinality_accepts_maximum_supported_field_shape() -> None:
-    prime = 257
-
-    def rational(coefficients: tuple[int, ...]) -> PrimeFieldRationalFunction:
-        return PrimeFieldRationalFunction(
-            numerator=PrimeFieldPolynomial(
-                characteristic=prime, coefficients=coefficients
-            ),
-            denominator=PrimeFieldPolynomial(characteristic=prime, coefficients=(1,)),
-        )
-
-    constant_coefficients = (0, prime - 1, *([0] * 10), prime - 1)
-    field = FiniteFunctionField(
-        characteristic=prime,
-        variable="coordinate_var_1",
-        generator="extension_gen1",
-        defining_polynomial=(
-            rational(constant_coefficients),
-            rational((0,)),
-            rational((1,)),
-        ),
-    )
-    result = enumerate_hyperelliptic_affine_places(field)
-    assert result.places
-    assert len(result.places) <= 2 * prime
+    expected: list[tuple[int, int]] = []
+    for x in range(prime):
+        rhs = x**12 + x if large else x**3 - x
+        expected.extend((x, y) for y in range(prime) if (y * y - rhs) % prime == 0)
+    assert [(place.x, place.y) for place in result.places] == expected
+    assert result.field == field

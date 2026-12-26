@@ -54,7 +54,11 @@ def _tool_event(
     }
 
 
-def test_agent_telemetry_records_itemless_turn_usage(tmp_path: Path) -> None:
+def _jsonl(*events: object) -> bytes:
+    return "".join(json.dumps(event) + "\n" for event in events).encode()
+
+
+def test_agent_telemetry_records_itemless_turn_usage() -> None:
     usage = {
         "input_tokens": 13550,
         "cached_input_tokens": 13056,
@@ -62,31 +66,11 @@ def test_agent_telemetry_records_itemless_turn_usage(tmp_path: Path) -> None:
         "output_tokens": 2522,
         "reasoning_output_tokens": 1552,
     }
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        json.dumps({"type": "turn.completed", "usage": usage}) + "\n",
-        encoding="utf-8",
+    telemetry = parse_agent_transcript_bytes(
+        _jsonl({"type": "turn.completed", "usage": usage})
     )
-
-    telemetry = parse_agent_transcript(transcript)
 
     assert telemetry["usage"] == usage
-
-
-def test_agent_telemetry_parses_preverified_bytes_without_a_path() -> None:
-    payload = (
-        json.dumps(
-            {
-                "type": "turn.completed",
-                "usage": {"input_tokens": 7, "output_tokens": 3},
-            }
-        ).encode()
-        + b"\n"
-    )
-
-    telemetry = parse_agent_transcript_bytes(payload)
-
-    assert telemetry["usage"] == {"input_tokens": 7, "output_tokens": 3}
 
 
 @pytest.mark.parametrize(
@@ -134,9 +118,7 @@ def test_malformed_nested_telemetry_preserves_valid_followup(
     assert telemetry["operation_invocations"] == [{**output, "input": call["payload"]}]
 
 
-def test_agent_telemetry_preserves_discovery_to_invocation_dataflow(
-    tmp_path: Path,
-) -> None:
+def test_agent_telemetry_preserves_discovery_to_invocation_dataflow() -> None:
     events = [
         _tool_event(
             "math.find",
@@ -183,13 +165,7 @@ def test_agent_telemetry_preserves_discovery_to_invocation_dataflow(
             },
         ),
     ]
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        "\n".join(json.dumps(event) for event in events) + "\n",
-        encoding="utf-8",
-    )
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(*events))
 
     assert telemetry["operation_descriptions"] == [
         {
@@ -221,9 +197,7 @@ def test_agent_telemetry_preserves_discovery_to_invocation_dataflow(
     assert telemetry["operation_ids"] == ["graph.search.atlas"]
 
 
-def test_agent_telemetry_does_not_count_unknown_exact_inspection(
-    tmp_path: Path,
-) -> None:
+def test_agent_telemetry_does_not_count_unknown_exact_inspection() -> None:
     events = [
         _tool_event(
             "math.find",
@@ -239,18 +213,13 @@ def test_agent_telemetry_does_not_count_unknown_exact_inspection(
             },
         )
     ]
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(json.dumps(events[0]) + "\n", encoding="utf-8")
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(*events))
 
     assert telemetry["operation_describe_exact_calls"] == 0
     assert telemetry["operation_descriptions"] == []
 
 
-def test_agent_telemetry_recognizes_flat_discovery_and_inspection(
-    tmp_path: Path,
-) -> None:
+def test_agent_telemetry_recognizes_flat_discovery_and_inspection() -> None:
     events = [
         _tool_event(
             "math.find",
@@ -269,13 +238,7 @@ def test_agent_telemetry_recognizes_flat_discovery_and_inspection(
             },
         ),
     ]
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        "\n".join(json.dumps(event) for event in events) + "\n",
-        encoding="utf-8",
-    )
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(*events))
 
     assert telemetry["operation_describe_index_calls"] == 1
     assert telemetry["operation_describe_exact_calls"] == 1
@@ -297,12 +260,9 @@ def test_agent_telemetry_recognizes_flat_discovery_and_inspection(
     ]
 
 
-def test_agent_telemetry_records_current_inline_math_run_result(
-    tmp_path: Path,
-) -> None:
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        json.dumps(
+def test_agent_telemetry_records_current_inline_math_run_result() -> None:
+    telemetry = parse_agent_transcript_bytes(
+        _jsonl(
             _tool_event(
                 "math.run",
                 {
@@ -316,11 +276,7 @@ def test_agent_telemetry_records_current_inline_math_run_result(
                 },
             )
         )
-        + "\n",
-        encoding="utf-8",
     )
-
-    telemetry = parse_agent_transcript(transcript)
 
     assert telemetry["operation_ids"] == ["matrix.determinant.compute"]
     assert telemetry["operation_invocations"] == [
@@ -333,7 +289,7 @@ def test_agent_telemetry_records_current_inline_math_run_result(
 
 
 @pytest.mark.parametrize(
-    ("operation_id", "arguments", "result", "direct_operation_ids"),
+    ("operation_id", "arguments", "result"),
     [
         (
             "matrix.determinant.compute",
@@ -352,13 +308,11 @@ def test_agent_telemetry_records_current_inline_math_run_result(
                 }
             },
             {"determinant": {"num": "-6", "den": "1"}},
-            frozenset({"matrix.determinant.compute"}),
         ),
         (
             "integer.compute.extended_gcd",
             {"left": "84", "right": "30"},
             {"gcd": "6"},
-            {"integer.compute.extended_gcd"},
         ),
     ],
 )
@@ -367,17 +321,13 @@ def test_agent_telemetry_records_direct_catalog_operation_calls(
     operation_id: str,
     arguments: dict[str, object],
     result: dict[str, object],
-    direct_operation_ids: set[str] | frozenset[str],
 ) -> None:
     transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        json.dumps(_tool_event(operation_id, arguments, result)) + "\n",
-        encoding="utf-8",
-    )
+    transcript.write_bytes(_jsonl(_tool_event(operation_id, arguments, result)))
 
     telemetry = parse_agent_transcript(
         transcript,
-        direct_operation_ids=direct_operation_ids,
+        direct_operation_ids={operation_id},
     )
 
     assert telemetry["direct_operation_call_count"] == 1
@@ -388,7 +338,7 @@ def test_agent_telemetry_records_direct_catalog_operation_calls(
     ]
 
 
-def test_agent_telemetry_retains_failed_math_run_attempts(tmp_path: Path) -> None:
+def test_agent_telemetry_retains_failed_math_run_attempts() -> None:
     failed = {
         "type": "item.completed",
         "item": {
@@ -437,14 +387,7 @@ def test_agent_telemetry_retains_failed_math_run_attempts(tmp_path: Path) -> Non
             ],
         },
     )
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        "\n".join(json.dumps(event) for event in (failed, domain_failure, succeeded))
-        + "\n",
-        encoding="utf-8",
-    )
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(failed, domain_failure, succeeded))
 
     assert telemetry["direct_operation_call_count"] == 0
     assert telemetry["operation_attempts"] == [
@@ -514,9 +457,7 @@ def test_agent_telemetry_retains_failed_math_run_attempts(tmp_path: Path) -> Non
     assert telemetry["operation_ids"] == ["smt.solve"]
 
 
-def test_agent_telemetry_records_empty_payload_and_exact_repeated_errors(
-    tmp_path: Path,
-) -> None:
+def test_agent_telemetry_records_empty_payload_and_exact_repeated_errors() -> None:
     invalid = {
         "operation_id": "smt.solve",
         "execution": {"status": "ERROR"},
@@ -549,22 +490,14 @@ def test_agent_telemetry_records_empty_payload_and_exact_repeated_errors(
             },
         ),
     ]
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        "\n".join(json.dumps(event) for event in events) + "\n",
-        encoding="utf-8",
-    )
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(*events))
 
     assert telemetry["empty_payload_probe_count"] == 2
     assert telemetry["failed_operation_attempt_count"] == 3
     assert telemetry["repeated_error_count"] == 1
 
 
-def test_agent_telemetry_does_not_count_successful_empty_payload_as_probe(
-    tmp_path: Path,
-) -> None:
+def test_agent_telemetry_does_not_count_successful_empty_payload_as_probe() -> None:
     event = _tool_event(
         "math.run",
         {"operation_id": "example.all_defaults", "payload": {}},
@@ -574,17 +507,12 @@ def test_agent_telemetry_does_not_count_successful_empty_payload_as_probe(
             "output": {"value": 1},
         },
     )
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(json.dumps(event) + "\n", encoding="utf-8")
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(event))
 
     assert telemetry["empty_payload_probe_count"] == 0
 
 
-def test_agent_telemetry_distinguishes_terminal_failure_identity(
-    tmp_path: Path,
-) -> None:
+def test_agent_telemetry_distinguishes_terminal_failure_identity() -> None:
     events = []
     for status, message in (
         ("TIMEOUT", "deadline exceeded"),
@@ -608,21 +536,13 @@ def test_agent_telemetry_distinguishes_terminal_failure_identity(
                 },
             )
         )
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        "\n".join(json.dumps(event) for event in events) + "\n",
-        encoding="utf-8",
-    )
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(*events))
 
     assert telemetry["failed_operation_attempt_count"] == 3
     assert telemetry["repeated_error_count"] == 1
 
 
-def test_agent_telemetry_counts_response_bytes_and_repeated_calls(
-    tmp_path: Path,
-) -> None:
+def test_agent_telemetry_counts_response_bytes_and_repeated_calls() -> None:
     events = [
         _tool_event(
             "math.find",
@@ -645,13 +565,7 @@ def test_agent_telemetry_counts_response_bytes_and_repeated_calls(
             {"operation": {"operation_id": "sat.cnf.materialize"}},
         ),
     ]
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        "\n".join(json.dumps(event) for event in events) + "\n",
-        encoding="utf-8",
-    )
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(*events))
 
     assert telemetry["mcp_wire_bytes"] > 0
     assert (
@@ -666,7 +580,7 @@ def test_agent_telemetry_counts_response_bytes_and_repeated_calls(
     assert telemetry["mcp_logical_payload_observed_calls"] == 3
 
 
-def test_agent_telemetry_ignores_non_string_mcp_status(tmp_path: Path) -> None:
+def test_agent_telemetry_ignores_non_string_mcp_status() -> None:
     uri = "operation://catalog"
     event = {
         "type": "item.completed",
@@ -678,10 +592,7 @@ def test_agent_telemetry_ignores_non_string_mcp_status(tmp_path: Path) -> None:
             "result": {},
         },
     }
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(json.dumps(event) + "\n", encoding="utf-8")
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(event))
 
     assert telemetry["tool_error_count"] == 0
     assert telemetry["successful_tool_calls"] == ["resources/read"]
@@ -689,9 +600,9 @@ def test_agent_telemetry_ignores_non_string_mcp_status(tmp_path: Path) -> None:
     assert telemetry["mcp_resource_read_successes"] == 1
 
 
-def test_agent_telemetry_does_not_treat_operation_timeout_status_as_call_failure(
-    tmp_path: Path,
-) -> None:
+def test_agent_telemetry_does_not_treat_operation_timeout_status_as_call_failure() -> (
+    None
+):
     operation_id = "analysis.real_function.point_enclosure.compute"
     response = {
         "status": "TIMEOUT",
@@ -711,12 +622,8 @@ def test_agent_telemetry_does_not_treat_operation_timeout_status_as_call_failure
             },
         },
     }
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(json.dumps(event) + "\n", encoding="utf-8")
-
-    telemetry = parse_agent_transcript(
-        transcript,
-        direct_operation_ids={operation_id},
+    telemetry = parse_agent_transcript_bytes(
+        _jsonl(event), direct_operation_ids={operation_id}
     )
 
     assert telemetry["tool_error_count"] == 0
@@ -724,7 +631,7 @@ def test_agent_telemetry_does_not_treat_operation_timeout_status_as_call_failure
     assert telemetry["operation_ids"] == [operation_id]
 
 
-def test_agent_telemetry_ignores_non_string_mcp_tool(tmp_path: Path) -> None:
+def test_agent_telemetry_ignores_non_string_mcp_tool() -> None:
     event = {
         "type": "item.completed",
         "item": {
@@ -733,23 +640,19 @@ def test_agent_telemetry_ignores_non_string_mcp_tool(tmp_path: Path) -> None:
             "arguments": {"uri": "operation://catalog"},
         },
     }
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(json.dumps(event) + "\n", encoding="utf-8")
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(event))
 
     assert telemetry["mcp_calls"] == []
     assert telemetry["mcp_resource_read_attempts"] == 0
 
 
-def test_agent_telemetry_separates_wire_model_and_logical_invocation_bytes(
-    tmp_path: Path,
-) -> None:
+def test_agent_telemetry_separates_wire_model_and_logical_invocation_bytes() -> None:
     canonical = {
         "operation_id": "graph.search.atlas",
         "execution": {"status": "COMPLETED"},
         "output": {"status": "FOUND", "graphs": [{"edges": [[0, 1]]}]},
     }
+    visible = '{"summary":"✓"}'
     event = {
         "type": "item.completed",
         "item": {
@@ -762,15 +665,12 @@ def test_agent_telemetry_separates_wire_model_and_logical_invocation_bytes(
             "status": "completed",
             "result": {
                 "isError": False,
-                "content": [{"type": "text", "text": json.dumps(canonical)}],
+                "content": [{"type": "text", "text": visible}],
                 "structured_content": canonical,
             },
         },
     }
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(json.dumps(event) + "\n", encoding="utf-8")
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(event))
 
     assert telemetry["mcp_logical_payload_bytes"] == len(
         json.dumps(
@@ -778,13 +678,12 @@ def test_agent_telemetry_separates_wire_model_and_logical_invocation_bytes(
         ).encode()
     )
     assert telemetry["mcp_logical_payload_observed_calls"] == 1
+    assert telemetry["mcp_model_visible_bytes"] == len(visible.encode())
     assert telemetry["mcp_wire_bytes"] > telemetry["mcp_model_visible_bytes"]
     assert telemetry["operation_invocations"][0]["output"] == canonical["output"]
 
 
-def test_agent_telemetry_tracks_resource_link_follow_through(
-    tmp_path: Path,
-) -> None:
+def test_agent_telemetry_tracks_resource_link_follow_through() -> None:
     def read_event(name: str) -> tuple[str, _ToolEvent]:
         uri = f"operation://{name}"
         return uri, _tool_event(
@@ -816,28 +715,20 @@ def test_agent_telemetry_tracks_resource_link_follow_through(
             },
         }
 
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        "\n".join(
-            json.dumps(event)
-            for event in (
-                link_event(uri),
-                link_event(unnecessary_uri),
-                link_event(malformed_uri),
-                first_read,
-                second_read,
-                _tool_event(
-                    "resources/read",
-                    {"uri": malformed_uri},
-                    {"not_found": True},
-                ),
-            )
+    telemetry = parse_agent_transcript_bytes(
+        _jsonl(
+            link_event(uri),
+            link_event(unnecessary_uri),
+            link_event(malformed_uri),
+            first_read,
+            second_read,
+            _tool_event(
+                "resources/read",
+                {"uri": malformed_uri},
+                {"not_found": True},
+            ),
         )
-        + "\n",
-        encoding="utf-8",
     )
-
-    telemetry = parse_agent_transcript(transcript)
 
     assert telemetry["mcp_resource_links_returned"] == 3
     assert telemetry["mcp_resource_link_uris"] == [uri, unnecessary_uri, malformed_uri]
@@ -846,9 +737,7 @@ def test_agent_telemetry_tracks_resource_link_follow_through(
     assert telemetry["mcp_resource_read_successes"] == 3
 
 
-def test_agent_telemetry_handles_non_hashable_resource_tool_field(
-    tmp_path: Path,
-) -> None:
+def test_agent_telemetry_handles_non_hashable_resource_tool_field() -> None:
     uri = "operation://catalog"
     malformed_tool_event = {
         "type": "item.completed",
@@ -865,14 +754,7 @@ def test_agent_telemetry_handles_non_hashable_resource_tool_field(
         {"uri": uri},
         {"name": "catalog"},
     )
-    transcript = tmp_path / "transcript.jsonl"
-    transcript.write_text(
-        "\n".join(json.dumps(event) for event in (malformed_tool_event, valid_read))
-        + "\n",
-        encoding="utf-8",
-    )
-
-    telemetry = parse_agent_transcript(transcript)
+    telemetry = parse_agent_transcript_bytes(_jsonl(malformed_tool_event, valid_read))
 
     assert telemetry["mcp_resource_read_attempts"] == 1
     assert telemetry["mcp_resource_read_uris"] == [uri]

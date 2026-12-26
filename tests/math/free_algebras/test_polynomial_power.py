@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Never, cast
+from itertools import product
+from typing import Never
 
 import pytest
 from pydantic import ValidationError
@@ -14,15 +15,12 @@ from tests.math.free_algebras._matrix_oracle import matrix_multiply as _matrix_m
 from tests.math.free_algebras._polynomials import coefficient_map as _coefficients
 from tests.math.free_algebras._polynomials import polynomial as _polynomial
 
-from jacobian._exact import CanonicalRational
 from jacobian.canonical import encode_strict_json
-from jacobian.catalog.models import MathTool, OperationResourceAdmissionError
+from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.free_algebras import operations
 from jacobian.math.free_algebras._models import (
-    MAX_FREE_ALGEBRA_RESULT_WORD_LENGTH,
     FreeAlgebraPolynomial,
     FreeAlgebraPolynomialPowerRequest,
-    FreeAlgebraTerm,
 )
 from jacobian.math.free_algebras._tools import TOOLS
 from jacobian.math.free_algebras.operations import multiply, power_polynomial
@@ -35,35 +33,21 @@ def test_zero_one_and_zero_polynomial_powers() -> None:
     polynomial = _polynomial(alphabet, {("x",): 2, ("y",): -1})
     zero = _polynomial(alphabet, {})
 
-    assert _coefficients(power_polynomial(polynomial, 0)) == {(): Fraction(1)}
-    assert power_polynomial(polynomial, 0).alphabet == alphabet
+    assert power_polynomial(polynomial, 0) == _polynomial(alphabet, {(): 1})
     assert power_polynomial(polynomial, 1) == polynomial
     assert power_polynomial(zero, 9) == zero
     assert power_polynomial(_polynomial((), {(): 3}), 0) == _polynomial((), {(): 1})
 
 
-def test_binary_power_keeps_noncommuting_words_distinct() -> None:
+@pytest.mark.parametrize("exponent", [3, 9])
+def test_binary_powers_preserve_all_ordered_words(exponent: int) -> None:
+    # The ninth power uses intermediate products beyond the public operand limit.
     alphabet = ("x", "y")
     polynomial = _polynomial(alphabet, {("x",): 1, ("y",): 1})
-
-    squared = power_polynomial(polynomial, 2)
-    cubed = power_polynomial(polynomial, 3)
-
-    assert _coefficients(squared) == {
-        ("x", "x"): Fraction(1),
-        ("x", "y"): Fraction(1),
-        ("y", "x"): Fraction(1),
-        ("y", "y"): Fraction(1),
-    }
-    assert _coefficients(cubed)[("x", "y", "x")] == 1
-    assert _coefficients(cubed)[("y", "x", "x")] == 1
-    assert ("x", "y", "x") != ("y", "x", "x")
-
-
-def test_power_nine_keeps_internal_products_above_public_operand_limit() -> None:
-    polynomial = _polynomial(("x", "y"), {("x",): 1, ("y",): 1})
-    result = power_polynomial(polynomial, 9)
-    assert len(result.terms) == 512
+    words = product(alphabet, repeat=exponent)
+    assert power_polynomial(polynomial, exponent) == _polynomial(
+        alphabet, dict.fromkeys(words, 1)
+    )
 
 
 def test_product_allocation_admits_colliding_word_support() -> None:
@@ -73,7 +57,9 @@ def test_product_allocation_admits_colliding_word_support() -> None:
         {(letter,) * exponent: 1 for exponent in range(33)},
     )
     result = multiply(polynomial, polynomial).product
-    assert len(result.terms) == 65
+    assert result == _polynomial(
+        (letter,), {(letter,) * n: 33 - abs(n - 32) for n in range(65)}
+    )
 
 
 def _matrix_power(matrix: RationalMatrix, exponent: int) -> RationalMatrix:
@@ -116,29 +102,24 @@ def test_exponent_limit_and_every_product_preflight_before_expansion(
         FreeAlgebraPolynomialPowerRequest(polynomial=polynomial, exponent=65)
 
     alphabet = ("x", "y")
-    terms = {
-        tuple(alphabet[(index >> bit) & 1] for bit in range(6)): Fraction(10**31)
-        for index in range(64)
-    }
-    coefficient_growth = _polynomial(alphabet, terms)
-    calls = 0
+    coefficient_growth = _polynomial(
+        alphabet, dict.fromkeys(product(alphabet, repeat=6), 10**31)
+    )
 
     def unexpected_expansion(*args: object, **kwargs: object) -> Never:
-        nonlocal calls
-        calls += 1
         raise AssertionError("power convolution started before admission")
 
     monkeypatch.setattr(operations, "multiply_sparse", unexpected_expansion)
-    with pytest.raises(OperationResourceAdmissionError):
+    with pytest.raises(OperationResourceAdmissionError) as exc_info:
         power_polynomial(coefficient_growth, 2)
-    assert calls == 0
+    assert (
+        exc_info.value.errors()[0]["type"] == "free_algebra.coefficient_growth_budget"
+    )
 
 
 def test_power_operation_json_and_catalog_result_round_trip() -> None:
-    tool = cast(
-        MathTool[FreeAlgebraPolynomialPowerRequest, FreeAlgebraPolynomial],
-        next(tool for tool in TOOLS if tool.operation_id == OPERATION_ID),
-    )
+    tool = next(tool for tool in TOOLS if tool.operation_id == OPERATION_ID)
+    assert tool.request_type is FreeAlgebraPolynomialPowerRequest
     request = FreeAlgebraPolynomialPowerRequest.model_validate_json(
         encode_strict_json(tool.examples[0].input), strict=True
     )
@@ -156,38 +137,17 @@ def test_power_operation_json_and_catalog_result_round_trip() -> None:
 
 
 def test_result_word_length_is_preflighted_before_expansion() -> None:
-    """A product's word length is the sum of its operands' lengths.
+    alphabet = ("a", "b")
+    admitted = power_polynomial(_polynomial(alphabet, {("a",) * 32: 1}), 2)
+    assert admitted == _polynomial(alphabet, {("a",) * 64: 1})
 
-    The operand limit admits words up to the result bound, but concatenation
-    adds them. Without a preflight a 33-letter monomial squared passed both
-    operand checks, `multiply_sparse` expanded it to 66 letters, and
-    `FreeAlgebraTerm` raised a pydantic `ValidationError` instead of the
-    operation returning a bounded resource refusal.
-    """
-
-    def _power(word_length: int) -> FreeAlgebraPolynomial:
-        return FreeAlgebraPolynomial(
-            alphabet=("a", "b"),
-            terms=(
-                FreeAlgebraTerm(
-                    coefficient=CanonicalRational.from_fraction(Fraction(1)),
-                    word=("a",) * word_length,
-                ),
-            ),
-        )
-
-    # 32 + 32 = 64 is exactly the result bound and is admitted
-    admitted = power_polynomial(_power(32), 2)
-    assert all(
-        len(term.word) <= MAX_FREE_ALGEBRA_RESULT_WORD_LENGTH for term in admitted.terms
+    request = FreeAlgebraPolynomialPowerRequest(
+        polynomial=_polynomial(alphabet, {("a",) * 33: 1}), exponent=2
     )
-
-    # 33 + 33 = 66 exceeds it and is refused as a resource, not a pydantic error
-    overlong = _power(33)
-    assert FreeAlgebraPolynomialPowerRequest(
-        polynomial=overlong, exponent=2
-    )  # the request model accepts the source
     with pytest.raises(OperationResourceAdmissionError) as error:
-        power_polynomial(overlong, 2)
-    assert error.value.errors()[0]["type"].endswith("power_result_word_length_budget")
+        power_polynomial(request.polynomial, request.exponent)
+    assert (
+        error.value.errors()[0]["type"]
+        == "free_algebra.power_result_word_length_budget"
+    )
     assert error.value.errors()[0]["loc"] == ("polynomial",)

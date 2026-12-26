@@ -68,6 +68,19 @@ def test_setup_cancellation_is_checked_before_expiry_or_child_exit(
 
     command = [sys.executable, str(_COUNTING_WORKER)]
     if checked:
+
+        def run_checked() -> str:
+            return process.run_checked_worker_process(
+                command,
+                input_bytes=b'{"op":"comb","n":4,"k":2}',
+                timeout_seconds=30,
+                environment=dict(os.environ),
+                stdout_limit=4096,
+                stderr_limit=4096,
+                cancellation_event=cancellation,
+                decode_result=_decode_count_result,
+            )
+
         if cancelled or expired:
             expected = (
                 OperationExecutionCancelledError
@@ -75,30 +88,9 @@ def test_setup_cancellation_is_checked_before_expiry_or_child_exit(
                 else OperationExecutionTimeoutError
             )
             with pytest.raises(expected):
-                process.run_checked_worker_process(
-                    command,
-                    input_bytes=b'{"op":"comb","n":4,"k":2}',
-                    timeout_seconds=30,
-                    environment=dict(os.environ),
-                    stdout_limit=4096,
-                    stderr_limit=4096,
-                    cancellation_event=cancellation,
-                    decode_result=_decode_count_result,
-                )
+                run_checked()
         else:
-            assert (
-                process.run_checked_worker_process(
-                    command,
-                    input_bytes=b'{"op":"comb","n":4,"k":2}',
-                    timeout_seconds=30,
-                    environment=dict(os.environ),
-                    stdout_limit=4096,
-                    stderr_limit=4096,
-                    cancellation_event=cancellation,
-                    decode_result=_decode_count_result,
-                )
-                == "6"
-            )
+            assert run_checked() == "6"
     else:
         result = process.run_bounded_process(
             command,

@@ -8,7 +8,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
-from typing import Any, Never
+from types import SimpleNamespace
+from typing import Never
 
 import pytest
 
@@ -183,27 +184,24 @@ def test_missing_process_pipe_is_a_typed_start_failure(
     assert child.poll() is not None
 
 
-def test_nonzero_exit_reports_bounded_stderr() -> None:
+@pytest.mark.parametrize(
+    ("limit", "reason", "stderr"),
+    [
+        (4, BoundedWorkerDialogueErrorReason.STDERR_LIMIT, b"bad "),
+        (4096, BoundedWorkerDialogueErrorReason.NONZERO_EXIT, b"bad input"),
+    ],
+)
+def test_nonzero_exit_preserves_bounded_stderr(
+    limit: int, reason: BoundedWorkerDialogueErrorReason, stderr: bytes
+) -> None:
     with pytest.raises(BoundedWorkerDialogueError) as raised:
         _run_dialogue(
             "import os\nos.write(2, b'bad input')\nraise SystemExit(7)\n",
             lambda _dialogue: None,
-            stderr_limit=4,
+            stderr_limit=limit,
         )
-
-    assert raised.value.reason is BoundedWorkerDialogueErrorReason.STDERR_LIMIT
-    assert raised.value.stderr == b"bad "
-
-
-def test_nonzero_exit_without_output_limit_is_distinct() -> None:
-    with pytest.raises(BoundedWorkerDialogueError) as raised:
-        _run_dialogue(
-            "import os\nos.write(2, b'bad input')\nraise SystemExit(7)\n",
-            lambda _dialogue: None,
-        )
-
-    assert raised.value.reason is BoundedWorkerDialogueErrorReason.NONZERO_EXIT
-    assert raised.value.stderr == b"bad input"
+    assert raised.value.reason is reason
+    assert raised.value.stderr == stderr
 
 
 def test_closed_stdout_is_not_reported_as_a_deadline() -> None:
@@ -220,57 +218,33 @@ def test_closed_stdout_is_not_reported_as_a_deadline() -> None:
 
 
 @pytest.mark.parametrize(
-    ("source", "callback"),
+    "callback",
     [
-        (
-            "import time\ntime.sleep(30)\n",
-            lambda dialogue: dialogue.read_until(b"!", frame_limit=8),
-        ),
-        (
-            "import time\ntime.sleep(30)\n",
-            lambda dialogue: dialogue.send(b"x" * (8 * 1024 * 1024)),
-        ),
+        lambda dialogue: dialogue.read_until(b"!", frame_limit=8),
+        lambda dialogue: dialogue.send(b"x" * (8 * 1024 * 1024)),
     ],
     ids=("blocked-read", "blocked-write"),
 )
 def test_blocked_pipe_operation_uses_the_shared_absolute_deadline(
-    source: str,
-    callback: Callable[[BoundedWorkerDialogue], Any],
+    callback: Callable[[BoundedWorkerDialogue], object],
 ) -> None:
     started = time.monotonic()
 
     with pytest.raises(BoundedWorkerDialogueError) as raised:
-        _run_dialogue(source, callback, timeout_seconds=0.25)
+        _run_dialogue("import time; time.sleep(30)", callback, timeout_seconds=0.25)
 
     assert raised.value.reason is BoundedWorkerDialogueErrorReason.DEADLINE_EXPIRED
     assert time.monotonic() - started < 2
 
 
-def test_prebuffered_frame_cannot_be_consumed_after_the_deadline() -> None:
-    consumed: list[bytes] = []
-
-    def exchange(dialogue: BoundedWorkerDialogue) -> None:
-        assert dialogue.read_until(b"?", frame_limit=32) == b"ready?"
-        time.sleep(0.3)
-        consumed.append(dialogue.read_until(b"!", frame_limit=32))
-
-    with pytest.raises(BoundedWorkerDialogueError) as raised:
-        _run_dialogue(
-            "import os, time\nos.write(1, b'ready?late!')\ntime.sleep(30)\n",
-            exchange,
-            timeout_seconds=0.2,
-        )
-
-    assert raised.value.reason is BoundedWorkerDialogueErrorReason.DEADLINE_EXPIRED
-    assert consumed == []
-
-
-@pytest.mark.parametrize("payload", (b"", b"x"), ids=("empty", "completed"))
-def test_send_cannot_complete_after_the_deadline(
-    payload: bytes,
+@pytest.mark.parametrize(
+    "payload", [None, b"", b"x"], ids=["buffered-read", "empty-send", "completed-send"]
+)
+def test_ready_io_cannot_complete_after_the_deadline(
+    payload: bytes | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sent: list[bytes] = []
+    ready = False
     original_start = threading.Thread.start
 
     def start_and_complete_writer(thread: threading.Thread) -> None:
@@ -278,23 +252,30 @@ def test_send_cannot_complete_after_the_deadline(
         if thread.name == "bounded-worker-dialogue-stdin":
             thread.join(timeout=1)
 
-    monkeypatch.setattr(threading.Thread, "start", start_and_complete_writer)
-
     def exchange(dialogue: BoundedWorkerDialogue) -> None:
+        nonlocal ready
         assert dialogue.read_until(b"?", frame_limit=32) == b"ready?"
-        time.sleep(0.3)
-        dialogue.send(payload)
-        sent.append(payload)
+        ready = True
+        with monkeypatch.context() as patch:
+            # Advance the supervisor clock only once real child startup has succeeded.
+            expired = time.monotonic() + 10
+            patch.setattr(
+                "jacobian.process.time", SimpleNamespace(monotonic=lambda: expired)
+            )
+            if payload is None:
+                dialogue.read_until(b"!", frame_limit=32)
+            else:
+                patch.setattr(threading.Thread, "start", start_and_complete_writer)
+                dialogue.send(payload)
+        pytest.fail("expired I/O returned successfully")
 
     with pytest.raises(BoundedWorkerDialogueError) as raised:
         _run_dialogue(
-            "import os, time\nos.write(1, b'ready?')\ntime.sleep(30)\n",
+            "import os, time\nos.write(1, b'ready?late!')\ntime.sleep(30)\n",
             exchange,
-            timeout_seconds=0.2,
         )
-
+    assert ready
     assert raised.value.reason is BoundedWorkerDialogueErrorReason.DEADLINE_EXPIRED
-    assert sent == []
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process groups are required")

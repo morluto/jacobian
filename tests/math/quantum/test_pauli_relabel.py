@@ -6,7 +6,7 @@ import itertools
 
 import pytest
 from pydantic import ValidationError
-from sympy import I, Matrix, kronecker_product, zeros
+from sympy import I, Matrix, kronecker_product
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.quantum._models import (
@@ -29,36 +29,17 @@ def _operator(pauli: ExactQubitPauli) -> Matrix:
     return I**pauli.phase * kronecker_product(*local)
 
 
-def _permutation_unitary(
-    source: QubitRegister,
-    target: QubitRegister,
-    target_ids_in_source_order: tuple[str, ...],
-) -> Matrix:
-    dimension = 2 ** len(source.qubit_ids)
-    result = zeros(dimension)
-    target_position = {
-        identifier: index for index, identifier in enumerate(target.qubit_ids)
-    }
-    for source_integer in range(dimension):
-        source_bits = tuple(
-            (source_integer >> (len(source.qubit_ids) - 1 - i)) & 1
-            for i in range(len(source.qubit_ids))
-        )
-        target_bits = [0] * len(target.qubit_ids)
-        for bit, label in zip(source_bits, target_ids_in_source_order, strict=True):
-            target_bits[target_position[label]] = bit
-        target_integer = 0
-        for bit in target_bits:
-            target_integer = 2 * target_integer + bit
-        result[target_integer, source_integer] = 1
-    return result
-
-
 def test_relabeling_agrees_with_dense_tensor_factor_permutation() -> None:
     source = QubitRegister(qubit_ids=("source-0", "source-1"))
     target = QubitRegister(qubit_ids=("target-1", "target-0"))
     mapping = ("target-0", "target-1")
-    unitary = _permutation_unitary(source, target, mapping)
+    relabeling = QubitRegisterRelabeling(
+        source_register=source,
+        target_register=target,
+        target_ids_in_source_order=mapping,
+    )
+    # SWAP exchanges |01> and |10> and fixes the other two basis vectors.
+    unitary = Matrix([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
 
     for x_bits in itertools.product((0, 1), repeat=2):
         for z_bits in itertools.product((0, 1), repeat=2):
@@ -69,20 +50,33 @@ def test_relabeling_agrees_with_dense_tensor_factor_permutation() -> None:
                     ),
                     phase=phase,
                 )
-                result = relabel_pauli(
-                    source_pauli,
-                    QubitRegisterRelabeling(
-                        source_register=source,
-                        target_register=target,
-                        target_ids_in_source_order=mapping,
-                    ),
-                )
-
+                result = relabel_pauli(source_pauli, relabeling)
                 assert (
                     _operator(result) == unitary * _operator(source_pauli) * unitary.H
                 )
                 assert result.register == target
                 assert result.phase == phase
+
+
+def test_three_cycle_moves_source_bits_to_their_named_targets() -> None:
+    source = QubitRegister(qubit_ids=("a", "b", "c"))
+    target = QubitRegister(qubit_ids=("z", "x", "y"))
+    mapping = QubitRegisterRelabeling(
+        source_register=source,
+        target_register=target,
+        target_ids_in_source_order=("x", "y", "z"),
+    )
+    pauli = ExactQubitPauli(
+        phase_free=PhaseFreeQubitPauli(
+            register=source, x_bits=(1, 0, 0), z_bits=(0, 1, 0)
+        ),
+        phase=3,
+    )
+    result = relabel_pauli(pauli, mapping)
+    assert result.phase_free == PhaseFreeQubitPauli(
+        register=target, x_bits=(0, 1, 0), z_bits=(0, 0, 1)
+    )
+    assert result.phase == 3
 
 
 def test_relabeling_rejects_forged_native_values() -> None:

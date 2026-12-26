@@ -31,6 +31,7 @@ def test_family_matrix_matches_independent_local_label_oracle() -> None:
         PauliFamilyEntry(pauli_id="x-left", pauli=_value(register, (1, 0), (0, 0))),
         PauliFamilyEntry(pauli_id="z-left", pauli=_value(register, (0, 0), (1, 0))),
         PauliFamilyEntry(pauli_id="y-right", pauli=_value(register, (0, 1), (0, 1))),
+        PauliFamilyEntry(pauli_id="zx", pauli=_value(register, (0, 1), (1, 0))),
         PauliFamilyEntry(pauli_id="xz", pauli=_value(register, (1, 0), (0, 1))),
     )
     request = PauliFamilyCommutationRequest(family=family)
@@ -40,32 +41,15 @@ def test_family_matrix_matches_independent_local_label_oracle() -> None:
 
     # At one qubit, distinct nonidentity Pauli labels anticommute. Tensor
     # products commute iff the number of locally anticommuting factors is even.
-    labels = (
-        ((1, 0), (0, 0)),
-        ((0, 1), (0, 0)),
-        ((0, 0), (1, 1)),
-        ((1, 0), (0, 1)),
+    labels = ("XI", "ZI", "IY", "ZX", "XZ")
+    assert matrix == tuple(
+        tuple(
+            sum(a != b and "I" not in (a, b) for a, b in zip(left, right, strict=True))
+            % 2
+            for right in labels
+        )
+        for left in labels
     )
-    expected = []
-    for first in labels:
-        expected_row = []
-        for second in labels:
-            odd = (
-                sum(
-                    (
-                        first[q] != (0, 0)
-                        and second[q] != (0, 0)
-                        and first[q] != second[q]
-                    )
-                    for q in (0, 1)
-                )
-                % 2
-            )
-            expected_row.append(odd)
-        expected.append(tuple(expected_row))
-    assert matrix == tuple(expected)
-    assert matrix == tuple(zip(*matrix, strict=True))
-    assert all(matrix[i][i] == 0 for i in range(4))
     assert type(result).model_validate_json(result.model_dump_json()) == result
 
 

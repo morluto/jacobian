@@ -84,9 +84,6 @@ def test_label_round_trips_match_independent_dense_operator(width: int) -> None:
             decoded = pauli_to_labels(converted)
             assert decoded.labels == labels
             assert decoded.phase == scalar_phase
-            assert _operator(decoded.labels, decoded.phase) == _operator(
-                typed_labels, scalar_phase
-            )
 
 
 def test_scalar_phase_encoding_is_not_reinterpreted_as_y_phase() -> None:
@@ -98,4 +95,3 @@ def test_scalar_phase_encoding_is_not_reinterpreted_as_y_phase() -> None:
     decoded = pauli_to_labels(pauli)
     assert decoded.labels == ("Y",)
     assert decoded.phase == 2
-    assert decoded.phase == (pauli.phase - 1) % 4

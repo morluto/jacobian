@@ -35,12 +35,14 @@ def _pauli(
 def test_pauli_cocycle_and_associativity() -> None:
     register = QubitRegister(qubit_ids=("q",))
     x, z = _pauli(register, (1,), (0,)), _pauli(register, (0,), (1,))
-    product = pauli_multiply(x, z).product
+    result = pauli_multiply(x, z)
+    assert (result.left, result.right) == (x, z)
+    product = result.product
     assert product.phase == 0  # XZ is the fixed phase-zero XZ basis element.
     assert product.phase_free.x_bits == (1,) and product.phase_free.z_bits == (1,)
-    left = pauli_multiply(pauli_multiply(x, z).product, x).product
+    left = pauli_multiply(product, x).product
     right = pauli_multiply(x, pauli_multiply(z, x).product).product
-    assert left == right
+    assert left == right == _pauli(register, (0,), (1,), phase=2)  # XZX = -Z
 
 
 def test_pairing_commutation_and_register_parent_rejection() -> None:
@@ -132,16 +134,15 @@ def test_result_carriers_reject_foreign_registers_and_pairing_claims() -> None:
     with pytest.raises(ValueError) as exc_info:
         PauliInverseResult.model_validate({"source": left, "inverse": foreign})
     assert error_code(exc_info.value) == "stabilizer.register_binding"
-    with pytest.raises(ValueError) as exc_info:
-        PauliPairingResult.model_validate(
-            {
-                "left": left.phase_free,
-                "right": right.phase_free,
-                "pairing": 1,
-                "commute": True,
-            }
-        )
-    assert error_code(exc_info.value) == "stabilizer.register_binding"
+    for other, code in (
+        (right, "stabilizer.register_binding"),
+        (_pauli(first, (0,), (1,)), "stabilizer.pairing_commute"),
+    ):
+        with pytest.raises(ValueError) as exc_info:
+            PauliPairingResult(
+                left=left.phase_free, right=other.phase_free, pairing=1, commute=True
+            )
+        assert error_code(exc_info.value) == code
 
 
 def test_normalizer_result_bounds_orthogonal_carrier() -> None:

@@ -1,6 +1,9 @@
 """Process-boundary behavior for contiguous-sum profiling."""
 
+from pathlib import Path
+
 import pytest
+from tests.process._results import CANCELLED, TIMED_OUT, completed_process
 
 from jacobian import process as process_runtime
 from jacobian._execution import (
@@ -22,28 +25,6 @@ from jacobian.math.number_theory._factorization_kernels import (
 from jacobian.process import BoundedProcessResult, ProcessResourceLimits
 
 
-def _completed(
-    *,
-    returncode: int | None = 0,
-    stdout: bytes = b"",
-    stderr: bytes = b"",
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-    timed_out: bool = False,
-    cancelled: bool = False,
-) -> BoundedProcessResult:
-    """Name the operational state instead of repeating result fields."""
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-        cancelled=cancelled,
-    )
-
-
 def test_timed_out_high_magnitude_profile_is_an_operational_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -51,7 +32,7 @@ def test_timed_out_high_magnitude_profile_is_an_operational_error(
 
     def timed_out_worker(*_args: object, **kwargs: object) -> BoundedProcessResult:
         recorded.update(kwargs)
-        return _completed(returncode=None, timed_out=True)
+        return TIMED_OUT
 
     monkeypatch.setattr(process_runtime, "run_bounded_process", timed_out_worker)
 
@@ -67,34 +48,34 @@ def test_timed_out_high_magnitude_profile_is_an_operational_error(
         address_space_bytes=_FACTORIZATION_WORKER_ADDRESS_SPACE_BYTES,
         file_size_bytes=_FACTORIZATION_WORKER_FILE_SIZE_BYTES,
     )
-    assert str(recorded["cwd"]).split("/")[-1].startswith("jacobian-direct-factor-")
+    assert Path(str(recorded["cwd"])).name.startswith("jacobian-direct-factor-")
 
 
 @pytest.mark.parametrize(
     ("completed", "error_type", "detail"),
     [
         (
-            _completed(returncode=None, cancelled=True),
+            CANCELLED,
             OperationExecutionCancelledError,
             None,
         ),
         (
-            _completed(returncode=None, stdout_exceeded=True),
+            completed_process(returncode=None, stdout_exceeded=True),
             OperationResourceExhaustedError,
             ExecutionResource.OUTPUT,
         ),
         (
-            _completed(returncode=-9),
+            completed_process(returncode=-9),
             OperationResourceExhaustedError,
             ExecutionResource.MEMORY,
         ),
         (
-            _completed(returncode=0xC0000005),
+            completed_process(returncode=0xC0000005),
             OperationBackendError,
             BackendFailureReason.ABNORMAL_EXIT,
         ),
         (
-            _completed(stdout=b"not json"),
+            completed_process(stdout=b"not json"),
             OperationBackendError,
             BackendFailureReason.MALFORMED_RESPONSE,
         ),

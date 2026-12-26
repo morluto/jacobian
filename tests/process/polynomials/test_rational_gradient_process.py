@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from time import monotonic
 from typing import Any, NoReturn
 
 import pytest
 from sympy import symbols
+from tests.process._results import CANCELLED, TIMED_OUT
 
 from jacobian import process
 from jacobian._execution import (
@@ -26,28 +28,6 @@ from jacobian.math.polynomials.values import RationalFunction
 from jacobian.process import BoundedProcessResult, ProcessResourceLimits
 
 
-def _completed(
-    *,
-    returncode: int | None = 0,
-    stdout: bytes = b"",
-    stderr: bytes = b"",
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-    timed_out: bool = False,
-    cancelled: bool = False,
-) -> BoundedProcessResult:
-    """Name the operational state instead of repeating result fields."""
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-        cancelled=cancelled,
-    )
-
-
 def _general_source() -> RationalFunction:
     x, y = symbols("x y")
     return rational_function_from_sympy((x * x + y) / (x - y), ("x", "y"))
@@ -60,7 +40,7 @@ def test_gradient_admission_worker_timeout_uses_remaining_request_deadline(
 
     def timed_out(*_args: Any, **kwargs: Any) -> BoundedProcessResult:
         observed.update(kwargs)
-        return _completed(returncode=None, timed_out=True)
+        return TIMED_OUT
 
     monkeypatch.setattr(process, "run_bounded_process", timed_out)
     started = monotonic()
@@ -80,11 +60,7 @@ def test_gradient_admission_worker_timeout_uses_remaining_request_deadline(
     assert resource_limits.cpu_seconds is not None
     assert resource_limits.address_space_bytes is not None
     assert json.loads(observed["input_bytes"])["task"] == "gradient_admission"
-    assert (
-        str(observed["cwd"])
-        .split("/")[-1]
-        .startswith("jacobian-rational-gradient-gcd-")
-    )
+    assert Path(str(observed["cwd"])).name.startswith("jacobian-rational-gradient-gcd-")
 
 
 def test_general_gradient_keeps_quotient_expansion_out_of_parent(
@@ -138,7 +114,7 @@ def test_cancellation_worker_timeout_uses_remaining_request_deadline(
         if payload.get("task") != "differentiate_batch":
             return original(*args, **kwargs)
         observed.update(kwargs)
-        return _completed(returncode=None, timed_out=True)
+        return TIMED_OUT
 
     monkeypatch.setattr(process, "run_bounded_process", timed_out)
     started = monotonic()
@@ -164,11 +140,7 @@ def test_cancellation_worker_timeout_uses_remaining_request_deadline(
     assert isinstance(resource_limits, ProcessResourceLimits)
     assert resource_limits.cpu_seconds is not None
     assert resource_limits.address_space_bytes is not None
-    assert (
-        str(observed["cwd"])
-        .split("/")[-1]
-        .startswith("jacobian-rational-gradient-gcd-")
-    )
+    assert Path(str(observed["cwd"])).name.startswith("jacobian-rational-gradient-gcd-")
 
 
 def test_general_gradient_batches_active_axes_in_one_worker(
@@ -201,7 +173,7 @@ def test_gradient_kernel_cancellation_is_typed_non_completion(
         payload = json.loads(kwargs["input_bytes"])
         if payload.get("task") != "differentiate_batch":
             return original(*args, **kwargs)
-        return _completed(returncode=None, cancelled=True)
+        return CANCELLED
 
     monkeypatch.setattr(process, "run_bounded_process", cancelled)
     started = monotonic()

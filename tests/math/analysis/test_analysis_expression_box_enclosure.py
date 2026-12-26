@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from copy import deepcopy
 from fractions import Fraction
 from itertools import product
 from typing import Any
@@ -397,25 +396,18 @@ def test_producer_result_round_trips_structurally() -> None:
         == result
     )
 
-
-@pytest.mark.parametrize("mutation", ["expression", "box", "endpoint"])
-def test_source_derived_fields_deserialize_without_replaying(mutation: str) -> None:
-    result = _run(
-        {"op": "exp", "children": [_var("x")]},
-        (("x", Fraction(0), Fraction(1)),),
-    )
-    payload = deepcopy(json.loads(result.model_dump_json()))
-    if mutation == "expression":
-        payload["expression"]["op"] = "sin"
-    elif mutation == "box":
-        payload["box"]["intervals"][0]["upper"] = _q(2)
-    else:
-        payload["lower"] = {"mantissa": "0", "exponent": 0}
-
-    parsed = IntervalExpressionBoxEnclosureResult.model_validate_json(
-        json.dumps(payload)
-    )
-    assert parsed != result
+    for field in ("expression", "box", "lower"):
+        payload = result.model_dump(mode="json")
+        if field == "expression":
+            payload["expression"]["op"] = "sin"
+        elif field == "box":
+            payload["box"]["intervals"][0]["upper"] = _q(2)
+        else:
+            payload["lower"] = {"mantissa": "0", "exponent": 0}
+        parsed = IntervalExpressionBoxEnclosureResult.model_validate_json(
+            json.dumps(payload)
+        )
+        assert parsed.model_dump(mode="json") == payload
 
 
 def test_domain_rejection_round_trips_without_replaying_its_source() -> None:
@@ -429,18 +421,24 @@ def test_domain_rejection_round_trips_without_replaying_its_source() -> None:
         )
         == result
     )
-    payload = deepcopy(json.loads(result.model_dump_json()))
-    payload["box"]["intervals"] = (
-        {
-            "lower": _q(1),
-            "upper": _q(2),
-        },
-    )
+    payload = result.model_dump(mode="json")
+    payload["box"]["intervals"] = [{"lower": _q(1), "upper": _q(2)}]
 
     parsed = IntervalExpressionBoxEnclosureResult.model_validate_json(
         json.dumps(payload)
     )
-    assert parsed != result
+    assert parsed.model_dump(mode="json") == payload
+
+
+@pytest.mark.parametrize("fields", [("lower",), ("upper",), ("lower", "upper")])
+def test_domain_failure_cannot_carry_endpoints(fields: tuple[str, ...]) -> None:
+    result = _run({"op": "log", "children": [_const(-1)]}, ())
+    assert result.status == "DOMAIN_UNPROVEN"
+    payload = result.model_dump(mode="json")
+    for field in fields:
+        payload[field] = {"mantissa": "0", "exponent": 0}
+    with pytest.raises(ValidationError, match="only an enclosed result"):
+        IntervalExpressionBoxEnclosureResult.model_validate_json(json.dumps(payload))
 
 
 def test_producer_does_not_pay_a_second_backend_replay(
@@ -450,14 +448,11 @@ def test_producer_does_not_pay_a_second_backend_replay(
 
     import jacobian.math.analysis._box_enclosure as box_enclosure
 
-    calls = 0
     work_precisions: list[int] = []
     original = box_enclosure._evaluate_box_expression
 
     def counting(*args: Any, **kwargs: Any) -> Any:
-        nonlocal calls
         if len(args) == 2 and "path" not in kwargs:
-            calls += 1
             work_precisions.append(ctx.prec)
         return original(*args, **kwargs)
 
@@ -466,24 +461,7 @@ def test_producer_does_not_pay_a_second_backend_replay(
         {"op": "exp", "children": [_var("x")]},
         (("x", Fraction(0), Fraction(1)),),
     )
-    assert calls == 1
     assert work_precisions == [128]
-
-
-def test_backend_value_error_is_an_execution_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import jacobian.math.analysis._box_enclosure as box_enclosure
-
-    def fail(*args: Any, **kwargs: Any) -> Any:
-        raise ValueError("synthetic backend rejection")
-
-    monkeypatch.setattr(box_enclosure, "_evaluate_box_expression", fail)
-    with pytest.raises(RuntimeError, match="Pinned Arb rejected"):
-        _run(
-            {"op": "exp", "children": [_var("x")]},
-            (("x", Fraction(0), Fraction(1)),),
-        )
 
 
 def test_backend_failure_does_not_retry_or_construct_a_result(
@@ -504,7 +482,7 @@ def test_backend_failure_does_not_retry_or_construct_a_result(
     monkeypatch.setattr(
         box_enclosure, "_evaluate_box_expression", transient_then_original
     )
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="Pinned Arb rejected"):
         _run(
             {"op": "exp", "children": [_var("x")]},
             (("x", Fraction(0), Fraction(1)),),
@@ -717,7 +695,7 @@ def test_raw_expression_size_is_bounded_before_recursive_model_parsing() -> None
             for index in range(0, len(leaves), 2)
         ]
 
-    with analysis_validation_error():
+    with pytest.raises(ValidationError, match="expression node count exceeds"):
         IntervalExpressionBoxEnclosureRequest.model_validate(
             {
                 "expression": leaves[0],
@@ -737,6 +715,8 @@ def test_eight_variable_boundary_is_admitted() -> None:
         tuple((variable, Fraction(0), Fraction(1)) for variable in variables),
     )
     assert result.status == "ENCLOSED"
+    assert result.lower is not None and result.lower.as_fraction() <= 0
+    assert result.upper is not None and result.upper.as_fraction() >= 8
 
 
 def test_intermediate_growth_is_rejected_during_operation_admission() -> None:
@@ -766,7 +746,7 @@ def test_intermediate_growth_is_rejected_during_operation_admission() -> None:
     }
     with pytest.raises(OperationDomainValidationError):
         _run(
-            {"op": "mul", "children": [powered, deepcopy(powered)]},
+            {"op": "mul", "children": [powered, powered]},
             (),
         )
 

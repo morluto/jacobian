@@ -200,12 +200,7 @@ class IntervalExpressionBoxEnclosureResult(IntervalExpressionBoxEnclosureRequest
 
     @model_validator(mode="after")
     def bind_enclosure_to_source(self) -> Self:
-        enclosed = self.status == "ENCLOSED"
-        if enclosed != (self.lower is not None and self.upper is not None):
-            raise _validation_error(
-                "only an enclosed result may carry dyadic endpoints"
-            )
-        if enclosed:
+        if self.status == "ENCLOSED":
             lower = self.lower
             upper = self.upper
             if lower is None or upper is None:
@@ -221,6 +216,10 @@ class IntervalExpressionBoxEnclosureResult(IntervalExpressionBoxEnclosureRequest
                     "an enclosed result cannot carry a domain failure"
                 )
         else:
+            if self.lower is not None or self.upper is not None:
+                raise _validation_error(
+                    "only an enclosed result may carry dyadic endpoints"
+                )
             domain_unproven = self.status == "DOMAIN_UNPROVEN"
             if domain_unproven != (self.domain_failure is not None):
                 raise _validation_error(

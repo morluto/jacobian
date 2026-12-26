@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-import shutil
+from pathlib import Path
 
 import pytest
 
@@ -26,13 +26,11 @@ from mcp import Client
 )
 def test_missing_singular_is_inspectable_and_actionable(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     direct: bool,
     operation_id: str,
 ) -> None:
-    original = shutil.which
-    monkeypatch.setattr(
-        shutil, "which", lambda name: None if name == "Singular" else original(name)
-    )
+    monkeypatch.setenv("PATH", str(tmp_path))
     operation = Catalog.open().operation(operation_id)
     assert operation is not None
     payload = copy.deepcopy(operation.examples[0].input)
@@ -48,19 +46,18 @@ def test_missing_singular_is_inspectable_and_actionable(
     async def scenario() -> None:
         async with Client(server, raise_exceptions=False) as client:
             inspection = await client.call_tool(
-                "math.find",
-                {
-                    "operation_id": operation_id,
-                },
+                "math.find", {"operation_id": operation_id}
             )
             assert inspection.structured_content is not None
             assert inspection.structured_content["operation"][
                 "runtime_requirements"
             ] == ["singular"]
-            availability = inspection.structured_content["backend_availability"]
-            assert availability[0]["status"] == "MISSING"
+            [availability] = inspection.structured_content["backend_availability"]
+            assert availability["status"] == "MISSING"
+            assert availability["backend"] == "singular"
+            tool_name = operation_id if direct else "math.run"
             result = await client.call_tool(
-                operation_id if direct else "math.run",
+                tool_name,
                 payload
                 if direct
                 else {
@@ -70,13 +67,18 @@ def test_missing_singular_is_inspectable_and_actionable(
             )
             assert result.is_error
             messages = [item.text for item in result.content if item.type == "text"]
-            tool_name = operation_id if direct else "math.run"
             diagnostic = json.loads(
                 messages[0].removeprefix(f"Error executing tool {tool_name}: ")
             )
             assert diagnostic["code"] == "BACKEND_UNAVAILABLE"
-            assert diagnostic["backend"] == "singular"
-            assert diagnostic["required_version"] == "4.4.x"
+            assert diagnostic["stage"] == "backend_execution"
+            assert diagnostic["operation_id"] == operation_id
+            assert diagnostic["backend"] == availability["backend"]
+            assert (
+                diagnostic["required_version"]
+                == availability["required_version"]
+                == "4.4.x"
+            )
             assert "server operator" in diagnostic["hint"]
 
     asyncio.run(scenario())

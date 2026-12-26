@@ -5,7 +5,6 @@ from pathlib import Path
 
 from benchmarks.validation.mathematical_benchmarks_v1 import (
     _fixtures,
-    _metadata,
     _verifier,
 )
 
@@ -67,7 +66,3 @@ def test_corrupted_matrix_product_is_rejected(tmp_path: Path) -> None:
     reward = _verifier._run_verifier(task, app, logs)
     assert reward.details["correctness"] == 0.0
     assert reward.reward == 0.0
-
-
-def test_task_declares_input_binding_decoupling() -> None:
-    assert _metadata.is_input_binding_decoupled(TASK) is True

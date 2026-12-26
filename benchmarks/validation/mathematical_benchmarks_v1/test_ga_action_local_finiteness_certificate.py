@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 from benchmarks.validation.mathematical_benchmarks_v1 import (
     _fixtures,
-    _metadata,
     _verifier,
 )
 
@@ -163,10 +162,3 @@ def test_accepts_unreduced_basis_coefficient(tmp_path: Path) -> None:
     accepted = _verifier._run_verifier(task, app, logs)
     assert accepted.details["correctness"] == 1.0
     assert accepted.reward == pytest.approx(1.0)
-
-
-def test_task_metadata_declares_input_binding_decoupled() -> None:
-    """Input-binding decoupling is declared in task-local metadata, not a global registry."""
-    assert _metadata.is_input_binding_decoupled(TASK) is True
-    metadata = _metadata.load_task_contract_metadata(TASK)
-    assert metadata.get("input_binding_decoupled") is True

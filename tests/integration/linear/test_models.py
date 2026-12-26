@@ -16,10 +16,6 @@ from jacobian.math.optimization._models import (
 )
 
 
-def _canonical(numerator: int, denominator: int = 1) -> CanonicalRational:
-    return CanonicalRational.from_integer_ratio(numerator, denominator)
-
-
 def _q(numerator: int, denominator: int = 1) -> CanonicalRational:
     return CanonicalRational.from_integer_ratio(numerator, denominator)
 
@@ -69,57 +65,48 @@ def test_linear_find_request_rejects_ambiguous_or_oversized_rationals() -> None:
         LinearRationalSolutionFindRequest.model_validate({"system": oversized})
 
 
+def _dependent_system() -> LinearRationalSystem:
+    return LinearRationalSystem.model_validate(
+        {
+            "variables": ["x", "y"],
+            "coefficients": {
+                "row_count": 2,
+                "column_count": 2,
+                "entries": [
+                    {"row": row, "column": column, "value": _q(1)}
+                    for row in range(2)
+                    for column in range(2)
+                ],
+            },
+            "rhs": [_q(0), _q(1)],
+        }
+    )
+
+
 def test_inline_results_keep_only_mathematical_values() -> None:
     system = LinearRationalSystem.model_validate(_system())
     solution = LinearRationalSolutionResult(
         system=system,
-        values=(_canonical(2), _canonical(1)),
+        values=(_q(2), _q(1)),
     )
-    dependent = LinearRationalSystem.model_validate(
-        {
-            "variables": ["x", "y"],
-            "coefficients": {
-                "row_count": 2,
-                "column_count": 2,
-                "entries": [
-                    {"row": row, "column": column, "value": _q(1)}
-                    for row in range(2)
-                    for column in range(2)
-                ],
-            },
-            "rhs": [_q(0), _q(1)],
-        }
-    )
+    dependent = _dependent_system()
     inconsistency = LinearRationalInconsistencyResult(
         system=dependent,
-        left_witness=(_canonical(-1), _canonical(1)),
-        rhs_pairing=_canonical(1),
+        left_witness=(_q(-1), _q(1)),
+        rhs_pairing=_q(1),
     )
 
     assert solution.status == "SOLUTION"
     assert solution.system == system
-    assert solution.values is not None
+    assert solution.values == (_q(2), _q(1))
     assert inconsistency.status == "INCONSISTENT"
-    assert inconsistency.left_witness is not None
-    assert inconsistency.rhs_pairing is not None
+    assert inconsistency.system == dependent
+    assert inconsistency.left_witness == (_q(-1), _q(1))
+    assert inconsistency.rhs_pairing == _q(1)
 
 
 def test_inline_results_preserve_completed_no_candidate_outcomes() -> None:
-    dependent = LinearRationalSystem.model_validate(
-        {
-            "variables": ["x", "y"],
-            "coefficients": {
-                "row_count": 2,
-                "column_count": 2,
-                "entries": [
-                    {"row": row, "column": column, "value": _q(1)}
-                    for row in range(2)
-                    for column in range(2)
-                ],
-            },
-            "rhs": [_q(0), _q(1)],
-        }
-    )
+    dependent = _dependent_system()
     solution = LinearRationalSolutionResult(system=dependent, status="INCONSISTENT")
     free = LinearRationalSystem.model_validate(
         {
@@ -141,18 +128,19 @@ def test_inline_results_preserve_completed_no_candidate_outcomes() -> None:
 
     assert solution.values is None
     assert inconsistency.left_witness is None
+    assert inconsistency.rhs_pairing is None
     with linear_validation_error():
         LinearRationalSolutionResult(
             system=dependent,
             status="INCONSISTENT",
-            values=(_canonical(2), _canonical(1)),
+            values=(_q(2), _q(1)),
         )
     with linear_validation_error():
         LinearRationalInconsistencyResult(
             system=dependent,
             status="CONSISTENT",
-            left_witness=(_canonical(-1), _canonical(1)),
-            rhs_pairing=_canonical(1),
+            left_witness=(_q(-1), _q(1)),
+            rhs_pairing=_q(1),
         )
 
 
@@ -165,13 +153,12 @@ def test_linear_program_outcomes_require_status_specific_source_bound_data() -> 
             "rhs": [_q(1)],
         }
     )
+    infeasible = {"program": program, "status": "INFEASIBLE"}
+    with linear_validation_error():
+        RationalLinearProgramResult.model_validate(infeasible)
     with linear_validation_error():
         RationalLinearProgramResult.model_validate(
-            {
-                "program": program,
-                "status": "INFEASIBLE",
-                "primal_candidate": [_q(1)],
-            }
+            {**infeasible, "farkas_candidate": [_q(1)], "primal_candidate": [_q(1)]}
         )
     with linear_validation_error():
         RationalLinearProgramResult.model_validate(

@@ -100,55 +100,21 @@ def test_rational_linear_program_returns_a_source_bound_optimum() -> None:
     result = linear_program(request.program)
 
     assert result.status == "OPTIMAL"
-    # Guard the public wire shape: every conclusion retains the canonical source,
-    # while status-specific witnesses stay direct mathematical values.
-    assert set(result.model_dump(mode="json")) == {
-        "program",
-        "status",
-        "primal_candidate",
-        "dual_candidate",
-        "primal_objective",
-        "dual_objective",
-        "primal_residuals",
-        "dual_slacks",
-        "farkas_candidate",
-        "recession_direction",
+    assert result.program == request.program
+    one = {"num": "1", "den": "1"}
+    zero = {"num": "0", "den": "1"}
+    assert result.model_dump(mode="json") == {
+        "program": request.program.model_dump(mode="json"),
+        "status": "OPTIMAL",
+        "primal_candidate": [one],
+        "dual_candidate": [one],
+        "primal_objective": one,
+        "dual_objective": one,
+        "primal_residuals": [zero],
+        "dual_slacks": [zero],
+        "farkas_candidate": None,
+        "recession_direction": None,
     }
-    assert (
-        result.program
-        == RationalLinearProgramRequest.model_validate(
-            {
-                "program": {
-                    "variables": ["x"],
-                    "objective": [q(1)],
-                    "coefficients": [[q(1)]],
-                    "rhs": [q(1)],
-                }
-            }
-        ).program
-    )
-    assert result.primal_candidate is not None
-    assert result.dual_candidate is not None
-    assert result.primal_objective is not None
-    assert result.dual_objective is not None
-    assert result.primal_residuals is not None
-    assert result.dual_slacks is not None
-    assert [v.model_dump(mode="json") for v in result.primal_candidate] == [
-        q(1).model_dump(mode="json")
-    ]
-    assert [v.model_dump(mode="json") for v in result.dual_candidate] == [
-        q(1).model_dump(mode="json")
-    ]
-    assert result.primal_objective.model_dump(mode="json") == q(1).model_dump(
-        mode="json"
-    )
-    assert result.dual_objective.model_dump(mode="json") == q(1).model_dump(mode="json")
-    assert [v.model_dump(mode="json") for v in result.primal_residuals] == [
-        q(0).model_dump(mode="json")
-    ]
-    assert [v.model_dump(mode="json") for v in result.dual_slacks] == [
-        q(0).model_dump(mode="json")
-    ]
 
 
 def test_rational_linear_program_handles_multiple_equalities() -> None:
@@ -274,7 +240,7 @@ def test_rational_linear_program_returns_a_feasible_point_and_recession_ray() ->
     ],
 )
 def test_rational_linear_program_has_an_explicit_zero_row_convention(
-    objective: list[dict[str, str]],
+    objective: list[CanonicalRational],
     expected_status: str,
 ) -> None:
     result = _run_linear_program(

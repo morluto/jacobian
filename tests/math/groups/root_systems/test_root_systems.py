@@ -9,10 +9,12 @@ from jacobian.math.groups.root_systems._models import (
 )
 from jacobian.math.groups.root_systems._models import (
     CartanMatrixRequest,
-    RootSystemDataResult,
     SimpleReflectionRequest,
-    SimpleReflectionResult,
-    WeylGroupOrderResult,
+)
+from jacobian.math.groups.root_systems._tools import (
+    _run_root_system_data,
+    _run_simple_reflection,
+    _run_weyl_group_order,
 )
 from jacobian.math.groups.root_systems.operations import (
     MAX_ROOT_PROFILE_OUTPUT_CELLS,
@@ -28,20 +30,6 @@ CartanMatrix = tuple[tuple[int, ...], ...]
 
 def _cartan(rows: CartanMatrix) -> CartanMatrixValue:
     return CartanMatrixValue.model_validate(rows)
-
-
-def compute_root_system_data(request: CartanMatrixRequest) -> RootSystemDataResult:
-    return root_system_data(request.matrix)
-
-
-def compute_simple_reflection(
-    request: SimpleReflectionRequest,
-) -> SimpleReflectionResult:
-    return simple_reflection(request.matrix, request.vector, request.simple_index)
-
-
-def compute_weyl_group_order(request: CartanMatrixRequest) -> WeylGroupOrderResult:
-    return weyl_group_order(request.matrix)
 
 
 A2: CartanMatrix = ((2, -1), (-1, 2))
@@ -78,25 +66,25 @@ class TestCartanMatrix:
     def test_invalid_non_symmetric(self) -> None:
         request = CartanMatrixRequest.model_validate({"matrix": [[2, -4], [-1, 2]]})
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            compute_root_system_data(request)
+            _run_root_system_data(request)
         assert exc_info.value.errors()[0]["type"] == "root_system.off_diagonal_product"
 
     def test_invalid_diagonal(self) -> None:
         request = CartanMatrixRequest.model_validate({"matrix": [[3, -1], [-1, 2]]})
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            compute_root_system_data(request)
+            _run_root_system_data(request)
         assert exc_info.value.errors()[0]["type"] == "root_system.diagonal_entry"
 
     def test_invalid_positive_offdiag(self) -> None:
         request = CartanMatrixRequest.model_validate({"matrix": [[2, 1], [-1, 2]]})
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            compute_root_system_data(request)
+            _run_root_system_data(request)
         assert exc_info.value.errors()[0]["type"] == "root_system.positive_off_diagonal"
 
     def test_finite_type_is_admitted_by_the_owner_operation(self) -> None:
         request = CartanMatrixRequest(matrix=_cartan(A2_AFFINE))
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            compute_root_system_data(request)
+            _run_root_system_data(request)
         assert exc_info.value.errors()[0]["type"] == "root_system.finite_type"
 
     def test_native_surface_accepts_canonical_matrix_values(self) -> None:
@@ -108,31 +96,31 @@ class TestCartanMatrix:
 
 class TestRootSystemData:
     def test_a2_positive_roots(self) -> None:
-        result = compute_root_system_data(CartanMatrixRequest(matrix=_cartan(A2)))
+        result = _run_root_system_data(CartanMatrixRequest(matrix=_cartan(A2)))
         assert result.rank == 2
         assert result.num_positive_roots == 3
         assert result.components[0].coxeter_number == 3
         assert result.components[0].highest_root == (1, 1)
 
     def test_a3_positive_roots(self) -> None:
-        result = compute_root_system_data(CartanMatrixRequest(matrix=_cartan(A3)))
+        result = _run_root_system_data(CartanMatrixRequest(matrix=_cartan(A3)))
         assert result.rank == 3
         assert result.num_positive_roots == 6
         assert result.components[0].coxeter_number == 4
 
     def test_g2_positive_roots(self) -> None:
-        result = compute_root_system_data(CartanMatrixRequest(matrix=_cartan(G2)))
+        result = _run_root_system_data(CartanMatrixRequest(matrix=_cartan(G2)))
         assert result.rank == 2
         assert result.num_positive_roots == 6
         assert result.components[0].coxeter_number == 6
 
     def test_negative_roots(self) -> None:
-        result = compute_root_system_data(CartanMatrixRequest(matrix=_cartan(A2)))
+        result = _run_root_system_data(CartanMatrixRequest(matrix=_cartan(A2)))
         for pos, neg in zip(result.positive_roots, result.negative_roots, strict=True):
             assert all(a + b == 0 for a, b in zip(pos, neg, strict=True))
 
     def test_simple_roots(self) -> None:
-        result = compute_root_system_data(CartanMatrixRequest(matrix=_cartan(A2)))
+        result = _run_root_system_data(CartanMatrixRequest(matrix=_cartan(A2)))
         assert result.simple_roots == ((1, 0), (0, 1))
 
 
@@ -245,28 +233,25 @@ class TestSimpleReflection:
 
     def test_reflect_onto_itself(self) -> None:
         """s_i(alpha_i) = -alpha_i."""
-        from jacobian.math.groups.root_systems._models import SimpleReflectionRequest
 
-        result = compute_simple_reflection(
+        result = _run_simple_reflection(
             SimpleReflectionRequest(matrix=_cartan(A2), vector=(1, 0), simple_index=0)
         )
         assert result.reflected_vector == (-1, 0)
 
     def test_reflect_other_simple_root(self) -> None:
         """s_0(alpha_1) = alpha_1 - A[0][1]*alpha_0 = alpha_1 + alpha_0."""
-        from jacobian.math.groups.root_systems._models import SimpleReflectionRequest
 
-        result = compute_simple_reflection(
+        result = _run_simple_reflection(
             SimpleReflectionRequest(matrix=_cartan(A2), vector=(0, 1), simple_index=0)
         )
         assert result.reflected_vector == (1, 1)
 
     def test_reflect_in_a3(self) -> None:
         """s_1(alpha_0) in A3."""
-        from jacobian.math.groups.root_systems._models import SimpleReflectionRequest
 
         # s_1(alpha_0) = alpha_0 - A[1][0]*alpha_1 = alpha_0 + alpha_1
-        result = compute_simple_reflection(
+        result = _run_simple_reflection(
             SimpleReflectionRequest(
                 matrix=_cartan(A3), vector=(1, 0, 0), simple_index=1
             )
@@ -289,13 +274,13 @@ class TestWeylGroupOrder:
         ),
     )
     def test_known_orders(self, matrix: CartanMatrix, expected: int) -> None:
-        result = compute_weyl_group_order(CartanMatrixRequest(matrix=_cartan(matrix)))
+        result = _run_weyl_group_order(CartanMatrixRequest(matrix=_cartan(matrix)))
 
         assert result.group_order == expected
         assert result.matrix == matrix
 
     def test_e8_order_does_not_materialize_weyl_group_elements(self) -> None:
-        result = compute_weyl_group_order(CartanMatrixRequest(matrix=_cartan(E8)))
+        result = _run_weyl_group_order(CartanMatrixRequest(matrix=_cartan(E8)))
 
         assert result.group_order == 696_729_600
 

@@ -18,52 +18,67 @@ _CATALOG_BOOT_TIMEOUT = 90
 _MATH_IMPORT_TIMEOUT = 60
 
 
-@pytest.mark.parametrize("operation", ["stabilize", "q_reduced"])
-@pytest.mark.parametrize("surface", ["native", "dispatch"])
-def test_unreachable_sink_rejects_in_isolation(operation: str, surface: str) -> None:
-    # A regression may restore a genuinely nonterminating loop. The test
-    # parent enforces the wall bound even if request checkpoints disappear.
-    script = """
-from jacobian.catalog.catalog import Catalog
-from jacobian.catalog.models import OperationDomainValidationError
-from jacobian.dispatch import invoke_operation
-from jacobian.math.graphs.chip_firing import stabilize, q_reduced
-from jacobian.math.graphs.values import SimpleUndirectedGraph
-import sys
-operation, surface = sys.argv[1:]
-g = SimpleUndirectedGraph(vertices=("a","b","c"), edges=(("b","c"),))
-try:
-    if surface == "native":
-        if operation == "stabilize":
-            stabilize(g, "a", (0,1,1))
-        else:
-            q_reduced(g, (0,1,1), "a")
-    else:
-        payload = {"graph": g.model_dump(mode="json"), "sink": "a"}
-        if operation == "stabilize":
-            payload = {"configuration": {**payload, "configuration": [0,1,1]}}
-        else:
-            payload["divisor"] = [0,1,1]
-        invoke_operation("graph.chip_firing." + operation + ".compute", payload, Catalog.open())
-except OperationDomainValidationError as exc:
-    assert exc.errors()[0]["type"] == "chip_firing.requires_connected_graph"
-else:
-    raise AssertionError("disconnected graph was accepted")
-edge = SimpleUndirectedGraph(vertices=("a","b"), edges=(("a","b"),))
-assert stabilize(edge, "a", (0,3)).stable == (3,0)
-"""
+def _run_isolated(
+    script: str,
+    *args: str,
+    timeout: int = _MATH_IMPORT_TIMEOUT,
+    env: dict[str, str] | None = None,
+) -> None:
     completed = subprocess.run(
-        [sys.executable, "-c", script, operation, surface],
+        [sys.executable, "-c", script, *args],
         capture_output=True,
         text=True,
-        timeout=_CATALOG_BOOT_TIMEOUT,
+        timeout=timeout,
         check=False,
+        env=env,
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
+@pytest.mark.parametrize("surface", ["native", "dispatch"])
+def test_unreachable_sink_rejects_in_isolation(surface: str) -> None:
+    # Either operation can loop forever on a disconnected component.
+    # Keep a killable child per surface and boot the catalog only for dispatch.
+    script = """
+import sys
+from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.math.graphs.chip_firing import stabilize, q_reduced
+from jacobian.math.graphs.values import SimpleUndirectedGraph
+
+g = SimpleUndirectedGraph(vertices=("a","b","c"), edges=(("b","c"),))
+edge = SimpleUndirectedGraph(vertices=("a","b"), edges=(("a","b"),))
+if sys.argv[1] == "native":
+    calls = (lambda: stabilize(g, "a", (0,1,1)), lambda: q_reduced(g, (0,1,1), "a"))
+else:
+    from jacobian.catalog.catalog import Catalog
+    from jacobian.dispatch import invoke_operation
+
+    catalog = Catalog.open()
+    base = {"graph": g.model_dump(mode="json"), "sink": "a"}
+    calls = (
+        lambda: invoke_operation("graph.chip_firing.stabilize.compute",
+            {"configuration": {**base, "configuration": [0,1,1]}}, catalog),
+        lambda: invoke_operation("graph.chip_firing.q_reduced.compute",
+            {**base, "divisor": [0,1,1]}, catalog),
+    )
+for call in calls:
+    try:
+        call()
+    except OperationDomainValidationError as exc:
+        assert exc.errors()[0]["type"] == "chip_firing.requires_connected_graph"
+    else:
+        raise AssertionError("disconnected graph was accepted")
+    assert stabilize(edge, "a", (0,3)).stable == (3,0)
+"""
+    _run_isolated(
+        script,
+        surface,
+        timeout=_CATALOG_BOOT_TIMEOUT,
         env={
             **os.environ,
             "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
         },
     )
-    assert completed.returncode == 0, completed.stderr
 
 
 @pytest.mark.parametrize("operation", ["stabilize", "q_reduced"])
@@ -103,14 +118,7 @@ with request_execution(started_at=time.monotonic()), request_cancellation(signal
 assert signal.checks == 12
 assert stabilize(g, labels[0], (0,) * 50).total_firings == 0
 """
-    completed = subprocess.run(
-        [sys.executable, "-c", script, operation, interrupt],
-        capture_output=True,
-        text=True,
-        timeout=_MATH_IMPORT_TIMEOUT,
-        check=False,
-    )
-    assert completed.returncode == 0, completed.stderr
+    _run_isolated(script, operation, interrupt)
 
 
 def test_smith_preserves_inherited_deadline_and_empty_axis() -> None:
@@ -192,14 +200,7 @@ for power in (1, 30, 1000):
     assert abs(u.det()) == abs(v.det()) == 1
     assert max(abs(int(x)).bit_length() for m in (s,u,v) for x in m) <= envelope.bits
 """
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        timeout=_MATH_IMPORT_TIMEOUT,
-        check=False,
-    )
-    assert completed.returncode == 0, completed.stderr
+    _run_isolated(script)
 
 
 def test_coordinate_worker_observes_cancellation_during_modular_hnf() -> None:
@@ -227,14 +228,7 @@ with request_cancellation(event):
     finally:
         sys.setprofile(None)
 """
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        timeout=_MATH_IMPORT_TIMEOUT,
-        check=False,
-    )
-    assert completed.returncode == 0, completed.stderr
+    _run_isolated(script)
 
 
 @pytest.mark.parametrize("bound_source", [False, True])

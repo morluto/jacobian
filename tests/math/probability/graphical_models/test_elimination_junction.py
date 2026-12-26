@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from fractions import Fraction
+from itertools import product
+from math import prod
 
 import pytest
 
@@ -53,28 +56,8 @@ def test_trace_returns_scopes_factors_and_fill() -> None:
     assert final == variable_elimination(factors, domain, (0,), (1,))
 
 
-def test_junction_calibration_eliminating_every_variable() -> None:
-    """A complete elimination order leaves the empty scalar partition."""
-
-    root = ConditionalProbabilityTable(
-        variable=0, parents=(), domain_sizes=(2, 2), table=(_q(3, 5), _q(2, 5))
-    )
-    child = ConditionalProbabilityTable(
-        variable=1,
-        parents=(0,),
-        domain_sizes=(2, 2),
-        table=(_q(1, 4), _q(1, 2), _q(3, 4), _q(1, 2)),
-    )
-    network = construct_bayes_net(2, ((0, 1),), (2, 2), (root, child))
-    cliques, separators, _clique_marginals, _separator_marginals, partition = (
-        junction_tree_calibrate(network, (0, 1))
-    )
-    assert cliques == ((0, 1), (1,), ())
-    assert separators == ((1,),)
-    assert partition.table[0].as_fraction() == 1
-
-
-def test_junction_calibration_is_consistent() -> None:
+@pytest.mark.parametrize("order", [(0,), (0, 1)])
+def test_junction_calibration_is_consistent(order: tuple[int, ...]) -> None:
     root = ConditionalProbabilityTable(
         variable=0, parents=(), domain_sizes=(2, 2), table=(_q(3, 5), _q(2, 5))
     )
@@ -86,28 +69,28 @@ def test_junction_calibration_is_consistent() -> None:
     )
     network = construct_bayes_net(2, ((0, 1),), (2, 2), (root, child))
     cliques, separators, clique_marginals, separator_marginals, partition = (
-        junction_tree_calibrate(network, (0,))
+        junction_tree_calibrate(network, order)
     )
-    assert cliques[0] == (0, 1)
+    assert cliques == (((0, 1), (1,), ()) if len(order) == 2 else ((0, 1), (1,)))
+    assert tuple(m.variables for m in clique_marginals) == cliques
+    if len(order) == 2:
+        assert clique_marginals[-1] == partition
     assert partition.table[0].as_fraction() == 1
     # Adjacent cliques agree on their separator (denominator-cleared identity).
     assert separators == ((1,),)
     sep = separator_marginals[0]
-    for marginal in clique_marginals:
+    assert tuple(v.as_fraction() for v in sep.table) == (
+        Fraction(7, 20),
+        Fraction(13, 20),
+    )
+    for marginal in clique_marginals[:2]:
         projected = marginal
         for variable in [v for v in projected.variables if v not in sep.variables]:
             projected = factor_marginalize(projected, variable)
         assert tuple(v.as_fraction() for v in projected.table) == tuple(
             v.as_fraction() for v in sep.table
         )
-    # Clique marginals marginalize the exact joint.
-    joint = bayes_net_joint(network)
-    assert tuple(v.as_fraction() for v in joint.table) == (
-        Fraction(3, 20),
-        Fraction(9, 20),
-        Fraction(1, 5),
-        Fraction(1, 5),
-    )
+    assert clique_marginals[0] == bayes_net_joint(network)
 
 
 def _fraction_factor(
@@ -128,53 +111,26 @@ def _brute_force_marginal_table(
     query: tuple[int, ...],
 ) -> tuple[Fraction, ...]:
     """Enumerate the exact joint directly, independently of elimination kernels."""
+
+    def assignments(scope: tuple[int, ...]) -> Iterator[tuple[int, ...]]:
+        return product(*(range(domain_sizes[v]) for v in scope))
+
     model = tuple(sorted({v for factor in factors for v in factor.variables}))
-    totals: dict[tuple[int, ...], Fraction] = {}
-    for index in range(_joint_size(model, domain_sizes)):
-        assignment = _assignment(index, model, domain_sizes)
-        values = dict(zip(model, assignment, strict=True))
-        product = Fraction(1)
-        for factor in factors:
-            position = _flat_index(
-                tuple(values[v] for v in factor.variables),
-                factor.variables,
-                domain_sizes,
-            )
-            product *= factor.table[position].as_fraction()
+    tables = [
+        dict(zip(assignments(f.variables), f.table, strict=True)) for f in factors
+    ]
+    totals = dict.fromkeys(assignments(query), Fraction())
+    for row in assignments(model):
+        values = dict(zip(model, row, strict=True))
         key = tuple(values[v] for v in query)
-        totals[key] = totals.get(key, Fraction(0)) + product
-    return tuple(
-        totals[_assignment(index, query, domain_sizes)]
-        for index in range(_joint_size(query, domain_sizes))
-    )
-
-
-def _joint_size(variables: tuple[int, ...], domain_sizes: tuple[int, ...]) -> int:
-    size = 1
-    for variable in variables:
-        size *= domain_sizes[variable]
-    return size
-
-
-def _assignment(
-    index: int, variables: tuple[int, ...], domain_sizes: tuple[int, ...]
-) -> tuple[int, ...]:
-    values: list[int] = []
-    for variable in reversed(variables):
-        values.append(index % domain_sizes[variable])
-        index //= domain_sizes[variable]
-    return tuple(reversed(values))
-
-
-def _flat_index(
-    assignment: tuple[int, ...],
-    variables: tuple[int, ...],
-    domain_sizes: tuple[int, ...],
-) -> int:
-    index = 0
-    for variable, value in zip(variables, assignment, strict=True):
-        index = index * domain_sizes[variable] + value
-    return index
+        totals[key] += prod(
+            (
+                table[tuple(values[v] for v in f.variables)].as_fraction()
+                for f, table in zip(factors, tables, strict=True)
+            ),
+            start=Fraction(1),
+        )
+    return tuple(totals.values())
 
 
 def _chain_factors() -> tuple[tuple[Factor, ...], tuple[int, ...]]:
@@ -214,17 +170,7 @@ def _diamond_network() -> BayesianNetwork:
 def _project_joint(joint: Factor, scope: tuple[int, ...]) -> tuple[Fraction, ...]:
     """Project an exact joint table onto a scope without elimination kernels."""
     assert set(scope) <= set(joint.variables)
-    totals: dict[tuple[int, ...], Fraction] = {}
-    for index in range(_joint_size(joint.variables, joint.domain_sizes)):
-        assignment = _assignment(index, joint.variables, joint.domain_sizes)
-        values = dict(zip(joint.variables, assignment, strict=True))
-        key = tuple(values[v] for v in scope)
-        position = _flat_index(assignment, joint.variables, joint.domain_sizes)
-        totals[key] = totals.get(key, Fraction(0)) + joint.table[position].as_fraction()
-    return tuple(
-        totals[_assignment(index, scope, joint.domain_sizes)]
-        for index in range(_joint_size(scope, joint.domain_sizes))
-    )
+    return _brute_force_marginal_table((joint,), joint.domain_sizes, scope)
 
 
 def test_elimination_orders_agree_with_brute_force_chain() -> None:
@@ -247,9 +193,14 @@ def test_diamond_marginal_matches_brute_force_and_joint_projection() -> None:
     network = _diamond_network()
     factors = tuple(table.as_factor() for table in network.tables)
     expected = _brute_force_marginal_table(factors, network.domain_sizes, (1, 2))
-    for order in ((0,),):
-        result = variable_elimination(factors, network.domain_sizes, order, (1, 2))
-        assert tuple(v.as_fraction() for v in result.table) == expected
+    result = variable_elimination(factors, network.domain_sizes, (0,), (1, 2))
+    assert tuple(v.as_fraction() for v in result.table) == expected
+    steps, final = variable_elimination_trace(
+        factors, network.domain_sizes, (0,), (1, 2)
+    )
+    (step,) = steps
+    assert step.fill_edges == ((1, 2),)
+    assert step.output == final == result
     joint = bayes_net_joint(network)
     assert _project_joint(joint, (1, 2)) == expected
     assert sum((v.as_fraction() for v in joint.table), Fraction(0)) == 1

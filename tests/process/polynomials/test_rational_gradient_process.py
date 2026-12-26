@@ -9,7 +9,7 @@ from typing import Any, NoReturn
 
 import pytest
 from sympy import symbols
-from tests.process._results import CANCELLED, TIMED_OUT
+from tests.support.worker_results import CANCELLED, TIMED_OUT
 
 from jacobian import process
 from jacobian._execution import (

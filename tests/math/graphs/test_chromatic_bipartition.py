@@ -6,6 +6,7 @@ from itertools import combinations, product
 
 import pytest
 from pydantic import ValidationError
+from tests.support.worker_results import TIMED_OUT, completed_process
 
 from jacobian._execution import (
     BackendFailureReason,
@@ -388,59 +389,28 @@ def test_unit_threshold_nonbipartite_core_above_backend_order_is_refused() -> No
     )
 
 
-def _completed(
-    *,
-    returncode: int | None = 0,
-    stdout: bytes = b"",
-    timed_out: bool = False,
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-) -> BoundedProcessResult:
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=b"",
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-    )
-
-
-def test_worker_timeout_is_an_execution_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = graph(("a", "b"), (("a", "b"),))
-    monkeypatch.setattr(
-        process_owner,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(returncode=None, timed_out=True),
-    )
-    with pytest.raises(OperationExecutionTimeoutError) as caught:
-        operation.find_chromatic_bipartition(
-            ChromaticBipartitionRequest(graph=source, s=1, t=1)
-        )
-    assert caught.value.configured_seconds == 5
-    assert caught.value.adjustable_field_path == ("resource_budget", "wall_seconds")
-
-
+@pytest.mark.parametrize("seconds", [None, 7])
 def test_worker_timeout_retains_recovery_metadata(
     monkeypatch: pytest.MonkeyPatch,
+    seconds: int | None,
 ) -> None:
     source = graph(("a", "b"), (("a", "b"),))
     monkeypatch.setattr(
-        process_owner,
-        "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(returncode=None, timed_out=True),
+        process_owner, "run_bounded_process", lambda *_args, **_kwargs: TIMED_OUT
     )
-    request = ChromaticBipartitionRequest(
-        graph=source,
-        s=1,
-        t=1,
-        resource_budget=ChromaticNumberBudget(wall_seconds=5),
+    request = (
+        ChromaticBipartitionRequest(graph=source, s=1, t=1)
+        if seconds is None
+        else ChromaticBipartitionRequest(
+            graph=source,
+            s=1,
+            t=1,
+            resource_budget=ChromaticNumberBudget(wall_seconds=seconds),
+        )
     )
     with pytest.raises(OperationExecutionTimeoutError) as error:
         find_chromatic_bipartition(request)
-    assert error.value.configured_seconds == 5
+    assert error.value.configured_seconds == (5 if seconds is None else seconds)
     assert error.value.adjustable_field_path == ("resource_budget", "wall_seconds")
 
 
@@ -448,14 +418,22 @@ def test_worker_timeout_retains_recovery_metadata(
     ("completed", "error_type", "reason"),
     [
         (
-            _completed(returncode=1),
+            completed_process(returncode=1),
             OperationBackendError,
             BackendFailureReason.ABNORMAL_EXIT,
         ),
-        (_completed(stdout_exceeded=True), OperationResourceExhaustedError, None),
-        (_completed(stderr_exceeded=True), OperationResourceExhaustedError, None),
         (
-            _completed(stdout=b"not-json"),
+            completed_process(stdout_exceeded=True),
+            OperationResourceExhaustedError,
+            None,
+        ),
+        (
+            completed_process(stderr_exceeded=True),
+            OperationResourceExhaustedError,
+            None,
+        ),
+        (
+            completed_process(stdout=b"not-json"),
             OperationBackendError,
             BackendFailureReason.MALFORMED_RESPONSE,
         ),
@@ -500,7 +478,7 @@ def test_worker_result_must_echo_the_submitted_source(
     monkeypatch.setattr(
         process_owner,
         "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(
+        lambda *_args, **_kwargs: completed_process(
             stdout=encode_worker_result_frame(echoed.model_dump(mode="json"))
         ),
     )
@@ -557,7 +535,9 @@ def test_unknown_worker_frame_is_an_execution_failure(
     monkeypatch.setattr(
         process_owner,
         "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(stdout=encode_worker_result_frame(frame)),
+        lambda *_args, **_kwargs: completed_process(
+            stdout=encode_worker_result_frame(frame)
+        ),
     )
     with pytest.raises(OperationBackendError) as caught:
         operation.find_chromatic_bipartition(

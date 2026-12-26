@@ -4,6 +4,7 @@ import time
 
 import networkx as nx
 import pytest
+from tests.support.worker_results import completed_process
 
 from jacobian._execution import (
     BackendFailureReason,
@@ -45,37 +46,15 @@ def _nontrivial_source() -> SimpleUndirectedGraph:
     )
 
 
-def _completed(
-    *,
-    returncode: int | None = 0,
-    stdout: bytes = b"",
-    stderr: bytes = b"",
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-    timed_out: bool = False,
-    cancelled: bool = False,
-) -> BoundedProcessResult:
-    """Name the operational state instead of positional result booleans."""
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-        cancelled=cancelled,
-    )
-
-
 @pytest.mark.parametrize(
     ("completed", "expected"),
     [
-        (_completed(timed_out=True), OperationExecutionTimeoutError),
-        (_completed(cancelled=True), OperationExecutionCancelledError),
-        (_completed(stdout_exceeded=True), OperationResourceExhaustedError),
-        (_completed(stderr_exceeded=True), OperationResourceExhaustedError),
-        (_completed(returncode=2), OperationBackendError),
-        (_completed(stdout=b"not-json"), OperationBackendError),
+        (completed_process(timed_out=True), OperationExecutionTimeoutError),
+        (completed_process(cancelled=True), OperationExecutionCancelledError),
+        (completed_process(stdout_exceeded=True), OperationResourceExhaustedError),
+        (completed_process(stderr_exceeded=True), OperationResourceExhaustedError),
+        (completed_process(returncode=2), OperationBackendError),
+        (completed_process(stdout=b"not-json"), OperationBackendError),
     ],
 )
 def test_worker_noncompletion_is_an_execution_error(
@@ -112,7 +91,7 @@ def test_worker_output_exhaustion_identifies_resource(
     monkeypatch.setattr(
         owner,
         "run_bounded_process",
-        lambda *args, **kwargs: _completed(stdout_exceeded=True),
+        lambda *args, **kwargs: completed_process(stdout_exceeded=True),
     )
     with pytest.raises(OperationResourceExhaustedError) as raised:
         triangle_free_diameter_augmentation(_nontrivial_source(), 2)
@@ -142,7 +121,7 @@ def test_parent_rejects_forged_exact_worker_witness(
     monkeypatch.setattr(
         owner,
         "run_bounded_process",
-        lambda *args, **kwargs: _completed(
+        lambda *args, **kwargs: completed_process(
             stdout=encode_worker_result_frame(projection)
         ),
     )

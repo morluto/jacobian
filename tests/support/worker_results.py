@@ -7,7 +7,9 @@ def completed_process(
     *,
     returncode: int | None = 0,
     stdout: bytes = b"",
+    stderr: bytes = b"",
     stdout_exceeded: bool = False,
+    stderr_exceeded: bool = False,
     timed_out: bool = False,
     cancelled: bool = False,
 ) -> BoundedProcessResult:
@@ -15,9 +17,9 @@ def completed_process(
     return BoundedProcessResult(
         returncode=returncode,
         stdout=stdout,
-        stderr=b"",
+        stderr=stderr,
         stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=False,
+        stderr_exceeded=stderr_exceeded,
         timed_out=timed_out,
         cancelled=cancelled,
     )

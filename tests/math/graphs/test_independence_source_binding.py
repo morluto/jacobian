@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from tests.support.worker_results import CANCELLED, TIMED_OUT, completed_process
 
 from jacobian._execution import (
     OperationBackendError,
@@ -38,28 +39,6 @@ from jacobian.process import (
     BoundedProcessResult,
     run_bounded_process,
 )
-
-
-def _completed(
-    *,
-    returncode: int | None = 0,
-    stdout: bytes = b"",
-    stderr: bytes = b"",
-    stdout_exceeded: bool = False,
-    stderr_exceeded: bool = False,
-    timed_out: bool = False,
-    cancelled: bool = False,
-) -> BoundedProcessResult:
-    """Name the operational state instead of repeating result fields."""
-    return BoundedProcessResult(
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        stdout_exceeded=stdout_exceeded,
-        stderr_exceeded=stderr_exceeded,
-        timed_out=timed_out,
-        cancelled=cancelled,
-    )
 
 
 def _graph(
@@ -290,7 +269,7 @@ def test_independence_worker_failure_is_not_an_exact_claim(
     monkeypatch.setattr(
         z3_backend,
         "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(returncode=None, timed_out=True),
+        lambda *_args, **_kwargs: TIMED_OUT,
     )
 
     with pytest.raises(OperationExecutionTimeoutError):
@@ -621,7 +600,7 @@ def test_explicit_verifier_proves_and_refutes_large_nonbipartite_optima(
         ) -> BoundedProcessResult:
             completed = run_bounded_process(*args, **kwargs)
             assert completed.returncode == 0
-            return _completed(stdout=encode_worker_result_frame(response))
+            return completed_process(stdout=encode_worker_result_frame(response))
 
         with monkeypatch.context() as worker:
             worker.setattr(z3_backend, "run_bounded_process", replace_evidence)
@@ -631,7 +610,7 @@ def test_explicit_verifier_proves_and_refutes_large_nonbipartite_optima(
     monkeypatch.setattr(
         z3_backend,
         "run_bounded_process",
-        lambda *_args, **_kwargs: _completed(returncode=None, cancelled=True),
+        lambda *_args, **_kwargs: CANCELLED,
     )
     with pytest.raises(OperationExecutionCancelledError):
         verify_independence_number(genuine)

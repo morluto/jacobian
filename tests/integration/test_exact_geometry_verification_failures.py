@@ -66,13 +66,12 @@ def _claim(owner: str, verifier: str) -> tuple[Any, Any]:
     return module, tool.run(request)
 
 
-@pytest.mark.parametrize("owner,verifier,backend,budget", _CASES)
+@pytest.mark.parametrize("owner,verifier,backend", [case[:3] for case in _CASES])
 def test_geometry_verifier_preserves_backend_value_error(
     monkeypatch: pytest.MonkeyPatch,
     owner: str,
     verifier: str,
     backend: str,
-    budget: str | None,
 ) -> None:
     module, claim = _claim(owner, verifier)
     verify = getattr(module, verifier)
@@ -87,13 +86,12 @@ def test_geometry_verifier_preserves_backend_value_error(
 
 
 @pytest.mark.parametrize(
-    "owner,verifier,backend,budget", [case for case in _CASES if case[3]]
+    "owner,verifier,budget", [(o, v, limit) for o, v, _, limit in _CASES if limit]
 )
 def test_geometry_verifier_preserves_real_resource_refusal(
     monkeypatch: pytest.MonkeyPatch,
     owner: str,
     verifier: str,
-    backend: str,
     budget: str,
 ) -> None:
     module, claim = _claim(owner, verifier)

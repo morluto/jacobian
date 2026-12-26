@@ -43,10 +43,6 @@ from jacobian.math.probability.stochastic_processes.operations import (
     verify_filtration,
 )
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 
 def _coin_space() -> FiniteProbabilitySpace:
     return FiniteProbabilitySpace(
@@ -57,11 +53,6 @@ def _coin_space() -> FiniteProbabilitySpace:
 
 def _q(numerator: int, denominator: int = 1) -> CanonicalRational:
     return CanonicalRational.from_integer_ratio(numerator, denominator)
-
-
-# ---------------------------------------------------------------------------
-# Catalog
-# ---------------------------------------------------------------------------
 
 
 def test_catalog_contains_only_audited_agent_outcomes() -> None:
@@ -82,64 +73,47 @@ def test_catalog_contains_only_audited_agent_outcomes() -> None:
     } == expected_ids
 
 
-# ---------------------------------------------------------------------------
-# Sigma algebra from observation
-# ---------------------------------------------------------------------------
-
-
 class TestSigmaFromObservation:
     def test_coin_observation(self) -> None:
         result = compute_sigma_from_observation(
             FromObservationRequest(space=_coin_space(), observation=("heads", "tails"))
         )
-        assert len(result.blocks) == 2
+        assert result.blocks == (("H",), ("T",))
 
     def test_constant_observation(self) -> None:
         result = compute_sigma_from_observation(
             FromObservationRequest(space=_coin_space(), observation=("same", "same"))
         )
-        assert len(result.blocks) == 1
-
-
-# ---------------------------------------------------------------------------
-# Join
-# ---------------------------------------------------------------------------
+        assert result.blocks == (("H", "T"),)
 
 
 class TestJoin:
     def test_trivial_join(self) -> None:
         sigma = FiniteSigmaAlgebra(space=_coin_space(), blocks=(("H", "T"),))
-        from jacobian.math.probability.stochastic_processes.operations import (
-            sigma_algebra_join,
-        )
 
         result = sigma_algebra_join(sigma, sigma)
-        assert len(result.blocks) == 1
-
-
-# ---------------------------------------------------------------------------
-# Conditional expectation
-# ---------------------------------------------------------------------------
+        assert result.blocks == (("H", "T"),)
 
 
 class TestConditionalExpectation:
-    def test_trivial_sigma(self) -> None:
+    @pytest.mark.parametrize(
+        ("blocks", "expected"),
+        [
+            ((("H", "T"),), (_q(1, 2), _q(1, 2))),
+            ((("H",), ("T",)), (_q(1), _q(0))),
+        ],
+    )
+    def test_coin(
+        self,
+        blocks: tuple[tuple[str, ...], ...],
+        expected: tuple[CanonicalRational, ...],
+    ) -> None:
         rv = FiniteRandomVariable(space=_coin_space(), values=(_q(1), _q(0)))
-        sigma = FiniteSigmaAlgebra(space=_coin_space(), blocks=(("H", "T"),))
+        sigma = FiniteSigmaAlgebra(space=rv.space, blocks=blocks)
         result = compute_conditional_expectation(
             ConditionalExpectationRequest(rv=rv, sigma=sigma)
         )
-        # E[X | trivial sigma] = E[X] = 1/2
-        assert result.values == (_q(1, 2), _q(1, 2))
-
-    def test_discrete_sigma(self) -> None:
-        rv = FiniteRandomVariable(space=_coin_space(), values=(_q(1), _q(0)))
-        sigma = FiniteSigmaAlgebra(space=_coin_space(), blocks=(("H",), ("T",)))
-        result = compute_conditional_expectation(
-            ConditionalExpectationRequest(rv=rv, sigma=sigma)
-        )
-        # E[X | {H}] = 1, E[X | {T}] = 0
-        assert result.values == (_q(1), _q(0))
+        assert result.values == expected
 
     def test_exact_result_may_grow_beyond_input_digit_bound(self) -> None:
         left = 10**255 + 19
@@ -153,12 +127,8 @@ class TestConditionalExpectation:
             ConditionalExpectationRequest(rv=rv, sigma=sigma)
         )
 
+        assert result.values == (_q(left + right, 2 * left * right),) * 2
         assert len(str(result.values[0].den)) > 256
-
-
-# ---------------------------------------------------------------------------
-# Filtration
-# ---------------------------------------------------------------------------
 
 
 class TestFiltration:
@@ -185,11 +155,6 @@ class TestFiltration:
         assert error.value.errors()[0]["type"].endswith("time_axis_bound")
 
 
-# ---------------------------------------------------------------------------
-# Doob martingale
-# ---------------------------------------------------------------------------
-
-
 class TestDoobMartingale:
     def test_coin_doob(self) -> None:
         result = compute_doob_martingale(
@@ -203,42 +168,42 @@ class TestDoobMartingale:
         assert result.martingale[0].values == (_q(1), _q(0))
         decoded = type(result).model_validate_json(result.model_dump_json())
         assert verify_doob_martingale(decoded)
-        assert not verify_doob_martingale(
-            decoded.model_copy(
-                update={
-                    "martingale": (
-                        decoded.martingale[0].model_copy(
-                            update={"values": (_q(0), _q(0))}
-                        ),
-                    )
-                }
+        (row,) = decoded.martingale
+        other = FiniteProbabilitySpace(samples=("H",), masses=(_q(1),))
+        for rows in [
+            None,
+            (object(),),
+            (row.model_copy(update={"values": (_q(0), _q(0))}),),
+            (row.model_copy(update={"space": other}),),
+        ]:
+            assert not verify_doob_martingale(
+                decoded.model_copy(update={"martingale": rows})
             )
-        )
-        forged_payoff = decoded.model_copy(
-            update={
-                "payoff": (
-                    decoded.payoff[0].model_copy(update={"den": "0"}),
-                    decoded.payoff[1],
-                )
-            }
-        )
-        assert not verify_doob_martingale(forged_payoff)
+        forged = (decoded.payoff[0].model_copy(update={"den": "0"}), decoded.payoff[1])
+        assert not verify_doob_martingale(decoded.model_copy(update={"payoff": forged}))
         assert not verify_doob_martingale(cast(DoobMartingaleResult, object()))
-        assert not verify_doob_martingale(
-            decoded.model_copy(update={"martingale": None})
+
+    def test_weighted_means_follow_sample_order_and_observation_history(self) -> None:
+        space = FiniteProbabilitySpace(
+            samples=("d", "a", "c", "b"), masses=tuple(_q(i, 10) for i in range(1, 5))
         )
-        assert not verify_doob_martingale(
-            decoded.model_copy(update={"martingale": (object(),)})
-        )
-        other_space = FiniteProbabilitySpace(samples=("H",), masses=(_q(1),))
-        assert not verify_doob_martingale(
-            decoded.model_copy(
-                update={
-                    "martingale": (
-                        decoded.martingale[0].model_copy(update={"space": other_space}),
-                    )
-                }
+        payoff = tuple(_q(i) for i in (0, 3, 6, 9))
+        observations = (("x",) * 4, ("a", "b", "a", "b"), ("c", "c", "d", "d"))
+        sigmas = filtration_natural(space, observations)
+        assert sigmas[-1].blocks == (("d",), ("c",), ("a",), ("b",))
+        assert (
+            sigma_algebra_join(
+                sigmas[1], sigma_algebra_from_observation(space, observations[2])
             )
+            == sigmas[-1]
+        )
+        result = compute_doob_martingale(
+            DoobMartingaleRequest(space=space, observations=observations, payoff=payoff)
+        )
+        assert tuple(row.values for row in result.martingale) == (
+            (_q(6),) * 4,
+            (_q(9, 2), _q(7)) * 2,
+            payoff,
         )
 
     def test_empty_observation_history_round_trips(self) -> None:
@@ -251,11 +216,6 @@ class TestDoobMartingale:
         assert verify_doob_martingale(
             type(result).model_validate_json(result.model_dump_json())
         )
-
-
-# ---------------------------------------------------------------------------
-# Validation
-# ---------------------------------------------------------------------------
 
 
 class TestValidation:

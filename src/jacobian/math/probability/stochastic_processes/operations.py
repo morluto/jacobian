@@ -178,23 +178,22 @@ def _conditional_expectation(
     idx = _index_of(rv.space)
     masses = _mass(rv.space)
     values = [value.as_fraction() for value in rv.values]
-    ce_values: list[CanonicalRational] = []
-    for sample in rv.space.samples:
-        block = None
-        for b in sigma.blocks:
-            if sample in frozenset(b):
-                block = b
-                break
-        if block is None:
-            raise ValueError("sample not in any block")
+    # The partition has already been admitted. Each sample contributes once
+    # to its block mean, which is then read back in the original sample order.
+    means: dict[str, CanonicalRational] = {}
+    for block in sigma.blocks:
         total_mass = Fraction(0)
         weighted_sum = Fraction(0)
-        for s in block:
-            si = idx[s]
-            total_mass += masses[si]
-            weighted_sum += masses[si] * values[si]
-        ce_values.append(CanonicalRational.from_fraction(weighted_sum / total_mass))
-    return FiniteRandomVariable(space=rv.space, values=tuple(ce_values))
+        for sample in block:
+            i = idx[sample]
+            total_mass += masses[i]
+            weighted_sum += masses[i] * values[i]
+        mean = CanonicalRational.from_fraction(weighted_sum / total_mass)
+        for sample in block:
+            means[sample] = mean
+    return FiniteRandomVariable(
+        space=rv.space, values=tuple(means[sample] for sample in rv.space.samples)
+    )
 
 
 def filtration_natural(

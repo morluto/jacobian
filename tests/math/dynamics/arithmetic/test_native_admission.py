@@ -10,9 +10,11 @@ import sympy
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationResourceAdmissionError
+from jacobian.math.dynamics.arithmetic import _models
 from jacobian.math.dynamics.arithmetic import _tools as wire
 from jacobian.math.dynamics.arithmetic import operations as native
 from jacobian.math.dynamics.arithmetic._models import MapIterateRequest
+from jacobian.math.polynomials._conversions import rational_polynomial_to_sympy
 
 
 class OversizedCoefficients(list[int]):
@@ -46,19 +48,18 @@ def test_dynatomic_index_is_admitted_before_coefficient_work(
         native.dynatomic_polynomial(polynomial, 10**100)
 
 
-def test_cycle_multiplier_admits_and_converts_its_source_once(
+def test_cycle_multiplier_converts_its_source_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     polynomial = native.polynomial_from_coefficients((-1, 0, 1))
-    original = native._require_input_polynomial
     calls = 0
 
     def count(source: Any) -> Any:
         nonlocal calls
         calls += 1
-        return original(source)
+        return rational_polynomial_to_sympy(source)
 
-    monkeypatch.setattr(native, "_require_input_polynomial", count)
+    monkeypatch.setattr(native, "rational_polynomial_to_sympy", count)
     assert (
         native.cycle_multiplier(
             polynomial,
@@ -80,40 +81,19 @@ def test_claim_verifiers_propagate_backend_value_errors(
         json.dumps(operation.examples[0].input)
     )
     # Every declaration has its native verifier in this owner.
-    names: dict[str, tuple[Callable[..., Any], Callable[..., bool], str]] = {
-        "arithmetic_dynamics.map.iterate.compute": (
-            wire.compute_map_iterate,
-            wire.verify_map_iterate,
-            "compose",
-        ),
-        "arithmetic_dynamics.point.orbit.compute": (
-            wire.compute_orbit_prefix,
-            wire.verify_orbit_prefix,
-            "eval",
-        ),
-        "arithmetic_dynamics.dynatomic_polynomial.compute": (
-            wire.compute_dynatomic_polynomial,
+    verifiers: dict[type, tuple[Callable[..., bool], str]] = {
+        _models.MapIterateResult: (wire.verify_map_iterate, "compose"),
+        _models.OrbitPrefixResult: (wire.verify_orbit_prefix, "eval"),
+        _models.DynatomicPolynomialResult: (
             wire.verify_dynatomic_polynomial,
             "compose",
         ),
-        "arithmetic_dynamics.cycle.multiplier.compute": (
-            wire.compute_cycle_multiplier,
-            wire.verify_cycle_multiplier,
-            "eval",
-        ),
-        "arithmetic_dynamics.critical_points.compute": (
-            wire.compute_critical_points,
-            wire.verify_critical_points,
-            "factor_list",
-        ),
-        "arithmetic_dynamics.finite_field.functional_graph.compute": (
-            wire.compute_finite_field_map,
-            wire.verify_finite_field_map,
-            "isprime",
-        ),
+        _models.CycleMultiplierResult: (wire.verify_cycle_multiplier, "eval"),
+        _models.CriticalPointsResult: (wire.verify_critical_points, "factor_list"),
+        _models.FiniteFieldMapResult: (wire.verify_finite_field_map, "isprime"),
     }
-    compute, verify, method = names[operation.operation_id]
-    claim = compute(request)
+    verify, method = verifiers[operation.result_type]
+    claim = operation.run(request)
 
     def fail(*args: Any, **kwargs: Any) -> Any:
         raise ValueError("unexpected backend failure")

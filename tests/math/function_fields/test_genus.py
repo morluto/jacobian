@@ -1,5 +1,11 @@
 import pytest
 from tests.math.function_fields._examples import (
+    artin_schreier_field,
+    mod_five_ratio,
+    rational,
+    rational_field,
+)
+from tests.math.function_fields._examples import (
     quadratic_extension as _hyperelliptic_field,
 )
 
@@ -7,8 +13,6 @@ from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.function_fields._models import (
     FiniteFunctionField,
     FiniteFunctionFieldElement,
-    PrimeFieldPolynomial,
-    PrimeFieldRationalFunction,
 )
 from jacobian.math.function_fields.operations import (
     function_field_element_multiply,
@@ -16,25 +20,13 @@ from jacobian.math.function_fields.operations import (
 )
 
 
-def _rational_field(characteristic: int) -> FiniteFunctionField:
-    one = PrimeFieldRationalFunction(
-        numerator=PrimeFieldPolynomial(
-            characteristic=characteristic, coefficients=(1,)
-        ),
-        denominator=PrimeFieldPolynomial(
-            characteristic=characteristic, coefficients=(1,)
-        ),
-    )
-    return FiniteFunctionField(
-        characteristic=characteristic,
-        variable="t",
-        defining_polynomial=(one,),
-    )
-
-
 @pytest.mark.parametrize("characteristic", (2, 3, 5, 257))
 def test_rational_function_field_has_genus_zero(characteristic: int) -> None:
-    field = _rational_field(characteristic)
+    field = FiniteFunctionField(
+        characteristic=characteristic,
+        variable="t",
+        defining_polynomial=(rational(characteristic, (1,)),),
+    )
 
     result = function_field_genus(field)
 
@@ -43,27 +35,9 @@ def test_rational_function_field_has_genus_zero(characteristic: int) -> None:
 
 
 def test_genus_rejects_a_nontrivial_algebraic_extension() -> None:
-    def rational_function(
-        numerator: tuple[int, ...], denominator: tuple[int, ...] = (1,)
-    ) -> PrimeFieldRationalFunction:
-        return PrimeFieldRationalFunction(
-            numerator=PrimeFieldPolynomial(characteristic=2, coefficients=numerator),
-            denominator=PrimeFieldPolynomial(
-                characteristic=2, coefficients=denominator
-            ),
-        )
-
-    elliptic_function_field = FiniteFunctionField(
-        characteristic=2,
-        defining_polynomial=(
-            rational_function((0, 1)),
-            rational_function((1,)),
-            rational_function((1,)),
-        ),
-    )
-
+    field = artin_schreier_field()
     with pytest.raises(OperationDomainValidationError) as error:
-        function_field_genus(elliptic_function_field)
+        function_field_genus(field)
 
     assert error.value.errors()[0]["type"] == (
         "function_field.genus_requires_supported_model"
@@ -71,16 +45,7 @@ def test_genus_rejects_a_nontrivial_algebraic_extension() -> None:
 
 
 def test_genus_rejects_composite_characteristic_before_classifying_field() -> None:
-    field = FiniteFunctionField(
-        characteristic=4,
-        defining_polynomial=(
-            PrimeFieldRationalFunction(
-                numerator=PrimeFieldPolynomial(characteristic=4, coefficients=(1,)),
-                denominator=PrimeFieldPolynomial(characteristic=4, coefficients=(1,)),
-            ),
-        ),
-    )
-
+    field = rational_field(4)
     with pytest.raises(OperationDomainValidationError) as error:
         function_field_genus(field)
 
@@ -107,22 +72,13 @@ def test_hyperelliptic_function_field_genus_and_parent_composition(
 
     assert result.field == field
     assert result.genus == genus
+    zero = mod_five_ratio((0,))
     y = FiniteFunctionFieldElement(
-        field=field,
-        coordinates=(
-            PrimeFieldRationalFunction(
-                numerator=PrimeFieldPolynomial(characteristic=5, coefficients=(0,)),
-                denominator=PrimeFieldPolynomial(characteristic=5, coefficients=(1,)),
-            ),
-            PrimeFieldRationalFunction(
-                numerator=PrimeFieldPolynomial(characteristic=5, coefficients=(1,)),
-                denominator=PrimeFieldPolynomial(characteristic=5, coefficients=(1,)),
-            ),
-        ),
+        field=field, coordinates=(zero, mod_five_ratio((1,)))
     )
     square = function_field_element_multiply(y, y)
     assert square.product.field == field
-    assert square.product.coordinates[0].numerator.coefficients == branch
+    assert square.product.coordinates == (mod_five_ratio(branch), zero)
 
 
 @pytest.mark.parametrize(

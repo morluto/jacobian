@@ -1,8 +1,10 @@
 """Exact exhaustive feasibility oracles, complete ledgers and failure closure."""
 
 import json
+import sys
 from itertools import combinations, combinations_with_replacement, islice, product
 from time import monotonic
+from typing import Any
 
 import pytest
 from jsonschema import ValidationError as SchemaValidationError
@@ -31,8 +33,12 @@ from jacobian.math.combinatorics.discrepancy.bounded_coloring._models import (
 )
 from jacobian.math.combinatorics.discrepancy.bounded_coloring._process import (
     decode_reply,
+    run_solver,
 )
-from jacobian.math.combinatorics.discrepancy.bounded_coloring._z3 import solve
+from jacobian.math.combinatorics.discrepancy.bounded_coloring._worker import (
+    BackendReply,
+    solve,
+)
 from jacobian.math.combinatorics.discrepancy.bounded_coloring.operations import (
     _admit,
     _outcome,
@@ -201,11 +207,17 @@ def test_wall_expiry_after_real_solver_discards_mathematical_result(
 ) -> None:
     from jacobian.math.combinatorics.discrepancy.bounded_coloring import operations
 
-    now = monotonic()
-    clock = iter((now, now, now + 100))
-    monkeypatch.setattr(operations, "monotonic", lambda: next(clock))
+    def expire_after_solve(*args: Any, **kwargs: Any) -> BackendReply:
+        reply = run_solver(*args, **kwargs)
+        assert reply["status"] == "SATISFIABLE"
+        monkeypatch.setattr(operations, "monotonic", lambda: float("inf"))
+        return reply
+
+    monkeypatch.setattr(operations, "run_solver", expire_after_solve)
     source = FiniteSetSystem(ground_set_size=2, sets=((0, 1),))
-    with pytest.raises(OperationExecutionTimeoutError):
+    with pytest.raises(
+        OperationExecutionTimeoutError, match="operation wall allowance"
+    ):
         decide(source, (0,))
 
 
@@ -225,18 +237,6 @@ def test_elapsed_request_start_exhausts_own_wall_budget() -> None:
         pytest.raises(OperationExecutionTimeoutError),
     ):
         decide(source, ())
-
-
-def test_parsed_budget_result_still_rejects_invalid_bounds() -> None:
-    source = FiniteSetSystem(ground_set_size=1, sets=((0,),))
-    with pytest.raises(ValidationError, match="set size"):
-        BoundedColoringResult.model_validate(
-            {
-                "set_system": source.model_dump(mode="json"),
-                "absolute_bounds": [2],
-                "outcome": {"status": "UNSATISFIABLE"},
-            }
-        )
 
 
 @pytest.mark.parametrize(
@@ -263,13 +263,16 @@ def test_invalid_candidate_fails_exact_replay_without_claim() -> None:
     assert failed.value.reason == BackendFailureReason.INVALID_OUTPUT
 
 
-def test_closed_schema_excludes_witness_from_non_success() -> None:
+def test_result_rejects_invalid_bounds_and_non_success_witnesses() -> None:
     source = FiniteSetSystem(ground_set_size=1, sets=((0,),))
     result = decide(source, (0,)).model_dump(mode="json")
+    with pytest.raises(ValidationError, match="set size"):
+        BoundedColoringResult.model_validate({**result, "absolute_bounds": [2]})
+    schema = BoundedColoringResult.model_json_schema()
     for status in ("UNSATISFIABLE", "BUDGET_EXCEEDED", "EXECUTION_FAILED"):
         result["outcome"] = {"status": status, "coloring": [1], "signed_sums": [1]}
         with pytest.raises(SchemaValidationError):
-            validate(result, BoundedColoringResult.model_json_schema())
+            validate(result, schema)
         with pytest.raises(ValidationError):
             BoundedColoringResult.model_validate_json(json.dumps(result))
 
@@ -289,19 +292,8 @@ def test_real_failed_worker_execution_is_claim_free(
 
 
 def test_unavailable_backend_is_claim_free(monkeypatch: pytest.MonkeyPatch) -> None:
-    import builtins
-    from typing import Any
-
-    original_import = builtins.__import__
-
-    def unavailable(name: str, *args: Any, **kwargs: Any) -> Any:
-        if name == "z3":
-            raise ImportError("controlled unavailable-backend test")
-        return original_import(name, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(builtins, "__import__", unavailable)
-        reply = solve(2, (((0, 1), 1, 1),), 1000, monotonic() + 10)
+    monkeypatch.setitem(sys.modules, "z3", None)
+    reply = solve(2, (((0, 1), 1, 1),), 1000, monotonic() + 10)
     assert reply == {"status": "EXECUTION_FAILED", "coloring": None}
 
 

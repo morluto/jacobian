@@ -21,7 +21,7 @@ from jacobian.math.combinatorics.discrepancy.bounded_coloring._models import (
     _require_bounds,
 )
 from jacobian.math.combinatorics.discrepancy.bounded_coloring._process import run_solver
-from jacobian.math.combinatorics.discrepancy.bounded_coloring._z3 import (
+from jacobian.math.combinatorics.discrepancy.bounded_coloring._worker import (
     BackendReply,
     Constraints,
 )

@@ -279,47 +279,30 @@ class TestFactorValuesAndOperations:
             CanonicalRational.from_integer_ratio(1, left_prime * right_prime),
         )
 
-    def test_product_at_four_thousand_ninety_six_cell_boundary_is_admitted(
-        self,
-    ) -> None:
-        domain_sizes = (2,) * 12
-        left = Factor(
-            variables=tuple(range(6)),
-            domain_sizes=domain_sizes,
-            table=_table(*(("1",) * 64)),
-        )
-        right = Factor(
-            variables=tuple(range(6, 12)),
-            domain_sizes=domain_sizes,
-            table=_table(*(("1",) * 64)),
-        )
-
-        result = factor_multiply(left, right)
-
-        assert len(result.table) == 4_096
-        assert all(value.num == 1 and value.den == 1 for value in result.table)
-
-    def test_kernel_result_does_not_rescan_the_admitted_table(
+    def test_full_product_retains_cell_order_without_revalidating(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        domain_sizes = (2,) * 12
-        left = Factor(
-            variables=tuple(range(6)),
-            domain_sizes=domain_sizes,
-            table=_table(*(("1",) * 64)),
-        )
-        right = Factor(
-            variables=tuple(range(6, 12)),
-            domain_sizes=domain_sizes,
-            table=_table(*(("1",) * 64)),
+        from jacobian.math.probability.graphical_models import values
+
+        domains = (2,) * 12
+        entries = tuple(str(i) for i in range(1, 65))
+        left = _factor(tuple(range(6)), entries, domains)
+        right = _factor(
+            tuple(range(6, 12)), tuple(str(i) for i in range(65, 129)), domains
         )
 
-        def fail(self: Factor) -> Factor:
-            raise AssertionError("trusted kernel factor was revalidated")
+        def fail(*args: object, **kwargs: object) -> None:
+            pytest.fail("trusted product was scanned again by the factor validator")
 
-        monkeypatch.setattr(Factor, "require_valid_factor", fail)
+        # Pydantic binds model validators when the class is built. Observe
+        # the validator's per-cell check instead of replacing the bound method.
+        monkeypatch.setattr(values, "require_bounded_rational", fail)
         result = factor_multiply(left, right)
-        assert len(result.table) == 4_096
+        assert result.variables == tuple(range(12))
+        assert result.domain_sizes == domains
+        assert tuple(v.as_fraction() for v in result.table) == tuple(
+            Fraction(i * j) for i in range(1, 65) for j in range(65, 129)
+        )
 
     def test_marginal_at_thirty_two_way_boundary_is_admitted(self) -> None:
         factor = Factor(
@@ -570,7 +553,7 @@ class TestDSeparation:
         result = _d_separation(request)
 
         assert result.d_separated is True
-        assert result.query.dag.edges == request.query.dag.edges
+        assert result.query == request.query
         decoded = type(result).model_validate_json(result.model_dump_json())
         assert verify_d_separation(decoded)
         assert not verify_d_separation(

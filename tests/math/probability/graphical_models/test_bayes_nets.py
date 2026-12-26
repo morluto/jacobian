@@ -48,6 +48,10 @@ def _chain_tables() -> tuple[ConditionalProbabilityTable, ConditionalProbability
 def test_joint_known_answer() -> None:
     root, child = _chain_tables()
     network = construct_bayes_net(2, ((0, 1),), (2, 2), (root, child))
+    request = BayesNetConstructRequest(
+        variable_count=2, edges=((0, 1),), domain_sizes=(2, 2), tables=(root, child)
+    )
+    assert _bayes_net_construct(request).network == network
     joint = bayes_net_joint(network)
     assert tuple(v.as_fraction() for v in joint.table) == (
         Fraction(3, 20),
@@ -57,6 +61,7 @@ def test_joint_known_answer() -> None:
     )
     assert sum((v.as_fraction() for v in joint.table), Fraction(0)) == 1
     result = _bayes_net_joint(BayesNetJointRequest(network=network))
+    assert result.network == network
     assert result.joint == joint
 
 
@@ -103,12 +108,3 @@ def test_rejects_parent_mismatch_and_cycle() -> None:
     with pytest.raises(OperationDomainValidationError) as exc_info:
         construct_bayes_net(2, ((0, 1), (1, 0)), (2, 2), _chain_tables())
     assert exc_info.value.errors()[0]["type"] == "graphical_model.network_cycle"
-
-
-def test_construct_tool_native_request() -> None:
-    root, child = _chain_tables()
-    request = BayesNetConstructRequest(
-        variable_count=2, edges=((0, 1),), domain_sizes=(2, 2), tables=(root, child)
-    )
-    result = _bayes_net_construct(request)
-    assert result.network.variable_count == 2

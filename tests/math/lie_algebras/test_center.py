@@ -4,6 +4,14 @@ from fractions import Fraction
 
 import pytest
 from pydantic import ValidationError
+from tests.math.lie_algebras._examples import (
+    AFFINE,
+    GL2,
+    HEISENBERG,
+    JACOBI_VIOLATOR,
+    SL2,
+)
+from tests.math.lie_algebras._examples import algebra as _algebra
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.lie_algebras._models import (
@@ -15,21 +23,6 @@ from jacobian.math.lie_algebras.operations import (
     lie_bracket,
     lie_center,
 )
-
-
-def _algebra(
-    basis: tuple[str, ...],
-    constants: tuple[tuple[int, int, int, int], ...],
-) -> FiniteDimensionalLieAlgebra:
-    return FiniteDimensionalLieAlgebra.model_validate(
-        {
-            "basis": list(basis),
-            "structure_constants": [
-                {"i": i, "j": j, "k": k, "coefficient": {"num": value, "den": 1}}
-                for i, j, k, value in constants
-            ],
-        }
-    )
 
 
 def _rows(result: LieCenterResult) -> tuple[tuple[Fraction, ...], ...]:
@@ -48,23 +41,8 @@ def _element(basis: tuple[str, ...], coords: tuple[Fraction, ...]) -> LieAlgebra
     )
 
 
-SL2 = _algebra(("e", "f", "h"), ((0, 1, 2, 1), (0, 2, 0, -2), (1, 2, 1, 2)))
-HEISENBERG = _algebra(("x", "y", "z"), ((0, 1, 2, 1),))
 ABELIAN_3 = _algebra(("a", "b", "c"), ())
-GL2 = _algebra(
-    ("a", "b", "c", "d"),
-    (
-        (0, 1, 1, 1),
-        (0, 2, 2, -1),
-        (1, 2, 0, 1),
-        (1, 2, 3, -1),
-        (1, 3, 1, 1),
-        (2, 3, 2, -1),
-    ),
-)
-AFFINE = _algebra(("a", "b"), ((0, 1, 1, 1),))
 LINE = _algebra(("t",), ())
-JACOBI_VIOLATOR = _algebra(("e", "f", "h"), ((0, 1, 2, 1), (0, 2, 0, 1), (1, 2, 0, 1)))
 
 
 class TestCenterKnownAnswers:

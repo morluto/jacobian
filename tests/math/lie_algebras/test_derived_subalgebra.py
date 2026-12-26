@@ -2,31 +2,14 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from jacobian.math.lie_algebras._models import FiniteDimensionalLieAlgebra, LieIdeal
+from tests.math.lie_algebras._examples import algebra as _algebra
+
+from jacobian.math.lie_algebras._models import LieIdeal
 from jacobian.math.lie_algebras.operations import (
     check_ideal,
     lie_derived_subalgebra,
     lie_quotient,
 )
-
-
-def _algebra(
-    basis: list[str], constants: list[tuple[int, int, int, int]]
-) -> FiniteDimensionalLieAlgebra:
-    return FiniteDimensionalLieAlgebra.model_validate(
-        {
-            "basis": basis,
-            "structure_constants": [
-                {
-                    "i": i,
-                    "j": j,
-                    "k": k,
-                    "coefficient": {"num": value, "den": 1},
-                }
-                for i, j, k, value in constants
-            ],
-        }
-    )
 
 
 def _fraction_rows(ideal: LieIdeal) -> tuple[tuple[Fraction, ...], ...]:

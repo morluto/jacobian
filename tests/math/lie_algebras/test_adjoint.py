@@ -3,6 +3,8 @@
 from fractions import Fraction
 
 import pytest
+from tests.math.lie_algebras._examples import JACOBI_VIOLATOR, SL2
+from tests.math.lie_algebras._examples import algebra as _algebra
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -22,27 +24,9 @@ from jacobian.math.lie_algebras.operations import (
 from jacobian.math.matrices.values import RationalMatrix
 
 
-def _algebra(
-    basis: tuple[str, ...],
-    constants: tuple[tuple[int, int, int, int], ...],
-) -> FiniteDimensionalLieAlgebra:
-    return FiniteDimensionalLieAlgebra.model_validate(
-        {
-            "basis": list(basis),
-            "structure_constants": [
-                {"i": i, "j": j, "k": k, "coefficient": {"num": value, "den": 1}}
-                for i, j, k, value in constants
-            ],
-        }
-    )
-
-
 def _entries(matrix: RationalMatrix) -> tuple[tuple[Fraction, ...], ...]:
     return tuple(tuple(entry.as_fraction() for entry in row) for row in matrix.entries)
 
-
-SL2 = _algebra(("e", "f", "h"), ((0, 1, 2, 1), (0, 2, 0, -2), (1, 2, 1, 2)))
-JACOBI_VIOLATOR = _algebra(("e", "f", "h"), ((0, 1, 2, 1), (0, 2, 0, 1), (1, 2, 0, 1)))
 
 ZERO = Fraction(0)
 

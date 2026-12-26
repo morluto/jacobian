@@ -4,10 +4,11 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from tests.math.lie_algebras._examples import AFFINE, HEISENBERG, SL2
+from tests.math.lie_algebras._examples import algebra as _algebra
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.lie_algebras._models import (
-    FiniteDimensionalLieAlgebra,
     LieSemisimplicityResult,
 )
 from jacobian.math.lie_algebras.operations import (
@@ -15,26 +16,7 @@ from jacobian.math.lie_algebras.operations import (
     lie_algebra_is_semisimple,
 )
 
-
-def _algebra(
-    basis: tuple[str, ...],
-    constants: tuple[tuple[int, int, int, int], ...],
-) -> FiniteDimensionalLieAlgebra:
-    return FiniteDimensionalLieAlgebra.model_validate(
-        {
-            "basis": list(basis),
-            "structure_constants": [
-                {"i": i, "j": j, "k": k, "coefficient": {"num": value, "den": 1}}
-                for i, j, k, value in constants
-            ],
-        }
-    )
-
-
-SL2 = _algebra(("e", "f", "h"), ((0, 1, 2, 1), (0, 2, 0, -2), (1, 2, 1, 2)))
-HEISENBERG = _algebra(("x", "y", "z"), ((0, 1, 2, 1),))
 ABELIAN = _algebra(("a", "b"), ())
-AFFINE = _algebra(("a", "b"), ((0, 1, 1, 1),))
 
 
 def test_cartan_criterion_known_answers() -> None:

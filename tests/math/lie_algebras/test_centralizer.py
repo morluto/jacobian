@@ -4,6 +4,7 @@ from fractions import Fraction
 
 import pytest
 from tests.error_assertions import error_code
+from tests.math.lie_algebras._examples import AFFINE, HEISENBERG
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -16,20 +17,6 @@ from jacobian.math.lie_algebras._models import (
     LieSubspace,
 )
 from jacobian.math.lie_algebras.operations import lie_subalgebra_centralizer
-
-
-def _algebra(
-    basis: tuple[str, ...], constants: tuple[tuple[int, int, int, int], ...]
-) -> FiniteDimensionalLieAlgebra:
-    return FiniteDimensionalLieAlgebra.model_validate(
-        {
-            "basis": list(basis),
-            "structure_constants": [
-                {"i": i, "j": j, "k": k, "coefficient": {"num": c, "den": 1}}
-                for i, j, k, c in constants
-            ],
-        }
-    )
 
 
 def _element(basis: tuple[str, ...], coordinates: tuple[int, ...]) -> LieAlgebraElement:
@@ -48,10 +35,6 @@ def _rows(result: LieCentralizerResult) -> tuple[tuple[Fraction, ...], ...]:
         tuple(value.as_fraction() for value in row)
         for row in result.centralizer.generators.entries
     )
-
-
-HEISENBERG = _algebra(("x", "y", "z"), ((0, 1, 2, 1),))
-AFFINE = _algebra(("a", "b"), ((0, 1, 1, 1),))
 
 
 def test_heisenberg_centralizer_of_x_is_span_x_z() -> None:

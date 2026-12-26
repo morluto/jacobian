@@ -4,10 +4,17 @@ from fractions import Fraction
 
 import pytest
 from pydantic import ValidationError
+from tests.math.lie_algebras._examples import (
+    ABELIAN_2,
+    AFFINE,
+    HEISENBERG,
+    JACOBI_VIOLATOR,
+    SL2,
+)
+from tests.math.lie_algebras._examples import algebra as _algebra
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.lie_algebras._models import (
-    FiniteDimensionalLieAlgebra,
     LieKillingRadicalResult,
     LieKillingResult,
 )
@@ -17,21 +24,6 @@ from jacobian.math.lie_algebras.operations import (
 )
 
 
-def _algebra(
-    basis: tuple[str, ...],
-    constants: tuple[tuple[int, int, int, int], ...],
-) -> FiniteDimensionalLieAlgebra:
-    return FiniteDimensionalLieAlgebra.model_validate(
-        {
-            "basis": list(basis),
-            "structure_constants": [
-                {"i": i, "j": j, "k": k, "coefficient": {"num": value, "den": 1}}
-                for i, j, k, value in constants
-            ],
-        }
-    )
-
-
 def _entries(result: LieKillingResult) -> tuple[tuple[Fraction, ...], ...]:
     return tuple(
         tuple(entry.as_fraction() for entry in row)
@@ -39,12 +31,7 @@ def _entries(result: LieKillingResult) -> tuple[tuple[Fraction, ...], ...]:
     )
 
 
-SL2 = _algebra(("e", "f", "h"), ((0, 1, 2, 1), (0, 2, 0, -2), (1, 2, 1, 2)))
 SO3 = _algebra(("x", "y", "z"), ((0, 1, 2, 1), (0, 2, 1, -1), (1, 2, 0, 1)))
-HEISENBERG = _algebra(("x", "y", "z"), ((0, 1, 2, 1),))
-ABELIAN_2 = _algebra(("a", "b"), ())
-AFFINE = _algebra(("a", "b"), ((0, 1, 1, 1),))
-JACOBI_VIOLATOR = _algebra(("e", "f", "h"), ((0, 1, 2, 1), (0, 2, 0, 1), (1, 2, 0, 1)))
 
 
 class TestKillingKnownAnswers:

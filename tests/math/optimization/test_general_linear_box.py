@@ -14,6 +14,7 @@ from jacobian.math.optimization._general_models import (
     GeneralFormRationalLinearProgram,
     GeneralRationalLinearProgramResult,
     RationalLinearConstraint,
+    RationalLinearRelation,
     RationalObjectiveSense,
 )
 from jacobian.math.optimization._models import (
@@ -26,6 +27,7 @@ def _program(
     bounds: Sequence[tuple[Fraction | None, Fraction | None]],
     coefficients: list[Fraction],
     sense: RationalObjectiveSense = "MINIMIZE",
+    constraints: tuple[RationalLinearConstraint, ...] = (),
 ) -> GeneralFormRationalLinearProgram:
     return GeneralFormRationalLinearProgram.model_validate(
         {
@@ -47,7 +49,7 @@ def _program(
                     CanonicalRational.from_fraction(c) for c in coefficients
                 ],
             },
-            "constraints": [],
+            "constraints": constraints,
         }
     )
 
@@ -55,26 +57,7 @@ def _program(
 def test_malformed_trusted_standard_result_fails_without_claiming_mathematics(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    program = _program(
-        [(Fraction(), Fraction(1)), (Fraction(), Fraction(1))],
-        [Fraction(1), Fraction(1)],
-    ).model_copy(
-        update={
-            "constraints": (
-                RationalLinearConstraint.model_validate(
-                    {
-                        "label": "fix_x",
-                        "coefficients": (
-                            CanonicalRational(num=1, den=1),
-                            CanonicalRational(num=1, den=1),
-                        ),
-                        "relation": "EQ",
-                        "rhs": CanonicalRational(num=0, den=1),
-                    }
-                ),
-            )
-        }
-    )
+    program = _constrained_program(1, "EQ", 0, "MINIMIZE")
 
     def malformed(*_args: object, **_kwargs: object) -> RationalLinearProgramResult:
         return RationalLinearProgramResult.model_construct(
@@ -142,12 +125,18 @@ def test_box_optimality_agrees_with_exhaustive_vertices(
             result.lower_bound_dual is not None and result.upper_bound_dual is not None
         )
         sign = 1 if sense == "MINIMIZE" else -1
-        for c, point, lower_dual, upper_dual, (lower, upper) in zip(
+        assert (
+            result.lower_bound_slacks is not None
+            and result.upper_bound_slacks is not None
+        )
+        for c, point, lower_dual, upper_dual, (lower, upper), lo_slack, hi_slack in zip(
             coefficients,
             result.primal_candidate,
             result.lower_bound_dual,
             result.upper_bound_dual,
             bounds,
+            result.lower_bound_slacks,
+            result.upper_bound_slacks,
             strict=True,
         ):
             x, ld, ud = (
@@ -156,6 +145,8 @@ def test_box_optimality_agrees_with_exhaustive_vertices(
                 upper_dual.as_fraction(),
             )
             assert lower <= x <= upper
+            assert lo_slack.as_fraction() == x - lower
+            assert hi_slack.as_fraction() == upper - x
             assert ld + ud == c
             assert sign * ld >= 0 and sign * ud <= 0
             assert ld * (x - lower) == ud * (upper - x) == 0
@@ -228,39 +219,26 @@ def test_box_exact_objective_retains_growth_beyond_source_scalar_limit() -> None
     )
 
 
-def _constrained_program() -> GeneralFormRationalLinearProgram:
-    return GeneralFormRationalLinearProgram.model_validate(
-        {
-            "variables": [
-                {
-                    "name": "x",
-                    "lower_bound": {"num": 0, "den": 1},
-                    "upper_bound": {"num": 2, "den": 1},
-                },
-                {
-                    "name": "y",
-                    "lower_bound": {"num": 0, "den": 1},
-                    "upper_bound": {"num": 2, "den": 1},
-                },
-            ],
-            "objective": {
-                "sense": "MAXIMIZE",
-                "coefficients": [{"num": 1, "den": 1}, {"num": 1, "den": 1}],
-            },
-            "constraints": [
-                {
-                    "label": "cap",
-                    "coefficients": [{"num": 1, "den": 1}, {"num": 1, "den": 1}],
-                    "relation": "LE",
-                    "rhs": {"num": 3, "den": 1},
-                }
-            ],
-        }
+def _constrained_program(
+    limit: int,
+    relation: RationalLinearRelation,
+    rhs: int,
+    sense: RationalObjectiveSense,
+) -> GeneralFormRationalLinearProgram:
+    one = CanonicalRational(num=1, den=1)
+    row = RationalLinearConstraint(
+        label="sum",
+        coefficients=(one, one),
+        relation=relation,
+        rhs=CanonicalRational(num=rhs, den=1),
+    )
+    return _program(
+        [(Fraction(0), Fraction(limit))] * 2, [Fraction(1)] * 2, sense, (row,)
     )
 
 
 def test_constrained_optimum_satisfies_primal_dual_definitions() -> None:
-    program = _constrained_program()
+    program = _constrained_program(2, "LE", 3, "MAXIMIZE")
     result = general_linear_program(program)
     assert result.status == "OPTIMAL"
     assert result.primal_candidate is not None
@@ -284,42 +262,12 @@ def test_constrained_optimum_satisfies_primal_dual_definitions() -> None:
     assert y >= 0 and all(v <= 0 for v in lower) and all(v >= 0 for v in upper)
     for j in range(2):
         assert y + lower[j] + upper[j] == Fraction(1)
-    # Independent optimality: every feasible point has x + y <= 3, and the
-    # candidate attains 3, so no feasible point beats it.
-    assert point[0] + point[1] == Fraction(3)
+    assert 3 * y + 2 * sum(upper) == result.dual_objective.as_fraction()
+    assert result.stationarity_residuals == (CanonicalRational(num=0, den=1),) * 2
 
 
 def test_contradictory_row_reports_infeasible_with_farkas_balance() -> None:
-    program = GeneralFormRationalLinearProgram.model_validate(
-        {
-            "variables": [
-                {
-                    "name": "x",
-                    "lower_bound": {"num": 0, "den": 1},
-                    "upper_bound": {"num": 1, "den": 1},
-                },
-                {
-                    "name": "y",
-                    "lower_bound": {"num": 0, "den": 1},
-                    "upper_bound": {"num": 1, "den": 1},
-                },
-            ],
-            "objective": {
-                "sense": "MINIMIZE",
-                "coefficients": [{"num": 1, "den": 1}, {"num": 1, "den": 1}],
-            },
-            "constraints": [
-                {
-                    "label": "too_big",
-                    "coefficients": [{"num": 1, "den": 1}, {"num": 1, "den": 1}],
-                    "relation": "GE",
-                    "rhs": {"num": 3, "den": 1},
-                }
-            ],
-        }
-    )
-    # Independently infeasible: the box maximum of x + y is 1 + 1 = 2 < 3.
-    assert Fraction(1) + Fraction(1) < Fraction(3)
+    program = _constrained_program(1, "GE", 3, "MINIMIZE")
     result = general_linear_program(program)
     assert result.status == "INFEASIBLE"
     assert result.primal_candidate is None
@@ -330,10 +278,8 @@ def test_contradictory_row_reports_infeasible_with_farkas_balance() -> None:
     lower = [v.as_fraction() for v in result.farkas_lower_bounds]
     upper = [v.as_fraction() for v in result.farkas_upper_bounds]
     # Farkas signs for MINIMIZE: GE rows nonpositive, lower nonpositive, upper nonnegative.
-    assert y <= 0 and all(v <= 0 for v in lower) and all(v >= 0 for v in upper)
+    assert y < 0 and all(v <= 0 for v in lower) and all(v >= 0 for v in upper)
     # Homogeneous balance per variable: A^T y + lo + hi == 0.
     assert all(y + lo + hi == 0 for lo, hi in zip(lower, upper, strict=True))
     # Strict Farkas negativity: b*y + lb*lo + ub*hi < 0.
-    assert Fraction(3) * y + sum(hi for hi in upper) < 0
-    # A tampered all-zero witness satisfies neither balance strictness nor negativity.
-    assert not (Fraction(3) * 0 + 0 < 0)
+    assert Fraction(3) * y + sum(upper) < 0

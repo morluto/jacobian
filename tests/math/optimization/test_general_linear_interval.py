@@ -2,6 +2,8 @@
 
 from fractions import Fraction
 
+import pytest
+
 from jacobian.math.optimization._general_linear_program import (
     _INTERVAL_RESULT_DIGITS,
     _wire,
@@ -38,39 +40,36 @@ def _lower_bound_program(
     )
 
 
-def test_source_six_row_interval_program_is_solved_before_slack_expansion() -> None:
-    program = _lower_bound_program(((2, 3), (3, 4), (7, 9), (3, 4), (5, 7), (2, 3)))
-
+@pytest.mark.parametrize(
+    "thresholds",
+    [
+        ((2, 3), (3, 4), (7, 9), (3, 4), (5, 7), (2, 3)),
+        ((2, 3), (3, 4), (7, 9), (5, 7)),
+    ],
+)
+def test_interval_presolve_retains_source_rows(
+    thresholds: tuple[tuple[int, int], ...],
+) -> None:
+    program = _lower_bound_program(thresholds)
     result = general_linear_program(program)
-
     assert result.status == "OPTIMAL"
+    assert result.program == program
     assert result.primal_candidate is not None
     assert result.primal_candidate[0].as_fraction() == Fraction(7, 9)
-    assert result.primal_objective is not None
-    assert result.primal_objective.as_fraction() == Fraction(7, 9)
-    assert result.constraint_dual is not None
-    assert tuple(value.as_fraction() for value in result.constraint_dual) == (
-        Fraction(0),
-        Fraction(0),
-        Fraction(1),
-        Fraction(0),
-        Fraction(0),
-        Fraction(0),
+    assert (
+        result.primal_objective == result.dual_objective == result.primal_candidate[0]
+    )
+    assert result.constraint_dual is not None and result.constraint_slacks is not None
+    assert tuple(v.as_fraction() for v in result.constraint_dual) == tuple(
+        int(i == 2) for i in range(len(thresholds))
+    )
+    assert tuple(v.as_fraction() for v in result.constraint_slacks) == tuple(
+        Fraction(7, 9) - Fraction(*pair) for pair in thresholds
     )
     assert (
         GeneralRationalLinearProgramResult.model_validate_json(result.model_dump_json())
         == result
     )
-
-
-def test_distinct_four_row_interval_program_has_same_exact_optimum() -> None:
-    result = general_linear_program(
-        _lower_bound_program(((2, 3), (3, 4), (7, 9), (5, 7)))
-    )
-
-    assert result.status == "OPTIMAL"
-    assert result.primal_candidate is not None
-    assert result.primal_candidate[0].as_fraction() == Fraction(7, 9)
 
 
 def test_presolve_admits_513_digit_residuals_from_128_digit_inputs() -> None:

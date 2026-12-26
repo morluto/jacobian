@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from jacobian.math.number_theory.characters import __all__
+from jacobian.math.number_theory import characters
 
 
 def test_public_api_exports_only_canonical_value_and_native_operations() -> None:
-    assert __all__ == [
+    assert characters.__all__ == [
         "DirichletCharacter",
         "DirichletCharacterFamily",
         "DirichletCharacterFourierMatrix",
@@ -47,3 +47,4 @@ def test_public_api_exports_only_canonical_value_and_native_operations() -> None
         "principal_dirichlet_character_value",
         "require_complete_character_group",
     ]
+    assert all(hasattr(characters, name) for name in characters.__all__)

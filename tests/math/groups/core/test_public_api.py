@@ -24,7 +24,7 @@ def test_native_group_api_exports_the_canonical_group_value() -> None:
         "verify_group_stabilizer",
         "verify_subgroup_lattice",
     )
-    assert all(not name.endswith(("Request", "Input")) for name in group.__all__)
+    assert all(hasattr(group, name) for name in group.__all__)
 
     cyclic_four = group.PermutationGroup(degree=4, generators=((1, 2, 3, 0),))
     assert group.group_order(cyclic_four) == 4

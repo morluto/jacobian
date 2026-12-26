@@ -32,3 +32,4 @@ def test_public_api_is_small_and_canonical() -> None:
         "verify_from_feasible_sets",
         "width",
     ]
+    assert all(hasattr(delta_matroids, name) for name in delta_matroids.__all__)

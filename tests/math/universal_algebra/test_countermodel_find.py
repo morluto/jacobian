@@ -208,7 +208,7 @@ class TestFound:
 
 
 class TestExhausted:
-    def test_idempotence_implies_itself(self) -> None:
+    def test_idempotence_exhaustion_receipt_binds_range_and_counts(self) -> None:
         law = _idempotent_law()
         result = countermodel_find((law,), law, 1, 2, 1000)
 
@@ -216,6 +216,32 @@ class TestExhausted:
         assert result.total_tables == 1 + 16
         assert result.tables_examined == 17
         assert result.orders_complete == (1, 2)
+
+        wire = result.model_dump_json()
+        assert CountermodelFindResult.model_validate_json(wire) == result
+        payload = json.loads(wire)
+        for edit, reason in (
+            ({"tables_examined": 16}, "exhaustion_receipt"),
+            ({"total_tables": 1, "tables_examined": 1}, "total_tables_scope"),
+            (
+                {
+                    "min_order": 2,
+                    "max_order": 1,
+                    "total_tables": 0,
+                    "tables_examined": 0,
+                    "orders_complete": [],
+                },
+                "order_range",
+            ),
+        ):
+            with pytest.raises(ValidationError) as exc:
+                CountermodelFindResult.model_validate_json(
+                    json.dumps({**payload, **edit})
+                )
+            assert (
+                exc.value.errors()[0]["type"]
+                == f"universal_algebra.countermodel_find_{reason}"
+            )
 
     def test_exhaustion_matches_independent_finite_oracle(self) -> None:
         """Replay every table and valuation without calling Jacobian kernels."""
@@ -300,38 +326,22 @@ class TestUnknown:
 
 
 class TestInvalidRequests:
-    def test_reversed_orders_are_rejected(self) -> None:
+    @pytest.mark.parametrize(
+        ("lo", "hi", "budget", "reason"),
+        [
+            (2, 1, 100, "order_range"),
+            (1, 5, 100, "order_range"),
+            (1, 2, 0, "table_budget_positive"),
+            (1, 2, 500_001, "table_budget_bound"),
+        ],
+    )
+    def test_native_search_bounds(
+        self, lo: int, hi: int, budget: int, reason: str
+    ) -> None:
         law = _idempotent_law()
-
-        with pytest.raises(OperationDomainValidationError) as exc_info:
-            countermodel_find((law,), law, 2, 1, 100)
-        assert exc_info.value.errors()[0]["type"] == "universal_algebra.order_range"
-
-    def test_zero_budget_is_rejected(self) -> None:
-        law = _idempotent_law()
-
-        with pytest.raises(OperationDomainValidationError) as exc_info:
-            countermodel_find((law,), law, 1, 2, 0)
-        assert (
-            exc_info.value.errors()[0]["type"]
-            == "universal_algebra.table_budget_positive"
-        )
-
-    def test_overlarge_budget_is_rejected(self) -> None:
-        law = _idempotent_law()
-
-        with pytest.raises(OperationDomainValidationError) as exc_info:
-            countermodel_find((law,), law, 1, 2, 500_001)
-        assert (
-            exc_info.value.errors()[0]["type"] == "universal_algebra.table_budget_bound"
-        )
-
-    def test_order_above_native_range_is_rejected(self) -> None:
-        law = _idempotent_law()
-
-        with pytest.raises(OperationDomainValidationError) as exc_info:
-            countermodel_find((law,), law, 1, 5, 100)
-        assert exc_info.value.errors()[0]["type"] == "universal_algebra.order_range"
+        with pytest.raises(OperationDomainValidationError) as exc:
+            countermodel_find((law,), law, lo, hi, budget)
+        assert exc.value.errors()[0]["type"] == f"universal_algebra.{reason}"
 
     def test_request_validation_rejects_bad_range(self) -> None:
         law = _idempotent_law()
@@ -385,34 +395,6 @@ class TestAdmissionAndParity:
             )
             == native
         )
-
-    def test_exhausted_count_forgery_is_rejected(self) -> None:
-        law = _idempotent_law()
-        result = countermodel_find((law,), law, 1, 2, 1000)
-        assert result.status == "EXHAUSTED_UP_TO_BOUND"
-        forged = json.loads(result.model_dump_json())
-        forged["tables_examined"] = 16
-        with pytest.raises(ValidationError):
-            CountermodelFindResult.model_validate_json(json.dumps(forged))
-
-    def test_exhaustion_total_must_match_declared_orders(self) -> None:
-        law = _idempotent_law()
-        result = countermodel_find((law,), law, 1, 2, 1000)
-        forged = json.loads(result.model_dump_json())
-        forged["total_tables"] = forged["tables_examined"] = 1
-        with pytest.raises(ValidationError):
-            CountermodelFindResult.model_validate_json(json.dumps(forged))
-
-    def test_result_rejects_reversed_order_range(self) -> None:
-        law = _idempotent_law()
-        result = countermodel_find((law,), law, 1, 2, 1000)
-        forged = json.loads(result.model_dump_json())
-        forged["min_order"], forged["max_order"] = 2, 1
-        forged["total_tables"] = 0
-        forged["tables_examined"] = 0
-        forged["orders_complete"] = []
-        with pytest.raises(ValidationError):
-            CountermodelFindResult.model_validate_json(json.dumps(forged))
 
     def test_found_certificate_must_match_declared_equations_and_range(self) -> None:
         premise = _benchmark_premise()

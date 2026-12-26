@@ -529,7 +529,6 @@ def _flint_resultant_and_factors_impl(
     coprime: Any,
     numerator: list[Fraction],
     degree: int,
-    symbol: Any,
 ) -> tuple[Any, tuple[Any, ...]]:
     """Compute and factor the critical-value resultant through python-flint.
 
@@ -538,42 +537,33 @@ def _flint_resultant_and_factors_impl(
     isolation and interval comparison routines.
     """
 
-    from flint import fmpq, fmpq_mpoly_ctx, fmpq_poly
+    from flint import fmpq, fmpq_poly
 
-    context = fmpq_mpoly_ctx.get((str(symbol), "y"), "lex")
-
-    def mpoly_from_sympy(poly: Any) -> Any:
-        terms: dict[tuple[int, ...], fmpq] = {
-            (int(exponents[0]), 0): fmpq(int(coefficient.p), int(coefficient.q))
-            for exponents, coefficient in poly.terms()
-        }
-        return context.from_dict(terms)
-
-    derivative_mpoly = mpoly_from_sympy(coprime)
-    numerator_mpoly = context.from_dict(
-        {
-            (index, 0): fmpq(value.numerator, value.denominator)
-            for index, value in enumerate(numerator)
-            if value
-        }
+    derivative = fmpq_poly(
+        [fmpq(int(c.p), int(c.q)) for c in reversed(coprime.all_coeffs())]
     )
-    t, y = context.gens()
-    level_mpoly = y * (1 + t * t) ** degree - numerator_mpoly
+    source = fmpq_poly([fmpq(c.numerator, c.denominator) for c in numerator])
+    denominator = fmpq_poly([1, 0, 1]) ** degree
+    # Res_t(D, y(1+t²)^d - Q) has y-degree at most deg D by
+    # multilinearity in the deg D level rows of the Sylvester matrix.
+    # At negative integer levels its leading t coefficient cannot vanish:
+    # the coefficient of t^(2d) in Q is |P(-1)|². Thus specialization
+    # preserves the Sylvester matrix size, including at a zero endpoint.
     request_checkpoint("before unit-circle FLINT resultant")
-    resultant_mpoly = derivative_mpoly.resultant(level_mpoly, str(symbol))
+    values: list[fmpq] = []
+    for k in range(derivative.degree() + 1):
+        level = -(k + 1) * denominator - source
+        values.append(derivative.resultant(level))
+        request_checkpoint("after unit-circle resultant sample")
+    # Newton differences at -1, -2, ... with step -1.
+    resultant_flint = fmpq_poly()
+    basis = fmpq_poly([1])
+    for k in range(len(values)):
+        resultant_flint += values[0] * basis
+        values = [b - a for a, b in pairwise(values)]
+        if values:
+            basis *= fmpq_poly([k + 1, 1]) * fmpq(-1, k + 1)
     request_checkpoint("after unit-circle FLINT resultant")
-    resultant_terms = resultant_mpoly.to_dict()
-    if any(exponents[0] != 0 for exponents in resultant_terms):
-        raise _invalid_backend_output(
-            "FLINT returned a bivariate critical-value resultant"
-        )
-    if not resultant_terms:
-        raise _invalid_backend_output("critical-value resultant vanished unexpectedly")
-    maximum_exponent = max(exponents[1] for exponents in resultant_terms)
-    coefficients = [fmpq(0) for _ in range(maximum_exponent + 1)]
-    for exponents, coefficient in resultant_terms.items():
-        coefficients[exponents[1]] = fmpq(int(coefficient.p), int(coefficient.q))
-    resultant_flint = fmpq_poly(coefficients)
     if resultant_flint.is_zero():
         raise _invalid_backend_output("critical-value resultant vanished unexpectedly")
     content, raw_factors = resultant_flint.factor()
@@ -606,7 +596,6 @@ def _flint_resultant_and_factors(
     coprime: Any,
     numerator: list[Fraction],
     degree: int,
-    symbol: Any,
 ) -> tuple[Any, tuple[Any, ...]]:
     """Run the exact FLINT adapter with typed backend-failure boundaries."""
 
@@ -614,11 +603,11 @@ def _flint_resultant_and_factors(
         # Probe the maintained symbols before entering the mathematical
         # adapter.  Import/version failures are initialization failures;
         # everything after this boundary is backend output validation.
-        from flint import fmpq, fmpq_mpoly_ctx, fmpq_poly  # noqa: F401
+        from flint import fmpq, fmpq_poly  # noqa: F401
     except (ImportError, ModuleNotFoundError, AttributeError) as exc:
         raise OperationBackendError(BackendFailureReason.INITIALIZATION) from exc
     try:
-        return _flint_resultant_and_factors_impl(coprime, numerator, degree, symbol)
+        return _flint_resultant_and_factors_impl(coprime, numerator, degree)
     except (
         OperationBackendError,
         OperationExecutionTimeoutError,
@@ -777,7 +766,6 @@ def unit_circle_sup_norm_squared(  # noqa: C901
         coprime,
         numerator,
         degree,
-        symbol,
     )
     value_roots = tuple(
         (Fraction(int(lower.p), int(lower.q)), Fraction(int(upper.p), int(upper.q)))
@@ -841,8 +829,6 @@ def unit_circle_sup_norm_squared(  # noqa: C901
             # exactly: the nonnegative interval bound clips at zero, which
             # would exclude this value from an OPEN nonsingleton enclosure.
             value_low = value_high = Fraction(0)
-        else:
-            value_low, value_high = _value_enclosure(numerator, degree, lower, upper)
         entries.append((root_index, (lower, upper), (value_low, value_high), key))
     checkpoint()
 

@@ -7,6 +7,7 @@ from typing import Literal, cast
 
 import pytest
 from pydantic import ValidationError
+from tests.math.topology._link_diagrams import negative_curl, negative_hopf
 
 from jacobian.catalog.models import (
     MathTool,
@@ -50,30 +51,6 @@ def _crossing(
 
 def _arc(tail: str, head: str) -> OrientedDiagramArc:
     return OrientedDiagramArc(tail=tail, head=head)
-
-
-def _hopf() -> OrientedLinkDiagram:
-    return OrientedLinkDiagram(
-        crossings=(
-            _crossing("c0", ("a0", "b0", "a1", "b1")),
-            _crossing("c1", ("a2", "b2", "a3", "b3")),
-        ),
-        arcs=(
-            _arc("a1", "b2"),
-            _arc("a3", "b0"),
-            _arc("b1", "a2"),
-            _arc("b3", "a0"),
-        ),
-    )
-
-
-def _unknot_curl() -> OrientedLinkDiagram:
-    # One Reidemeister-I curl: a single component visiting one crossing twice
-    # (once over, once under).
-    return OrientedLinkDiagram(
-        crossings=(_crossing("c0", ("h0", "h1", "h2", "h3")),),
-        arcs=(_arc("h0", "h3"), _arc("h1", "h2")),
-    )
 
 
 class TestKnownAnswer:
@@ -143,7 +120,7 @@ class TestKnownAnswer:
             )
 
     def test_mirror_swaps_smoothings_and_inverts_bracket_variable(self) -> None:
-        diagram = _unknot_curl()
+        diagram = negative_curl()
         mirror = diagram.model_copy(
             update={
                 "crossings": tuple(
@@ -182,7 +159,7 @@ class TestKnownAnswer:
         assert mirrored_jones == {-exponent: value for exponent, value in jones.items()}
 
     def test_free_loop_multiplies_a_crossing_bracket(self) -> None:
-        crossing = _unknot_curl()
+        crossing = negative_curl()
         without_loop = link_bracket(crossing)
         with_loop = link_bracket(crossing.model_copy(update={"free_loops": 1}))
 
@@ -202,7 +179,7 @@ class TestKnownAnswer:
         )
 
     def test_serialized_result_axes_are_source_bound(self) -> None:
-        bracket = link_bracket(_unknot_curl())
+        bracket = link_bracket(negative_curl())
         payload = bracket.model_dump(mode="json")
         payload["states"][0]["choices"] = []
         with pytest.raises(ValidationError):
@@ -212,13 +189,13 @@ class TestKnownAnswer:
         with pytest.raises(ValidationError):
             LinkBracketResult.model_validate(payload)
 
-        jones = link_jones(_unknot_curl())
+        jones = link_jones(negative_curl())
         payload = jones.model_dump(mode="json")
         payload["diagram"] = {"free_loops": 1}
         with pytest.raises(ValidationError):
             LinkJonesResult.model_validate(payload)
 
-        linking = link_linking_matrix(_hopf())
+        linking = link_linking_matrix(negative_hopf())
         payload = linking.model_dump(mode="json")
         payload["component_ids"] = ["wrong", "axis"]
         with pytest.raises(ValidationError):
@@ -229,10 +206,10 @@ class TestKnownAnswer:
     ) -> None:
         import jacobian.math.topology.links.operations as link_operations
 
-        bracket = link_bracket(_unknot_curl())
-        jones = link_jones(_unknot_curl())
-        linking = link_linking_matrix(_hopf())
-        components = link_components(_hopf())
+        bracket = link_bracket(negative_curl())
+        jones = link_jones(negative_curl())
+        linking = link_linking_matrix(negative_hopf())
+        components = link_components(negative_hopf())
 
         def fail(*_args: object, **_kwargs: object) -> None:
             raise AssertionError("result validation must not replay mathematics")
@@ -256,7 +233,7 @@ class TestKnownAnswer:
         )
 
     def test_serialized_components_keep_structure_without_cycle_replay(self) -> None:
-        result = link_components(_hopf())
+        result = link_components(negative_hopf())
         payload = result.model_dump(mode="json")
         first = payload["components"][0]["darts"]
         second = payload["components"][1]["darts"]
@@ -282,14 +259,14 @@ class TestKnownAnswer:
         assert decoded.component_count == result.component_count
 
     def test_serialized_components_retain_source_diagram(self) -> None:
-        result = link_components(_hopf())
+        result = link_components(negative_hopf())
         payload = result.model_dump(mode="json")
         payload["diagram"] = {"free_loops": 1}
         with pytest.raises(ValidationError):
             LinkComponentsResult.model_validate(payload)
 
     def test_free_loop_also_multiplies_writhe_normalized_jones(self) -> None:
-        crossing = _unknot_curl()
+        crossing = negative_curl()
         without_loop = link_jones(crossing)
         with_loop = link_jones(crossing.model_copy(update={"free_loops": 1}))
 
@@ -309,7 +286,7 @@ class TestKnownAnswer:
         )
 
     def test_disjoint_union_regression_through_catalog_wrapper(self) -> None:
-        diagram = _unknot_curl().model_copy(update={"free_loops": 1})
+        diagram = negative_curl().model_copy(update={"free_loops": 1})
         request = LinkBracketRequest.model_validate_json(
             LinkBracketRequest(diagram=diagram).model_dump_json()
         )
@@ -320,17 +297,22 @@ class TestKnownAnswer:
         )
         assert _run_bracket(request) == link_bracket(diagram)
 
-    def test_hopf_link_has_two_components(self) -> None:
-        result = link_components(_hopf())
-        assert result.component_count == 2
-        assert len(result.components) == 2
+    def test_hopf_components_follow_oriented_arcs_and_cover_each_dart(self) -> None:
+        diagram = negative_hopf()
+        result = link_components(diagram)
+        assert result.component_count == len(result.components) == 2
+        covered = [dart for component in result.components for dart in component.darts]
+        assert sorted(covered) == sorted(
+            d for c in diagram.crossings for d in c.half_edges
+        )
+        successor: dict[str, str] = {}
         for component in result.components:
-            assert component.length == 4
-            roles = {visit.role for visit in component.visits}
-            assert roles == {"OVER", "UNDER"} or roles == {"OVER"} or roles == {"UNDER"}
+            assert component.length == len(component.darts) == 4
+            darts = component.darts
+            successor.update(zip(darts, darts[1:] + darts[:1], strict=True))
+        for arc in diagram.arcs:
+            assert successor[arc.tail] == arc.head
 
-    def test_hopf_component_roles(self) -> None:
-        result = link_components(_hopf())
         visits = {
             component.component_id: {
                 visit.crossing_id: visit.role for visit in component.visits
@@ -341,9 +323,13 @@ class TestKnownAnswer:
         assert visits["component_001"] == {"c0": "UNDER", "c1": "OVER"}
 
     def test_curl_is_one_component(self) -> None:
-        result = link_components(_unknot_curl())
+        result = link_components(negative_curl())
         assert result.component_count == 1
         assert result.components[0].length == 4
+        assert {visit.role for visit in result.components[0].visits} == {
+            "OVER",
+            "UNDER",
+        }
 
 
 class TestBoundary:
@@ -386,35 +372,9 @@ class TestAdversarial:
             link_components("not-a-diagram")  # type: ignore[arg-type]
 
 
-class TestDefiningInvariant:
-    def test_every_dart_covered_exactly_once(self) -> None:
-        diagram = _hopf()
-        result = link_components(diagram)
-        covered = [dart for component in result.components for dart in component.darts]
-        expected = [
-            dart for crossing in diagram.crossings for dart in crossing.half_edges
-        ]
-        assert sorted(covered) == sorted(expected)
-        assert len(covered) == len(set(covered)) == 8
-
-    def test_disjoint_cycles_partition_arcs(self) -> None:
-        result = link_components(_hopf())
-        seen: set[str] = set()
-        for component in result.components:
-            for dart in component.darts:
-                assert dart not in seen
-                seen.add(dart)
-        assert len(seen) == 8
-
-    def test_curl_visits_both_roles(self) -> None:
-        result = link_components(_unknot_curl())
-        roles = {visit.role for visit in result.components[0].visits}
-        assert roles == {"OVER", "UNDER"}
-
-
 class TestNativeVsCatalogParity:
     def test_catalog_entry_matches_native(self) -> None:
-        request = LinkComponentsRequest(diagram=_hopf())
+        request = LinkComponentsRequest(diagram=negative_hopf())
         tool = next(
             tool
             for tool in TOOLS
@@ -423,9 +383,4 @@ class TestNativeVsCatalogParity:
         component_tool = cast(
             MathTool[LinkComponentsRequest, LinkComponentsResult], tool
         )
-        assert component_tool.run(request) == link_components(_hopf())
-
-    def test_operation_is_published(self) -> None:
-        assert "link_diagram.components.compute" in {
-            tool.operation_id for tool in TOOLS
-        }
+        assert component_tool.run(request) == link_components(request.diagram)

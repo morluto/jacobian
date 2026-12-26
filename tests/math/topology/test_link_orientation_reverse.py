@@ -3,10 +3,10 @@
 from fractions import Fraction
 
 import pytest
+from tests.math.topology._link_diagrams import negative_hopf
 
 from jacobian.catalog.models import OperationDomainValidationError
 from jacobian.math.topology.links import (
-    LinkCrossing,
     OrientedDiagramArc,
     OrientedLinkDiagram,
     link_bracket,
@@ -16,35 +16,8 @@ from jacobian.math.topology.links import (
 )
 
 
-def _hopf() -> OrientedLinkDiagram:
-    return OrientedLinkDiagram(
-        crossings=(
-            LinkCrossing(
-                crossing_id="c0",
-                half_edges=("a0", "b0", "a1", "b1"),
-                over_pair=(0, 2),
-                under_pair=(1, 3),
-                sign=-1,
-            ),
-            LinkCrossing(
-                crossing_id="c1",
-                half_edges=("a2", "b2", "a3", "b3"),
-                over_pair=(0, 2),
-                under_pair=(1, 3),
-                sign=-1,
-            ),
-        ),
-        arcs=(
-            OrientedDiagramArc(tail="a1", head="b2"),
-            OrientedDiagramArc(tail="a3", head="b0"),
-            OrientedDiagramArc(tail="b1", head="a2"),
-            OrientedDiagramArc(tail="b3", head="a0"),
-        ),
-    )
-
-
 def test_reverse_one_hopf_component_flips_mixed_signs_and_linking() -> None:
-    source = _hopf()
+    source = negative_hopf()
     source_components = link_components(source)
     selected = source_components.components[0]
     result = link_orientation_reverse(source, (selected.darts[0],))
@@ -73,7 +46,7 @@ def test_reverse_one_hopf_component_flips_mixed_signs_and_linking() -> None:
 
 
 def test_reverse_both_hopf_components_preserves_crossing_signs() -> None:
-    source = _hopf()
+    source = negative_hopf()
     representatives = tuple(
         component.darts[0] for component in link_components(source).components
     )
@@ -88,7 +61,7 @@ def test_reverse_both_hopf_components_preserves_crossing_signs() -> None:
 
 def test_reversal_noop_and_free_loop_representative_rejection() -> None:
     source = OrientedLinkDiagram(
-        crossings=_hopf().crossings, arcs=_hopf().arcs, free_loops=1
+        crossings=negative_hopf().crossings, arcs=negative_hopf().arcs, free_loops=1
     )
     assert link_orientation_reverse(source).diagram == source
     with pytest.raises(OperationDomainValidationError) as exc_info:

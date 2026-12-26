@@ -78,24 +78,20 @@ def _reconstruct(result: RationalBernsteinPolynomial) -> None:
         ),
         sp.Integer(0),
     )
-    reconstructed = sp.Integer(0)
-    for index, coefficient in zip(
-        product(*(range(m + 1) for m in result.multidegree)),
-        result.coefficients,
-        strict=True,
+    axes = []
+    for x, interval, m in zip(
+        xs, result.box.intervals, result.multidegree, strict=True
     ):
-        basis = sp.Rational(*coefficient.as_integer_ratio())
-        for x, interval, m, k in zip(
-            xs, result.box.intervals, result.multidegree, index, strict=True
-        ):
-            a, b = (
-                sp.Rational(*q.as_integer_ratio())
-                for q in (interval.lower, interval.upper)
-            )
-            t = (x - a) / (b - a)
-            basis *= comb(m, k) * t**k * (1 - t) ** (m - k)
-        reconstructed += basis
-    assert sp.Poly(reconstructed - original, *xs, domain=sp.QQ).is_zero
+        a, b = (
+            sp.Rational(*q.as_integer_ratio()) for q in (interval.lower, interval.upper)
+        )
+        t = sp.Poly((x - a) / (b - a), *xs, domain=sp.QQ)
+        axes.append([comb(m, k) * t**k * (1 - t) ** (m - k) for k in range(m + 1)])
+    reconstructed = sum(
+        sp.Rational(*c.as_integer_ratio()) * sp.prod(factors)
+        for factors, c in zip(product(*axes), result.coefficients, strict=True)
+    )
+    assert reconstructed == sp.Poly(original, *xs, domain=sp.QQ)
 
 
 def test_native_tensor_owns_its_multidegree_after_caller_edits() -> None:
@@ -298,7 +294,10 @@ def test_expired_request_deadline_is_not_restarted() -> None:
 def test_dense_cubic_on_a_rational_rectangle_admits_a_large_elevated_tensor() -> None:
     payload = _fixture()
     payload["polynomial"]["polynomial"]["terms"] = [
-        {"coefficient": _q((-1) ** (i + j) * (i + 1) * (j + 1), 7), "exponents": [i, j]}
+        {
+            "coefficient": _q((-1) ** (i + j) * (i + 1) * (j + 1), 7),
+            "exponents": [i, j],
+        }
         for i in range(3, -1, -1)
         for j in range(3, -1, -1)
     ]
@@ -344,20 +343,25 @@ def test_dense_cubic_on_a_rational_rectangle_admits_a_large_elevated_tensor() ->
     ]
 
 
-def test_dense_bidegree_16_conversion_is_admitted_and_exact() -> None:
+def test_dense_bidegree_16_conversion_and_restriction_are_exact() -> None:
     payload = _fixture()
     payload["polynomial"]["polynomial"]["terms"] = [
         {
-            "coefficient": _q((-1) ** (i + j) * (i + 1) * (j + 1), 7),
+            "coefficient": _q((-1) ** (i + j) * (i + 1) * (2 * j + 1), 7),
             "exponents": [i, j],
         }
         for i in range(16, -1, -1)
         for j in range(16, -1, -1)
     ]
     payload["multidegree"] = [16, 16]
-    result = _run(payload)
-    assert len(result.coefficients) == 289
-    _reconstruct(result)
+    parent = _run(payload)
+    assert len(parent.coefficients) == 289
+    _reconstruct(parent)
+    child = _box_model([((1, 3), (2, 3)), ((1, 5), (4, 5))])
+    restricted = restrict_bernstein(parent, child)
+    direct = bernstein_coefficients(parent.polynomial, child, parent.multidegree)
+    assert len(restricted.coefficients) == 289
+    assert restricted.coefficients == direct.coefficients
 
 
 def _box(
@@ -449,25 +453,6 @@ def test_restriction_identity_nested_and_independent_axes_commute() -> None:
     assert x_then_y.coefficients == y_then_x.coefficients
 
 
-def test_restriction_handles_a_realistic_dense_289_entry_tensor() -> None:
-    payload = _fixture()
-    payload["polynomial"]["polynomial"]["terms"] = [
-        {
-            "coefficient": _q((-1) ** (i + j) * (i + 1) * (j + 1), 7),
-            "exponents": [i, j],
-        }
-        for i in range(16, -1, -1)
-        for j in range(16, -1, -1)
-    ]
-    payload["multidegree"] = [16, 16]
-    parent = _run(payload)
-    child = _box_model([((1, 3), (2, 3)), ((1, 5), (4, 5))])
-    restricted = restrict_bernstein(parent, child)
-    direct = bernstein_coefficients(parent.polynomial, child, parent.multidegree)
-    assert len(restricted.coefficients) == 289
-    assert restricted.coefficients == direct.coefficients
-
-
 def test_restriction_preserves_zero_tensor_on_a_degenerate_degree_profile() -> None:
     payload = _fixture()
     payload["polynomial"]["polynomial"]["terms"] = []
@@ -542,29 +527,20 @@ def test_native_restriction_reuses_the_trusted_tensor(
     )
 
 
-def test_copies_and_serialized_tensors_cross_the_recognition_boundary(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import jacobian.math.polynomials.bernstein.operations as operations
-
+def test_copies_and_serialized_tensors_cross_the_recognition_boundary() -> None:
     request = BernsteinRequest.model_validate_json(json.dumps(_fixture()))
     parent = bernstein_coefficients(
         request.polynomial, request.box, request.multidegree
     )
     child = _box_model([((1, 3), (2, 3)), ((1, 5), (4, 5))])
-    calls = 0
+    expected = restrict_bernstein(parent, child)
+    assert restrict_bernstein(parent.model_copy(), child) == expected
+    decoded = RationalBernsteinPolynomial.model_validate_json(parent.model_dump_json())
+    assert restrict_bernstein(decoded, child) == expected
 
-    def recognize(_claim: RationalBernsteinPolynomial) -> bool:
-        nonlocal calls
-        calls += 1
-        return True
-
-    monkeypatch.setattr(operations, "verify_bernstein_coefficients", recognize)
-    operations.restrict_bernstein(parent.model_copy(), child)
-    operations.restrict_bernstein(
-        RationalBernsteinPolynomial.model_validate_json(parent.model_dump_json()), child
-    )
-    assert calls == 2
+    forged = parent.model_copy(update={"coefficients": parent.coefficients[::-1]})
+    with pytest.raises(OperationDomainValidationError):
+        restrict_bernstein(forged, child)
 
 
 @pytest.mark.parametrize("mutation", ["parent", "child", "outside", "axis"])

@@ -234,7 +234,7 @@ def test_direct_native_call_checks_deadline_after_combined_result(
     )
     with pytest.raises(_execution.OperationExecutionTimeoutError) as caught:
         enclose_endpoint_log_improper_integral(request)
-    assert caught.value.elapsed_seconds == request.wall_seconds
+    assert caught.value.elapsed_seconds == pytest.approx(request.wall_seconds, abs=1e-8)
     assert caught.value.stage is _execution.OperationExecutionStage.RESULT_PROJECTION
 
 

@@ -13,6 +13,8 @@ from jacobian.math.algebraic_tori import (
     HomogeneousMonomialSystem,
     TorsionCharacterGroup,
     homogeneous_monomial_solution_subgroup,
+    verify_solution_subgroup,
+    verify_torsion_character_group,
 )
 from jacobian.math.algebraic_tori._models import (
     HomogeneousMonomialSolutionRequest,
@@ -27,25 +29,22 @@ from jacobian.math.matrices.values import IntegerMatrix
 def _matrix(
     entries: list[list[int]],
     *,
-    rows: int | None = None,
     columns: int | None = None,
 ) -> IntegerMatrix:
-    row_count = len(entries) if rows is None else rows
     column_count = (len(entries[0]) if entries else 0) if columns is None else columns
     return IntegerMatrix(
-        row_count=row_count,
+        row_count=len(entries),
         column_count=column_count,
-        entries=tuple(tuple(value for value in row) for row in entries),
+        entries=tuple(map(tuple, entries)),
     )
 
 
 def _system(
     entries: list[list[int]],
     *,
-    rows: int | None = None,
     columns: int | None = None,
 ) -> HomogeneousMonomialSystem:
-    matrix = _matrix(entries, rows=rows, columns=columns)
+    matrix = _matrix(entries, columns=columns)
     return HomogeneousMonomialSystem(
         exponent_matrix=matrix,
         equation_axis=tuple(f"equation_{index}" for index in range(matrix.row_count)),
@@ -117,9 +116,7 @@ def test_mixed_invariant_factors_and_free_coordinate_have_a_torus_factor() -> No
     assert result.connected_component_count == 12
     assert result.free_rank == 1
     assert result.reduced_free_exponent_map.entries == ((0,), (0,), (1,))
-    assert "components" not in result.model_dump()
-    assert "exactness" not in result.model_dump()
-    assert "completeness" not in result.model_dump()
+    assert {"components", "exactness", "completeness"}.isdisjoint(result.model_dump())
     _assert_defining_invariants(result)
 
 
@@ -128,24 +125,17 @@ def test_lll_reduced_basis_retains_the_exact_parameter_transport() -> None:
         _system([[-5, 4, 4, 0], [-1, 4, 5, 6]])
     )
 
-    assert result.smith_free_exponent_map.entries == (
-        (4, -24),
-        (21, -120),
-        (-16, 90),
-        (0, 1),
-    )
-    assert result.reduced_free_exponent_map.entries == (
-        (4, 0),
-        (3, 6),
-        (2, -6),
-        (-3, 1),
-    )
-    assert result.smith_free_parameters_from_reduced.entries == (
-        (-17, 6),
-        (-3, 1),
-    )
+    # LLL in rank two allows sign changes and equivalent reduced bases.
+    u, v = zip(*result.reduced_free_exponent_map.entries, strict=True)
+    norm = sum(x * x for x in u)
+    dot = sum(x * y for x, y in zip(u, v, strict=True))
+    assert 2 * abs(dot) <= norm
+    assert 4 * sum(y * y for y in v) >= 3 * norm
+    assert verify_solution_subgroup(result)
     smith_free = _integers(result.smith_free_exponent_map)
     parameter_transport = _integers(result.smith_free_parameters_from_reduced)
+    (a, b), (c, d) = parameter_transport
+    assert abs(a * d - b * c) == 1
     assert _multiply(smith_free, parameter_transport, result.free_rank) == _integers(
         result.reduced_free_exponent_map
     )
@@ -171,10 +161,8 @@ def test_redundant_and_sign_reversed_equations_preserve_the_group_profile() -> N
 
 
 def test_empty_equation_and_coordinate_degeneracies_retain_ambient_axes() -> None:
-    full_torus = homogeneous_monomial_solution_subgroup(_system([], rows=0, columns=3))
-    singleton = homogeneous_monomial_solution_subgroup(
-        _system([[], []], rows=2, columns=0)
-    )
+    full_torus = homogeneous_monomial_solution_subgroup(_system([], columns=3))
+    singleton = homogeneous_monomial_solution_subgroup(_system([[], []]))
 
     assert (full_torus.smith_certificate.rank, full_torus.free_rank) == (0, 3)
     assert full_torus.reduced_free_exponent_map.entries == (
@@ -222,27 +210,33 @@ def test_result_round_trips_and_source_composes_unchanged() -> None:
     assert consumed == produced
 
 
-@pytest.mark.parametrize("factors", [(1,)])
+@pytest.mark.parametrize("factors", [(1,), (2, 3)])
 def test_torsion_character_group_keeps_factor_claim_out_of_decoding(
     factors: tuple[int, ...],
 ) -> None:
-    from jacobian.math.algebraic_tori import verify_torsion_character_group
-
     group = TorsionCharacterGroup(invariant_factors=factors)
     assert not verify_torsion_character_group(group)
 
 
-def test_result_rejects_component_count_that_contradicts_torsion_group() -> None:
-    encoded = homogeneous_monomial_solution_subgroup(
-        _system([[2, 0], [0, 6]])
-    ).model_dump(mode="json")
-    encoded["connected_component_count"] = "11"
-
-    from jacobian.math.algebraic_tori import verify_solution_subgroup
-
-    assert not verify_solution_subgroup(
-        AlgebraicTorusSolutionSubgroup.model_validate_json(json.dumps(encoded))
+@pytest.mark.parametrize("scale,valid", [(-1, True), (2, False)])
+def test_free_parameter_change_must_be_unimodular(scale: int, valid: bool) -> None:
+    result = homogeneous_monomial_solution_subgroup(_system([[2, 0]]))
+    # Both satisfy F C = R. Only the sign change is a lattice automorphism.
+    changed = result.model_copy(
+        update={
+            "smith_free_parameters_from_reduced": _matrix([[scale]]),
+            "reduced_free_exponent_map": _matrix([[0], [scale]]),
+        }
     )
+    assert verify_solution_subgroup(changed) is valid
+    if valid:
+        assert not verify_solution_subgroup(
+            changed.model_copy(
+                update={
+                    "reduced_free_exponent_map": _matrix([[0], [1]]),
+                }
+            )
+        )
 
 
 def test_result_rejects_a_certificate_bound_to_another_source() -> None:
@@ -270,38 +264,26 @@ def test_raw_result_rejects_map_shape_before_nested_matrix_decoding() -> None:
     assert error.value.errors()[0]["type"] == "algebraic_torus.solution_map_shape"
 
 
-def test_system_bounds_nested_dimensions_and_digits_before_smith_work() -> None:
+@pytest.mark.parametrize(
+    "row,error", [([0] * 17, "dimension_bound"), ([10**33 - 1], "exponent_bound")]
+)
+def test_system_bounds_nested_dimensions_and_digits_before_smith_work(
+    row: list[int], error: str
+) -> None:
     with pytest.raises(ValidationError) as exc_info:
         HomogeneousMonomialSystem.model_validate(
             {
                 "exponent_matrix": {
                     "row_count": 1,
-                    "column_count": 17,
-                    "entries": [[0] * 17],
+                    "column_count": len(row),
+                    "entries": [row],
                 },
                 "equation_axis": ["e"],
-                "coordinate_axis": [f"x{i}" for i in range(17)],
+                "coordinate_axis": [f"x{i}" for i in range(len(row))],
             }
         )
     assert (
-        exc_info.value.errors()[0]["type"]
-        == "algebraic_torus.monomial_system_dimension_bound"
-    )
-    with pytest.raises(ValidationError) as exc_info:
-        HomogeneousMonomialSystem.model_validate(
-            {
-                "exponent_matrix": {
-                    "row_count": 1,
-                    "column_count": 1,
-                    "entries": [[10**33 - 1]],
-                },
-                "equation_axis": ["e"],
-                "coordinate_axis": ["x"],
-            }
-        )
-    assert (
-        exc_info.value.errors()[0]["type"]
-        == "algebraic_torus.monomial_system_exponent_bound"
+        exc_info.value.errors()[0]["type"] == f"algebraic_torus.monomial_system_{error}"
     )
 
 
@@ -333,22 +315,20 @@ def test_exact_public_api_symbols() -> None:
 
 @pytest.mark.parametrize("entries", [[[2, 0], [0, 6]], [[2, 6, 0]], [[0, 0]]])
 def test_explicit_solution_verifier(entries: list[list[int]]) -> None:
-    from jacobian.math.algebraic_tori import verify_solution_subgroup
-
     result = homogeneous_monomial_solution_subgroup(_system(entries))
     assert verify_solution_subgroup(
         AlgebraicTorusSolutionSubgroup.model_validate_json(result.model_dump_json())
     )
     payload = result.model_dump(mode="json")
-    payload["connected_component_count"] = "97"
+    payload["connected_component_count"] = (
+        "11" if result.connected_component_count == 12 else "97"
+    )
     assert not verify_solution_subgroup(
         AlgebraicTorusSolutionSubgroup.model_validate_json(json.dumps(payload))
     )
 
 
 def test_torsion_divisibility_remains_a_claim() -> None:
-    from jacobian.math.algebraic_tori import verify_solution_subgroup
-
     result = homogeneous_monomial_solution_subgroup(_system([[2, 0], [0, 6]]))
     payload = result.model_dump(mode="json")
     payload["torsion_character_group"]["invariant_factors"] = ["2", "3"]
@@ -363,26 +343,13 @@ def test_producer_does_not_recheck_computed_parameter_relations(
 ) -> None:
     from jacobian.math.algebraic_tori import operations
 
-    calls = 0
-    from jacobian.math.matrices.certified_snf.operations import matrix_multiply
+    def unexpected_product(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("producer or decoder replayed the free parameter product")
 
-    original = matrix_multiply
-
-    def counted(
-        left: list[list[int]],
-        right: list[list[int]],
-        *,
-        right_columns_if_empty: int = 0,
-    ) -> list[list[int]]:
-        nonlocal calls
-        calls += 1
-        return original(left, right, right_columns_if_empty=right_columns_if_empty)
-
-    monkeypatch.setattr(operations, "matrix_multiply", counted)
-    result = homogeneous_monomial_solution_subgroup(_system([[2, 4, 6]]))
-    assert calls == 0
-    decoded = AlgebraicTorusSolutionSubgroup.model_validate_json(
-        result.model_dump_json()
-    )
-    assert operations.verify_solution_subgroup(decoded)
-    assert calls > 0
+    with monkeypatch.context() as patch:
+        patch.setattr(operations, "matrix_multiply", unexpected_product)
+        result = homogeneous_monomial_solution_subgroup(_system([[2, 4, 6]]))
+        decoded = AlgebraicTorusSolutionSubgroup.model_validate_json(
+            result.model_dump_json()
+        )
+    assert verify_solution_subgroup(decoded)

@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import zipfile
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from importlib.machinery import SourceFileLoader
 from itertools import permutations
@@ -48,69 +49,43 @@ def _artifact_payload(*, generated_at: datetime, duration: int | float = 1.25) -
     return buffer.getvalue()
 
 
-def test_stale_timing_artifact_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _script()
-    now = datetime(2026, 8, 27, tzinfo=UTC)
-    artifact = {
-        "workflow_run": {"id": 1},
-        "archive_download_url": "https://example.invalid/timings.zip",
-        "created_at": (now - timedelta(days=31)).isoformat(),
-    }
-    monkeypatch.setattr(
-        module,
-        "api_json",
-        lambda *_args, **_kwargs: {"head_branch": "main", "conclusion": "success"},
-    )
-    monkeypatch.setattr(
-        module,
-        "download",
-        lambda *_args, **_kwargs: _artifact_payload(generated_at=now),
-    )
-
-    with pytest.raises(ValueError, match="timing artifact creation exceeds"):
-        module.artifact_durations(
-            artifact,
-            api="https://api.example.invalid",
-            repository="example/repository",
-            token="unused",
-            suite="benchmark",
-            now=now,
-        )
-
-
-def test_fresh_main_timing_artifact_is_accepted(
+@pytest.mark.parametrize(
+    ("created_days", "generated_days", "commit", "error"),
+    [
+        (0, 0, "a", None),
+        (30, 30, "a", None),
+        (31, 0, "a", "timing artifact creation exceeds"),
+        (0, 31, "a", "timing artifact generation exceeds"),
+        (0, 0, "b", "source SHA does not match"),
+    ],
+)
+def test_history_requires_recent_creation_generation_and_matching_commit(
     monkeypatch: pytest.MonkeyPatch,
+    created_days: int,
+    generated_days: int,
+    commit: str,
+    error: str | None,
 ) -> None:
     module = _script()
     now = datetime(2026, 8, 27, tzinfo=UTC)
     artifact = {
         "workflow_run": {"id": 1},
         "archive_download_url": "https://example.invalid/timings.zip",
-        "created_at": now.isoformat(),
+        "created_at": (now - timedelta(days=created_days)).isoformat(),
     }
-    monkeypatch.setattr(
-        module,
-        "api_json",
-        lambda *_args, **_kwargs: {
-            "head_branch": "main",
-            "conclusion": "success",
-            "head_sha": "a" * 40,
-        },
-    )
-    monkeypatch.setattr(
-        module,
-        "download",
-        lambda *_args, **_kwargs: _artifact_payload(generated_at=now),
-    )
-
-    assert module.artifact_durations(
-        artifact,
-        api="https://api.example.invalid",
-        repository="example/repository",
-        token="unused",
-        suite="benchmark",
-        now=now,
-    ) == {"benchmarks/validation/test_example.py::test_case": 1.25}
+    run = {"head_branch": "main", "conclusion": "success", "head_sha": commit * 40}
+    archive = _artifact_payload(generated_at=now - timedelta(days=generated_days))
+    monkeypatch.setattr(module, "api_json", lambda *_args: run)
+    monkeypatch.setattr(module, "download", lambda *_args: archive)
+    with pytest.raises(ValueError, match=error) if error else nullcontext():
+        assert module.artifact_durations(
+            artifact,
+            api="https://api.example.invalid",
+            repository="example/repository",
+            token="unused",
+            suite="benchmark",
+            now=now,
+        ) == {"benchmarks/validation/test_example.py::test_case": 1.25}
 
 
 @pytest.mark.parametrize("seconds", [10**309, 10**400, -1, float("inf"), float("nan")])
@@ -130,7 +105,13 @@ def test_prepare_recovers_older_history_after_an_invalid_duration(
             "archive_download_url": key,
         }
 
-    listing = {"artifacts": [candidate("older", 2), candidate("newer", 1)]}
+    listing = {
+        "artifacts": [
+            candidate("oldest", 3),
+            candidate("newer", 1),
+            candidate("older", 2),
+        ]
+    }
     run = {"head_branch": "main", "conclusion": "success", "head_sha": "a" * 40}
     monkeypatch.setenv("GH_TOKEN", "unused")
     monkeypatch.setenv("GITHUB_REPOSITORY", "example/repository")
@@ -139,103 +120,12 @@ def test_prepare_recovers_older_history_after_an_invalid_duration(
     )
     downloads = {
         key: _artifact_payload(generated_at=now, duration=duration)
-        for key, duration in (("newer", seconds), ("older", 2.5))
+        for key, duration in (("newer", seconds), ("older", 2.5), ("oldest", 8.0))
     }
     monkeypatch.setattr(module, "download", lambda url, token: downloads[url])
     output = tmp_path / "durations.json"
     module.prepare(output, "benchmark")
     assert json.loads(output.read_text()) == {nodeid: 2.5}
-
-
-def test_recent_timing_artifact_requires_recent_generation_timestamp(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _script()
-    now = datetime(2026, 8, 27, tzinfo=UTC)
-    artifact = {
-        "workflow_run": {"id": 1},
-        "archive_download_url": "https://example.invalid/timings.zip",
-        "created_at": now.isoformat(),
-    }
-    monkeypatch.setattr(
-        module,
-        "api_json",
-        lambda *_args, **_kwargs: {"head_branch": "main", "conclusion": "success"},
-    )
-    monkeypatch.setattr(
-        module,
-        "download",
-        lambda *_args, **_kwargs: _artifact_payload(
-            generated_at=now - timedelta(days=31)
-        ),
-    )
-
-    with pytest.raises(ValueError, match="timing artifact generation exceeds"):
-        module.artifact_durations(
-            artifact,
-            api="https://api.example.invalid",
-            repository="example/repository",
-            token="unused",
-            suite="benchmark",
-            now=now,
-        )
-
-
-def test_timing_artifact_source_must_match_its_successful_workflow_run(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _script()
-    now = datetime(2026, 8, 27, tzinfo=UTC)
-    artifact = {
-        "workflow_run": {"id": 1},
-        "archive_download_url": "https://example.invalid/timings.zip",
-        "created_at": now.isoformat(),
-    }
-    monkeypatch.setattr(
-        module,
-        "api_json",
-        lambda *_args, **_kwargs: {
-            "head_branch": "main",
-            "conclusion": "success",
-            "head_sha": "b" * 40,
-        },
-    )
-    monkeypatch.setattr(
-        module,
-        "download",
-        lambda *_args, **_kwargs: _artifact_payload(generated_at=now),
-    )
-
-    with pytest.raises(ValueError, match="source SHA does not match"):
-        module.artifact_durations(
-            artifact,
-            api="https://api.example.invalid",
-            repository="example/repository",
-            token="unused",
-            suite="benchmark",
-            now=now,
-        )
-
-
-def test_math_timing_history_uses_four_shards_and_math_node_ids() -> None:
-    module = _script()
-
-    assert module.shard_count("math") == 4
-    assert module.validate_durations(
-        {"tests/math/logic/test_cnf.py::test_case": 1.25},
-        "math-test-durations.json",
-        "math",
-    ) == {"tests/math/logic/test_cnf.py::test_case": 1.25}
-
-
-def test_math_timing_history_admits_more_than_ten_thousand_cases() -> None:
-    module = _script()
-    durations = {
-        f"tests/math/generated/test_{index}.py::test_case": 0.01
-        for index in range(10_100)
-    }
-
-    assert len(module.validate_durations(durations, "timings.json", "math")) == 10_100
 
 
 @pytest.mark.parametrize("suite", ["math", "benchmark"])
@@ -317,6 +207,7 @@ def test_grown_math_history_round_trips_through_artifact_reader(
         now=now,
     )
     assert recovered == shards[1]
+    assert module.shard_count("math") == 4
 
 
 @pytest.mark.parametrize(
@@ -333,28 +224,22 @@ def test_timing_entry_limit_is_inclusive_and_bounded(suite: str, prefix: str) ->
         module.validate_durations(durations, "timings.json", suite)
 
 
-def test_merge_rejects_oversized_union_before_publishing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("bound", "limit", "message"),
+    [("MAX_ENTRIES", 3, "timing entries"), ("MAX_BYTES", 256, "bytes")],
+)
+def test_merge_rejects_oversized_history_before_publishing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bound: str,
+    limit: int,
+    message: str,
 ) -> None:
     module = _script()
-    monkeypatch.setattr(module, "MAX_ENTRIES", 3)
+    monkeypatch.setattr(module, bound, limit)
     shards = [{f"tests/math/test_case.py::test_case[{i}]": 0.01} for i in range(4)]
     output = tmp_path / "history.json"
-    with pytest.raises(ValueError, match="timing entries"):
-        module.merge(
-            _merge_inputs(tmp_path, shards), output, "a" * 40, "3.12", "0.11.0", "math"
-        )
-    assert not output.exists()
-
-
-def test_merge_rejects_oversized_envelope_before_publishing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module = _script()
-    monkeypatch.setattr(module, "MAX_BYTES", 256)
-    shards = [{f"tests/math/test_case.py::test_case[{i}]": 0.01} for i in range(4)]
-    output = tmp_path / "history.json"
-    with pytest.raises(ValueError, match="bytes"):
+    with pytest.raises(ValueError, match=message):
         module.merge(
             _merge_inputs(tmp_path, shards), output, "a" * 40, "3.12", "0.11.0", "math"
         )

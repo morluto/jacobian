@@ -71,35 +71,16 @@ CONTRADICTORY_LIA = """\
 
 
 def SmtUnsatCoreRequest(  # noqa: N802 - mirrors the public JSON model in fixtures.
-    *,
-    logic: SmtLogic | str,
-    smtlib: str,
-    timeout_ms: int = 1_000,
-    rlimit: int = 100_000,
+    *, logic: SmtLogic | str, smtlib: str, **budgets: int
 ) -> _SmtUnsatCoreRequest:
-    """Build one request from the public JSON-compatible test representation."""
-
+    """Use the public request defaults unless a case specifies a budget."""
     return _SmtUnsatCoreRequest.model_validate(
-        {
-            "logic": logic,
-            "smtlib": smtlib,
-            "timeout_ms": timeout_ms,
-            "rlimit": rlimit,
-        }
+        {"logic": logic, "smtlib": smtlib, **budgets}
     )
 
 
-def _request(
-    smtlib: str = CONTRADICTORY_LIA,
-    *,
-    rlimit: int = 100_000,
-) -> _SmtUnsatCoreRequest:
-    return SmtUnsatCoreRequest(
-        logic="QF_LIA",
-        smtlib=smtlib,
-        timeout_ms=1_000,
-        rlimit=rlimit,
-    )
+def _request(smtlib: str = CONTRADICTORY_LIA, **budgets: int) -> _SmtUnsatCoreRequest:
+    return SmtUnsatCoreRequest(logic="QF_LIA", smtlib=smtlib, **budgets)
 
 
 def test_unsat_core_is_an_indexed_source_subset() -> None:
@@ -165,19 +146,19 @@ def test_core_worker_bounds_parsing_and_solving_in_one_parent_envelope(
 
 
 @pytest.mark.parametrize(
-    ("completed", "detail"),
+    ("completed", "expected"),
     (
         (
             _core_worker_result(stdout_exceeded=True, returncode=None),
-            "did not establish",
+            OperationResourceExhaustedError,
         ),
-        (_core_worker_result(stdout=b"not JSON"), "did not establish"),
+        (_core_worker_result(stdout=b"not JSON"), OperationBackendError),
     ),
 )
 def test_core_worker_failures_never_project_a_math_verdict(
     monkeypatch: pytest.MonkeyPatch,
     completed: BoundedProcessResult,
-    detail: str,
+    expected: type[Exception],
 ) -> None:
     monkeypatch.setattr(
         unsat_core,
@@ -185,11 +166,7 @@ def test_core_worker_failures_never_project_a_math_verdict(
         lambda *_args, **_kwargs: completed,
     )
 
-    with pytest.raises(
-        OperationResourceExhaustedError
-        if completed.stdout_exceeded
-        else OperationBackendError
-    ):
+    with pytest.raises(expected):
         compute_smt_unsat_core(_request())
 
 

@@ -15,14 +15,11 @@ from jacobian.math.groups.cohomology._models import (
     GroupCohomologyRequest,
     GroupCohomologyResult,
 )
+from jacobian.math.groups.cohomology._tools import _run_group_cohomology
 from jacobian.math.groups.cohomology.operations import (
     group_cohomology,
     verify_cohomology,
 )
-
-
-def compute_group_cohomology(request: GroupCohomologyRequest) -> GroupCohomologyResult:
-    return group_cohomology(request.group, request.prime, request.max_degree)
 
 
 class TestGroupCohomology:
@@ -35,7 +32,7 @@ class TestGroupCohomology:
             prime=2,
             max_degree=2,
         )
-        result = compute_group_cohomology(req)
+        result = _run_group_cohomology(req)
         assert result.groups[0].betti == 1
 
     def test_native_surface_accepts_canonical_group_value(self) -> None:
@@ -51,7 +48,7 @@ class TestGroupCohomology:
             prime=3,
             max_degree=1,
         )
-        result = compute_group_cohomology(req)
+        result = _run_group_cohomology(req)
         assert result.group_order == 6
 
     def test_cochain_dimensions(self) -> None:
@@ -61,7 +58,7 @@ class TestGroupCohomology:
             prime=5,
             max_degree=3,
         )
-        result = compute_group_cohomology(req)
+        result = _run_group_cohomology(req)
         assert result.groups[0].cochain_dimension == 1
         assert result.groups[1].cochain_dimension == 2
         assert result.groups[2].cochain_dimension == 4
@@ -74,7 +71,7 @@ class TestGroupCohomology:
             prime=7,
             max_degree=1,
         )
-        result = compute_group_cohomology(req)
+        result = _run_group_cohomology(req)
         assert result.prime == 7
 
     def test_trivial_group(self) -> None:
@@ -84,7 +81,7 @@ class TestGroupCohomology:
             prime=2,
             max_degree=2,
         )
-        result = compute_group_cohomology(req)
+        result = _run_group_cohomology(req)
         assert result.groups[0].betti == 1
         assert result.group_order == 1
 
@@ -98,7 +95,7 @@ class TestGroupCohomology:
             prime=2,
             max_degree=24,
         )
-        result = compute_group_cohomology(request)
+        result = _run_group_cohomology(request)
         assert result.group_order == 1
         assert [g.degree for g in result.groups] == list(range(25))
         assert result.groups[0].betti == 1
@@ -113,7 +110,7 @@ class TestGroupCohomology:
             prime=3,
             max_degree=MAX_COCHAIN_DEGREE,
         )
-        result = compute_group_cohomology(request)
+        result = _run_group_cohomology(request)
         assert len(result.groups) == MAX_COCHAIN_DEGREE + 1
         assert result.groups[0].betti == 1
         with pytest.raises(ValidationError):
@@ -139,7 +136,7 @@ class TestExactBarComplex:
             prime=prime,
             max_degree=max_degree,
         )
-        return compute_group_cohomology(request)
+        return _run_group_cohomology(request)
 
     def test_c2_over_gf2_has_betti_one(self) -> None:
         result = self._compute(2, ((1, 0),), 2)
@@ -177,7 +174,7 @@ class TestExactBarComplex:
             max_degree=2,
         )
         with pytest.raises(OperationDomainValidationError) as error:
-            compute_group_cohomology(request)
+            _run_group_cohomology(request)
         assert error.value.errors()[0]["type"] == "group_cohomology.prime_not_prime"
         assert error.value.errors()[0]["loc"] == ("prime",)
         assert error.value.errors()[0]["type"] == "group_cohomology.prime_not_prime"
@@ -195,7 +192,7 @@ class TestExactBarComplex:
             max_degree=1,
         )
         with pytest.raises(OperationDomainValidationError) as error:
-            compute_group_cohomology(request)
+            _run_group_cohomology(request)
         assert (
             error.value.errors()[0]["type"]
             == "group_cohomology.group_order_exceeds_bound"
@@ -224,7 +221,7 @@ class TestExactBarComplex:
             max_degree=4,
         )
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            compute_group_cohomology(request)
+            _run_group_cohomology(request)
         assert (
             exc_info.value.errors()[0]["type"]
             == "group_cohomology.max_degree_exceeds_work_budget"
@@ -240,7 +237,7 @@ class TestExactBarComplex:
             max_degree=5,
         )
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            compute_group_cohomology(request)
+            _run_group_cohomology(request)
         assert (
             exc_info.value.errors()[0]["type"]
             == "group_cohomology.max_degree_exceeds_work_budget"
@@ -269,7 +266,7 @@ class TestExactBarComplex:
             max_degree=8,
         )
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            compute_group_cohomology(request)
+            _run_group_cohomology(request)
         assert (
             exc_info.value.errors()[0]["type"]
             == "group_cohomology.max_degree_exceeds_work_budget"
@@ -293,7 +290,7 @@ class TestExactBarComplex:
             prime=2,
             max_degree=7,
         )
-        result = compute_group_cohomology(request)
+        result = _run_group_cohomology(request)
         assert {g.degree: g.betti for g in result.groups} == dict.fromkeys(range(8), 1)
 
     def test_reuses_canonical_permutation_group_value(self) -> None:
@@ -307,7 +304,7 @@ class TestExactBarComplex:
 
         canonical = CanonicalGroup(degree=3, generators=((1, 0, 2), (0, 2, 1)))
         req = GroupCohomologyRequest(group=canonical, prime=2, max_degree=1)
-        result = compute_group_cohomology(req)
+        result = _run_group_cohomology(req)
         # The retained canonical group feeds group consumers unchanged.
         assert group_order(result.group) == 6
 
@@ -335,7 +332,7 @@ class TestDeclarationContract:
             prime=2,
             max_degree=2,
         )
-        result = compute_group_cohomology(request)
+        result = _run_group_cohomology(request)
         assert [g.cochain_dimension for g in result.groups] == [1, 2, 4]
 
 
@@ -351,7 +348,7 @@ class TestResultBinding:
 
     def test_result_retains_source_without_replaying(self) -> None:
         request = self._request()
-        result = compute_group_cohomology(request)
+        result = _run_group_cohomology(request)
         assert (result.group, result.prime, result.max_degree) == (
             request.group,
             request.prime,
@@ -381,7 +378,7 @@ class TestResultBinding:
     def test_verifier_rejects_domain_invalid_serialized_claim_without_raising(
         self,
     ) -> None:
-        result = compute_group_cohomology(self._request())
+        result = _run_group_cohomology(self._request())
         payload = json.loads(result.model_dump_json())
         payload["prime"] = 4
         forged = GroupCohomologyResult.model_validate_json(
@@ -392,7 +389,7 @@ class TestResultBinding:
     def test_serialized_claim_forgery_is_structural_but_fails_verification(
         self,
     ) -> None:
-        result = compute_group_cohomology(self._request())
+        result = _run_group_cohomology(self._request())
         payload = json.loads(result.model_dump_json())
         payload["group_order"] = 7
         forged = GroupCohomologyResult.model_validate_json(

@@ -5,13 +5,21 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from tools.command_runner import (
     ToolCommandRequest,
     ToolCommandResult,
     ToolCommandStatus,
 )
+
+
+class _WheelInputs(TypedDict):
+    python_executable: Path
+    wheel: Path
+    source_archive: Path
+    adapter_source: Path
+    pin_path: Path
 
 
 def _sha256(payload: bytes) -> str:

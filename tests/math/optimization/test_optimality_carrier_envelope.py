@@ -1,11 +1,13 @@
 """Source-coordinate certificates outgrow the independent solver envelope."""
 
 from fractions import Fraction
-from itertools import combinations
+from itertools import combinations, islice
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
+from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.optimization._optimality import (
     RationalLinearOptimalityCandidate,
     RationalLinearOptimalityResult,
@@ -16,8 +18,8 @@ from jacobian.math.optimization._optimality import (
 def certificate(rows: int, *, standard: bool = False) -> dict[str, Any]:
     n = 15
     cyclic = [tuple(sorted((i + j) % n for j in range(4))) for i in range(n)]
-    supports = (
-        cyclic + [s for s in combinations(range(n), 4) if s not in cyclic][: rows - n]
+    supports = cyclic + list(
+        islice((s for s in combinations(range(n), 4) if s not in cyclic), rows - n)
     )
 
     def r(num: int, den: int = 1) -> dict[str, int]:
@@ -59,7 +61,7 @@ def test_large_supplied_certificate(rows: int, standard: bool) -> None:
     assert result.is_optimal
     assert result.primal_objective.as_fraction() == Fraction(15, 4)
     assert result.dual_objective == result.primal_objective
-    assert len(result.primal_residuals) == rows
+    assert [v.as_fraction() for v in result.primal_residuals] == [0] * rows
     assert (
         RationalLinearOptimalityResult.model_validate_json(result.model_dump_json())
         == result
@@ -109,6 +111,7 @@ def test_every_late_row_and_dual_entry_is_checked(standard: bool) -> None:
         RationalLinearOptimalityCandidate.model_validate(payload)
     )
     assert result.objectives_equal
+    assert result.primal_residuals[-1].as_fraction() == -1
     assert not result.primal_feasible
     assert not result.is_optimal
     payload = certificate(246, standard=standard)
@@ -125,7 +128,6 @@ def test_every_late_row_and_dual_entry_is_checked(standard: bool) -> None:
 def test_shared_carrier_does_not_expand_solver_shortcuts(
     standard: bool, n: int, m: int
 ) -> None:
-    from jacobian.catalog.models import OperationResourceAdmissionError
     from jacobian.math.optimization import general_linear_program, linear_program
 
     candidate = RationalLinearOptimalityCandidate.model_validate(
@@ -146,7 +148,6 @@ def test_shared_carrier_does_not_expand_solver_shortcuts(
 
 @pytest.mark.parametrize("standard", [False, True])
 def test_exact_checker_work_boundary(standard: bool) -> None:
-    from jacobian.catalog.models import OperationResourceAdmissionError
 
     accepted = RationalLinearOptimalityCandidate.model_validate(
         zero_certificate(124, 99, standard=standard)
@@ -162,7 +163,6 @@ def test_exact_checker_work_boundary(standard: bool) -> None:
 @pytest.mark.parametrize("standard", [False, True])
 @pytest.mark.parametrize("n,m", [(129, 0), (1, 1025), (128, 129)])
 def test_carrier_shape_and_cell_limits(standard: bool, n: int, m: int) -> None:
-    from pydantic import ValidationError
 
     with pytest.raises(ValidationError, match="bound"):
         RationalLinearOptimalityCandidate.model_validate(
@@ -172,7 +172,6 @@ def test_carrier_shape_and_cell_limits(standard: bool, n: int, m: int) -> None:
 
 @pytest.mark.parametrize("standard", [False, True])
 def test_carrier_cell_boundary_is_structural(standard: bool) -> None:
-    from jacobian.catalog.models import OperationResourceAdmissionError
 
     candidate = RationalLinearOptimalityCandidate.model_validate(
         zero_certificate(128, 128, standard=standard)
@@ -191,7 +190,6 @@ def test_carrier_cell_boundary_is_structural(standard: bool) -> None:
 
 @pytest.mark.parametrize("guard", ["growth", "retention"])
 def test_arithmetic_limits_remain_operational(guard: str) -> None:
-    from jacobian.catalog.models import OperationResourceAdmissionError
 
     payload = (
         zero_certificate(124, 99) if guard == "retention" else zero_certificate(1, 0)
@@ -209,7 +207,6 @@ def test_arithmetic_limits_remain_operational(guard: str) -> None:
 
 
 def test_large_candidate_still_requires_exact_source_axes() -> None:
-    from pydantic import ValidationError
 
     payload = certificate(246)
     payload["constraint_dual"].pop()
@@ -218,7 +215,6 @@ def test_large_candidate_still_requires_exact_source_axes() -> None:
 
 
 def test_prebuilt_constraint_rows_pay_the_same_cell_bound() -> None:
-    from pydantic import ValidationError
 
     from jacobian.math.optimization._general_models import (
         GeneralFormRationalLinearProgram,
@@ -237,7 +233,6 @@ def test_prebuilt_constraint_rows_pay_the_same_cell_bound() -> None:
 
 
 def test_large_result_requires_structural_axes_without_rechecking_claim() -> None:
-    from pydantic import ValidationError
 
     candidate = RationalLinearOptimalityCandidate.model_validate(certificate(246))
     result = check_linear_optimality(candidate)
@@ -264,29 +259,28 @@ def test_candidate_and_result_schemas_share_carrier_axes() -> None:
 def test_native_iterators_do_not_escape_bounded_raw_preflight(
     standard: bool, field: str
 ) -> None:
-    from pydantic import ValidationError
 
-    payload = zero_certificate(128, 129, standard=standard)
+    # All dimensions fit. No other admission failure can mask consumption.
+    payload = zero_certificate(1, 1, standard=standard)
     program = payload["program"]
+    rows = "coefficients" if standard else "constraints"
+    key: int | str
     if field == "variables":
-        program["variables"] = iter(program["variables"])
+        owner, key = program, "variables"
     elif field == "rows":
-        key = "coefficients" if standard else "constraints"
-        program[key] = iter(program[key])
+        owner, key = program, rows
     elif field == "coefficients":
-        # Keep the aggregate count otherwise admissible, but hide one row's
-        # size behind an iterator. Reject before consuming its values.
-        payload = zero_certificate(1, 1, standard=standard)
-        if standard:
-            payload["program"]["coefficients"][0] = iter([{"num": 0, "den": 1}])
-        else:
-            payload["program"]["constraints"][0]["coefficients"] = iter(
-                [{"num": 0, "den": 1}]
-            )
+        owner, key = (
+            (program[rows], 0) if standard else (program[rows][0], "coefficients")
+        )
     else:
-        payload["primal_candidate"] = iter(payload["primal_candidate"])
+        owner, key = payload, "primal_candidate"
+    original = owner[key]
+    values = iter(original)
+    owner[key] = values
     with pytest.raises(ValidationError, match="bounded list or tuple"):
         RationalLinearOptimalityCandidate.model_validate(payload)
+    assert list(values) == original
 
 
 def test_native_general_objective_with_default_empty_rows_composes() -> None:

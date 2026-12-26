@@ -5,44 +5,20 @@ from __future__ import annotations
 from fractions import Fraction
 
 import pytest
+from tests.math.free_algebras._polynomials import coefficient_map as _coefficients
+from tests.math.free_algebras._polynomials import polynomial as _polynomial
 
-from jacobian._exact import CanonicalRational
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.free_algebras._models import (
     FreeAlgebraPolynomial,
     FreeAlgebraPolynomialHomomorphism,
     FreeAlgebraPolynomialSubstitutionRequest,
-    FreeAlgebraTerm,
-    canonical_word_key,
 )
 from jacobian.math.free_algebras._tools import TOOLS
 from jacobian.math.free_algebras.operations import multiply, substitute_polynomial
 
 OPERATION_ID = "free_algebra.polynomial.substitute.compute"
-
-
-def _polynomial(
-    alphabet: tuple[str, ...],
-    coefficients: dict[tuple[str, ...], int | Fraction],
-) -> FreeAlgebraPolynomial:
-    terms = tuple(
-        FreeAlgebraTerm(
-            coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-            word=word,
-        )
-        for word, coefficient in sorted(
-            coefficients.items(),
-            key=lambda item: canonical_word_key(alphabet, item[0]),
-            reverse=True,
-        )
-        if coefficient
-    )
-    return FreeAlgebraPolynomial(alphabet=alphabet, terms=terms)
-
-
-def _coefficients(value: FreeAlgebraPolynomial) -> dict[tuple[str, ...], Fraction]:
-    return {term.word: term.coefficient.as_fraction() for term in value.terms}
 
 
 def _oracle(

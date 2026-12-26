@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any, NoReturn
 
 import pytest
+from tests.math.free_algebras._polynomials import polynomial as _poly
 
-from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
@@ -17,34 +16,11 @@ from jacobian.math.free_algebras import operations
 from jacobian.math.free_algebras._models import (
     FreeAlgebraIdeal,
     FreeAlgebraPolynomial,
-    FreeAlgebraTerm,
-    canonical_word_key,
 )
 from jacobian.math.free_algebras._tools import TOOLS
 from jacobian.math.free_algebras.operations import ideal_membership
 
 OPERATION_ID = "free_algebra.two_sided_ideal.membership.decide"
-
-
-def _poly(
-    alphabet: tuple[str, ...], terms: Mapping[tuple[str, ...], int | Fraction]
-) -> FreeAlgebraPolynomial:
-    ordered = sorted(
-        terms.items(),
-        key=lambda item: canonical_word_key(alphabet, item[0]),
-        reverse=True,
-    )
-    return FreeAlgebraPolynomial(
-        alphabet=alphabet,
-        terms=tuple(
-            FreeAlgebraTerm(
-                coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-                word=word,
-            )
-            for word, coefficient in ordered
-            if coefficient
-        ),
-    )
 
 
 def _commutator_ideal() -> tuple[FreeAlgebraIdeal, FreeAlgebraPolynomial]:

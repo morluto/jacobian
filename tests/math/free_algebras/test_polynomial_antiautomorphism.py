@@ -6,6 +6,7 @@ from fractions import Fraction
 from itertools import product
 
 import pytest
+from tests.math.free_algebras._polynomials import polynomial as _polynomial
 
 from jacobian._exact import CanonicalRational
 from jacobian.canonical import encode_strict_json
@@ -25,25 +26,6 @@ from jacobian.math.free_algebras.operations import (
     multiply,
     reverse_polynomial_antiautomorphism,
 )
-
-
-def _polynomial(
-    alphabet: tuple[str, ...],
-    coefficients: dict[tuple[str, ...], int | Fraction],
-) -> FreeAlgebraPolynomial:
-    terms = tuple(
-        FreeAlgebraTerm(
-            coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-            word=word,
-        )
-        for word, coefficient in sorted(
-            coefficients.items(),
-            key=lambda item: canonical_word_key(alphabet, item[0]),
-            reverse=True,
-        )
-        if coefficient
-    )
-    return FreeAlgebraPolynomial(alphabet=alphabet, terms=terms)
 
 
 def _coefficient_map(value: FreeAlgebraPolynomial) -> dict[tuple[str, ...], Fraction]:

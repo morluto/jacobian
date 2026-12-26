@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from fractions import Fraction
-from itertools import product
 
 import pytest
+from tests.math.free_algebras._polynomials import coefficient_map as _coefficient_map
+from tests.math.free_algebras._polynomials import distinct_words as _words
+from tests.math.free_algebras._polynomials import polynomial as _polynomial
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
@@ -28,32 +30,6 @@ def test_package_exports_only_the_native_subtraction_operation() -> None:
     assert not hasattr(polynomial_subtract, "FreeAlgebraPolynomialSubtractionRequest")
 
 
-def _polynomial(
-    alphabet: tuple[str, ...],
-    coefficients: dict[tuple[str, ...], int | Fraction],
-) -> FreeAlgebraPolynomial:
-    ordered = sorted(
-        coefficients.items(),
-        key=lambda item: canonical_word_key(alphabet, item[0]),
-        reverse=True,
-    )
-    return FreeAlgebraPolynomial(
-        alphabet=alphabet,
-        terms=tuple(
-            FreeAlgebraTerm(
-                coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-                word=word,
-            )
-            for word, coefficient in ordered
-            if coefficient
-        ),
-    )
-
-
-def _coefficient_map(value: FreeAlgebraPolynomial) -> dict[tuple[str, ...], Fraction]:
-    return {term.word: term.coefficient.as_fraction() for term in value.terms}
-
-
 def _difference_oracle(
     left: FreeAlgebraPolynomial,
     right: FreeAlgebraPolynomial,
@@ -68,15 +44,6 @@ def _difference_oracle(
             result.get(term.word, Fraction(0)) - term.coefficient.as_fraction()
         )
     return {word: coefficient for word, coefficient in result.items() if coefficient}
-
-
-def _words(alphabet: tuple[str, ...], count: int) -> tuple[tuple[str, ...], ...]:
-    words: list[tuple[str, ...]] = []
-    length = 0
-    while len(words) < count:
-        words.extend(product(alphabet, repeat=length))
-        length += 1
-    return tuple(words[:count])
 
 
 def test_subtraction_matches_independent_rational_map_and_preserves_word_order() -> (

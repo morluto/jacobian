@@ -7,44 +7,18 @@ from fractions import Fraction
 from typing import Any
 
 import pytest
+from tests.math.free_algebras._polynomials import polynomial as _polynomial
+from tests.math.free_algebras._polynomials import two_sided_ideal as _ideal
 
-from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
 from jacobian.math.free_algebras import (
-    FreeAlgebraIdeal,
     FreeAlgebraPolynomial,
-    FreeAlgebraTerm,
     TruncatedFreeAlgebraQuotient,
     truncated_quotient_algebra,
 )
-from jacobian.math.free_algebras._models import canonical_word_key
-
-
-def _polynomial(
-    alphabet: tuple[str, ...], values: dict[tuple[str, ...], Fraction | int]
-) -> FreeAlgebraPolynomial:
-    terms = tuple(
-        FreeAlgebraTerm(
-            coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-            word=word,
-        )
-        for word, coefficient in sorted(
-            values.items(),
-            key=lambda entry: canonical_word_key(alphabet, entry[0]),
-            reverse=True,
-        )
-        if coefficient
-    )
-    return FreeAlgebraPolynomial(alphabet=alphabet, terms=terms)
-
-
-def _ideal(
-    alphabet: tuple[str, ...], generators: tuple[FreeAlgebraPolynomial, ...]
-) -> FreeAlgebraIdeal:
-    return FreeAlgebraIdeal(alphabet=alphabet, generators=generators, side="two-sided")
 
 
 def _coordinates(value: FreeAlgebraPolynomial) -> dict[tuple[str, ...], Fraction]:

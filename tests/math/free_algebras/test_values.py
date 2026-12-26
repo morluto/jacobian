@@ -6,37 +6,16 @@ from fractions import Fraction
 
 import pytest
 from pydantic import ValidationError
+from tests.math.free_algebras._polynomials import polynomial as _poly
+from tests.math.free_algebras._polynomials import term as _term
 
-from jacobian._exact import CanonicalRational
 from jacobian.math.free_algebras._models import (
     MAX_FREE_ALGEBRA_GENERATORS,
     MAX_FREE_ALGEBRA_RESULT_WORD_LENGTH,
     FreeAlgebraPolynomial,
-    FreeAlgebraTerm,
     FreeAlgebraWord,
     canonical_word_key,
 )
-
-
-def _term(coefficient: int | Fraction, word: tuple[str, ...]) -> FreeAlgebraTerm:
-    return FreeAlgebraTerm(
-        coefficient=CanonicalRational.from_fraction(Fraction(coefficient)),
-        word=word,
-    )
-
-
-def _poly(
-    alphabet: tuple[str, ...], coefficients: dict[tuple[str, ...], int | Fraction]
-) -> FreeAlgebraPolynomial:
-    ordered = sorted(
-        coefficients.items(),
-        key=lambda item: canonical_word_key(alphabet, item[0]),
-        reverse=True,
-    )
-    return FreeAlgebraPolynomial(
-        alphabet=alphabet,
-        terms=tuple(_term(value, word) for word, value in ordered if value != 0),
-    )
 
 
 def test_word_value_is_bounded_and_bound_to_its_alphabet() -> None:
@@ -86,9 +65,9 @@ def test_word_canonical_key_is_degree_then_generator_rank() -> None:
     )
 
 
-def test_polynomial_collects_like_words_and_orders_canonically() -> None:
+def test_polynomial_orders_by_degree_then_declared_generator_rank() -> None:
     polynomial = _poly(
-        ("x", "y"),
+        ("y", "x"),
         {
             ("x",): Fraction(1),
             ("y",): Fraction(1),
@@ -97,12 +76,12 @@ def test_polynomial_collects_like_words_and_orders_canonically() -> None:
         },
     )
     assert tuple(term.word for term in polynomial.terms) == (
-        ("y", "x"),
         ("x", "x"),
-        ("y",),
+        ("y", "x"),
         ("x",),
+        ("y",),
     )
-    assert polynomial.terms[0].coefficient.as_fraction() == Fraction(1, 2)
+    assert polynomial.terms[1].coefficient.as_fraction() == Fraction(1, 2)
 
 
 def test_polynomial_rejects_uncanonical_structure() -> None:

@@ -7,10 +7,11 @@ negative control is this file run against unmodified `main`.
 from __future__ import annotations
 
 from fractions import Fraction
-from itertools import product
 
 import pytest
 from tests.error_assertions import error_code
+from tests.math.free_algebras._polynomials import distinct_words
+from tests.math.free_algebras._polynomials import polynomial as _polynomial
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationResourceAdmissionError
@@ -29,31 +30,10 @@ from jacobian.math.free_algebras._models import (
     FreeAlgebraCanonicalWordPairRequest,
     FreeAlgebraWord,
     FreeAlgebraWordPairRequest,
-    canonical_word_key,
 )
 from jacobian.math.free_algebras._tools import TOOLS
 from jacobian.math.free_algebras.commutator.operations import commutator
 from jacobian.math.free_algebras.operations import add
-
-
-def _polynomial(
-    alphabet: tuple[str, ...],
-    terms: dict[tuple[str, ...], Fraction | int],
-) -> FreeAlgebraPolynomial:
-    return FreeAlgebraPolynomial(
-        alphabet=alphabet,
-        terms=tuple(
-            FreeAlgebraTerm(
-                coefficient=CanonicalRational.from_fraction(Fraction(value)), word=word
-            )
-            for word, value in sorted(
-                terms.items(),
-                key=lambda item: canonical_word_key(alphabet, item[0]),
-                reverse=True,
-            )
-            if value
-        ),
-    )
 
 
 def _alphabetical(alphabet: tuple[str, ...], word: tuple[str, ...]) -> tuple[int, ...]:
@@ -85,7 +65,7 @@ def test_identical_operands_skip_the_convolution(
 
     dense = _polynomial(
         ("x", "y"),
-        dict.fromkeys(_sixty_four_distinct_words(), 1),
+        dict.fromkeys(distinct_words(("x", "y"), 64, min_length=3), 1),
     )
     assert len(dense.terms) == 64
     monkeypatch.setattr(CanonicalRational, "as_fraction", counting_as_fraction)
@@ -97,15 +77,6 @@ def test_identical_operands_skip_the_convolution(
     # convolution would read every coefficient of both operands twice per pair,
     # which is 2 * 64 * 64 = 8,192 further reads.
     assert len(reads) == 2 * len(dense.terms)
-
-
-def _sixty_four_distinct_words() -> list[tuple[str, ...]]:
-    """64 distinct words over two generators, three to six letters long."""
-    words: list[tuple[str, ...]] = []
-    for length in (3, 4, 5, 6):
-        for letters in product("xy", repeat=length):
-            words.append(letters)
-    return words[:64]
 
 
 def test_forced_same_word_cancellation_is_not_charged_a_coefficient() -> None:

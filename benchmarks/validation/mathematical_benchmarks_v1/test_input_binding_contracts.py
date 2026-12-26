@@ -1,4 +1,4 @@
-"""Generic input-binding contract tests."""
+"""Shared witness and input-binding contract tests."""
 
 from __future__ import annotations
 
@@ -39,3 +39,41 @@ def test_verifiers_fail_closed_on_malformed_workspace_inputs(
     (app / "input.json").write_text(replacement)
 
     assert _verifier._run_verifier(task, app, logs).reward == 0.0
+
+
+@pytest.mark.parametrize(
+    "task_name",
+    (
+        "disjoint-closed-distance-scope-audit",
+        "domino-profile-transfer-audit",
+        "elementwise-fixed-no-global-invariant",
+        "emerald-path-family-audit",
+        "finite-field-irreducibility-repair",
+        "finite-scheme-rational-points-audit",
+        "graph-artifact-composition",
+        "graph-counterexample",
+        "grid-independent-set-transfer",
+        "grounded-premise-proof",
+        "hyperplane-arrangement-regions",
+        "image-complement-commutation",
+        "indexed-pairwise-vacuity",
+        "inseparable-minimal-polynomial-audit",
+        "inverse-distance-remainder-audit",
+        "inversion-aggregate-mask-audit",
+        "knight-cycle-game-strategy",
+        "lcm-highly-abundant-scope-audit",
+        "limsup-quantifier-alignment",
+        "log-inequality-meta-audit",
+        "nonlinear-recurrence-crossing-certificate",
+        "path-dependent-limit",
+        "periodic-orbit-polynomial-obstruction",
+        "prime-power-divisibility-gap-audit",
+        "propositional-rewrite-trace-replay",
+        "real-rooted-sign-polynomials",
+        "reciprocal-polynomial-classification",
+        "sat-witness",
+        "sharp-cauchy-inequality",
+    ),
+)
+def test_result_witness_protocol(tmp_path: Path, task_name: str) -> None:
+    _fixtures.assert_result_witness_protocol(tmp_path, task_name)

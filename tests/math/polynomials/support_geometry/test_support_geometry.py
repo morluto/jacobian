@@ -18,8 +18,13 @@ from jacobian.math.polynomials.support_geometry._models import (
     SupportRequest,
     WeightProfileRequest,
 )
+from jacobian.math.polynomials.support_geometry._tools import (
+    _run_initial_form,
+    _run_newton_polytope,
+    _run_support,
+    _run_weight_profile,
+)
 from jacobian.math.polynomials.support_geometry.operations import (
-    exponent_support,
     initial_form,
     newton_polytope,
     verify_polynomial_face_data,
@@ -59,22 +64,6 @@ def test_newton_polytope_rejects_inexact_backend_rank(
     with pytest.raises(OperationBackendError) as caught:
         newton_polytope(source)
     assert caught.value.reason is BackendFailureReason.INVALID_OUTPUT
-
-
-def compute_support(request: SupportRequest) -> PolynomialSupport:
-    return exponent_support(request.polynomial)
-
-
-def compute_newton_polytope(request: NewtonPolytopeRequest) -> NewtonPolytope:
-    return newton_polytope(request.polynomial)
-
-
-def compute_weight_profile(request: WeightProfileRequest) -> PolynomialWeightProfile:
-    return weight_profile(request.polynomial, request.weight)
-
-
-def compute_initial_form(request: InitialFormRequest) -> PolynomialFaceData:
-    return initial_form(request.polynomial, request.weight)
 
 
 class _CanonicalRationalPayload(TypedDict):
@@ -125,7 +114,7 @@ VARS = ("x", "y")
 class TestSupport:
     def test_serialized_initial_form_verifier_rejects_forged_face(self) -> None:
         source = _polynomial((_term(1, [2, 0]), _term(1, [0, 2])), VARS)
-        genuine = compute_initial_form(
+        genuine = _run_initial_form(
             InitialFormRequest(polynomial=source, weight=(1, 2))
         )
         decoded = PolynomialFaceData.model_validate_json(genuine.model_dump_json())
@@ -138,7 +127,7 @@ class TestSupport:
 
     def test_serialized_weight_profile_verifier_rejects_forged_layers(self) -> None:
         source = _polynomial((_term(1, [2, 0]), _term(1, [0, 2])), VARS)
-        genuine = compute_weight_profile(
+        genuine = _run_weight_profile(
             WeightProfileRequest(polynomial=source, weight=(1, 2))
         )
         decoded = PolynomialWeightProfile.model_validate_json(genuine.model_dump_json())
@@ -153,12 +142,10 @@ class TestSupport:
         self, component: object
     ) -> None:
         source = _polynomial((_term(1, [2, 0]), _term(1, [0, 2])), VARS)
-        profile = compute_weight_profile(
+        profile = _run_weight_profile(
             WeightProfileRequest(polynomial=source, weight=(1, 2))
         )
-        face = compute_initial_form(
-            InitialFormRequest(polynomial=source, weight=(1, 2))
-        )
+        face = _run_initial_form(InitialFormRequest(polynomial=source, weight=(1, 2)))
         forged_profile = profile.model_copy(update={"weight": (component, 2)})
         forged_face = face.model_copy(update={"weight": (component, 2)})
         assert not verify_polynomial_weight_profile(forged_profile)
@@ -166,7 +153,7 @@ class TestSupport:
 
     def test_verifiers_reject_model_construct_scalar_and_layer_forgery(self) -> None:
         source = _polynomial((_term(1, [2, 0]), _term(1, [0, 2])), VARS)
-        profile = compute_weight_profile(
+        profile = _run_weight_profile(
             WeightProfileRequest(polynomial=source, weight=(1, 2))
         )
         forged_minimum = PolynomialWeightProfile.model_construct(
@@ -193,7 +180,7 @@ class TestSupport:
         from jacobian.math.polynomials.values import SparseRationalPolynomial
 
         source = _polynomial((_term(1, [2, 0]), _term(1, [0, 2])), VARS)
-        profile = compute_weight_profile(
+        profile = _run_weight_profile(
             WeightProfileRequest(polynomial=source, weight=(1, 2))
         )
         malformed_term = source.polynomial.terms[0].model_copy(
@@ -210,9 +197,7 @@ class TestSupport:
         from jacobian.math.polynomials.values import SparseRationalPolynomial
 
         source = _polynomial((_term(1, [2, 0]), _term(1, [0, 2])), VARS)
-        face = compute_initial_form(
-            InitialFormRequest(polynomial=source, weight=(1, 2))
-        )
+        face = _run_initial_form(InitialFormRequest(polynomial=source, weight=(1, 2)))
         malformed_term = face.initial_form.polynomial.terms[0].model_copy(
             update={"exponents": (32_769, 0)}
         )
@@ -280,12 +265,10 @@ class TestSupport:
     @pytest.mark.parametrize("component", (True, 1.0))
     def test_weight_components_reject_json_coercion(self, component: object) -> None:
         source = _polynomial((_term(1, [2, 0]), _term(1, [0, 2])), VARS)
-        profile = compute_weight_profile(
+        profile = _run_weight_profile(
             WeightProfileRequest(polynomial=source, weight=(1, 2))
         )
-        face = compute_initial_form(
-            InitialFormRequest(polynomial=source, weight=(1, 2))
-        )
+        face = _run_initial_form(InitialFormRequest(polynomial=source, weight=(1, 2)))
         payloads = (
             (
                 WeightProfileRequest,
@@ -316,7 +299,7 @@ class TestSupport:
 
     def test_profile_integers_reject_json_boolean_coercion(self) -> None:
         source = _polynomial((_term(1, [2, 0]), _term(1, [0, 2])), VARS)
-        profile = compute_weight_profile(
+        profile = _run_weight_profile(
             WeightProfileRequest(polynomial=source, weight=(1, 2))
         )
         payload = profile.model_dump(mode="json")
@@ -368,10 +351,10 @@ class TestSupport:
         hostile = HostileMonicPolynomial.model_construct(
             domain="QQ", variables=("t",), polynomial=source.polynomial
         )
-        profile = compute_weight_profile(
+        profile = _run_weight_profile(
             WeightProfileRequest(polynomial=source, weight=(1,))
         )
-        face = compute_initial_form(InitialFormRequest(polynomial=source, weight=(1,)))
+        face = _run_initial_form(InitialFormRequest(polynomial=source, weight=(1,)))
 
         assert not verify_polynomial_weight_profile(
             profile.model_copy(update={"polynomial": hostile})
@@ -419,10 +402,10 @@ class TestSupport:
             ),
             variable="t",
         )
-        profile = compute_weight_profile(
+        profile = _run_weight_profile(
             WeightProfileRequest(polynomial=source, weight=(1,))
         )
-        face = compute_initial_form(InitialFormRequest(polynomial=source, weight=(1,)))
+        face = _run_initial_form(InitialFormRequest(polynomial=source, weight=(1,)))
 
         assert profile.polynomial is source
         assert face.polynomial is source
@@ -483,14 +466,14 @@ class TestSupport:
             raise error
 
         if kind == "profile":
-            profile_claim = compute_weight_profile(
+            profile_claim = _run_weight_profile(
                 WeightProfileRequest(polynomial=source, weight=(1, 2))
             )
             monkeypatch.setattr(operations, "weight_profile", fail)
             with pytest.raises(failure, match="injected failure"):
                 verify_polynomial_weight_profile(profile_claim)
         else:
-            face_claim = compute_initial_form(
+            face_claim = _run_initial_form(
                 InitialFormRequest(polynomial=source, weight=(1, 2))
             )
             monkeypatch.setattr(operations, "initial_form", fail)
@@ -498,9 +481,7 @@ class TestSupport:
                 verify_polynomial_face_data(face_claim)
 
     def test_nonzero_support(self) -> None:
-        result = compute_support(
-            SupportRequest(polynomial=_polynomial(_XY_TERMS, VARS))
-        )
+        result = _run_support(SupportRequest(polynomial=_polynomial(_XY_TERMS, VARS)))
         assert not result.is_zero
         assert result.term_count == 3
         assert result.exponents == ((2, 0), (1, 1), (0, 2))
@@ -511,7 +492,7 @@ class TestSupport:
 
     def test_zero_support(self) -> None:
         source = _polynomial((), VARS)
-        result = compute_support(SupportRequest(polynomial=source))
+        result = _run_support(SupportRequest(polynomial=source))
         assert result.is_zero
         assert result.term_count == 0
         assert result.total_degree_min is None
@@ -521,7 +502,7 @@ class TestSupport:
         assert result.polynomial.variables == VARS
 
         empty_axis_zero = _polynomial((), ())
-        empty_axis_result = compute_support(SupportRequest(polynomial=empty_axis_zero))
+        empty_axis_result = _run_support(SupportRequest(polynomial=empty_axis_zero))
         assert empty_axis_result.is_zero
         assert empty_axis_result.exponents == ()
         assert empty_axis_result.polynomial is empty_axis_zero
@@ -530,7 +511,7 @@ class TestSupport:
     def test_result_retains_source_for_json_composition(self) -> None:
         """Support output carries one canonical source into another operation."""
         source = _polynomial(_XY_TERMS, VARS)
-        result = compute_support(SupportRequest(polynomial=source))
+        result = _run_support(SupportRequest(polynomial=source))
 
         assert result.polynomial is source
         assert result.polynomial.domain == "QQ"
@@ -547,12 +528,12 @@ class TestSupport:
             json.dumps({"polynomial": payload["polynomial"]})
         )
         assert follow_up.polynomial == source
-        assert compute_support(follow_up).exponents == result.exponents
+        assert _run_support(follow_up).exponents == result.exponents
 
 
 class TestNewtonPolytope:
     def test_newton_of_xy(self) -> None:
-        result = compute_newton_polytope(
+        result = _run_newton_polytope(
             NewtonPolytopeRequest(polynomial=_polynomial(_XY_TERMS, VARS))
         )
         assert not result.is_zero
@@ -565,7 +546,7 @@ class TestNewtonPolytope:
 
     def test_triangle_support_all_vertices(self) -> None:
         terms = (_term(1, [2, 2]), _term(1, [2, 0]), _term(1, [0, 2]))
-        result = compute_newton_polytope(
+        result = _run_newton_polytope(
             NewtonPolytopeRequest(polynomial=_polynomial(terms, VARS))
         )
         assert set(result.vertices) == {(2, 0), (0, 2), (2, 2)}
@@ -574,7 +555,7 @@ class TestNewtonPolytope:
     def test_retains_ordered_variables(self) -> None:
         """Identical exponents over different rings stay distinguishable."""
         poly_xz = _polynomial(_XY_TERMS, ("x", "z"))
-        result = compute_newton_polytope(NewtonPolytopeRequest(polynomial=poly_xz))
+        result = _run_newton_polytope(NewtonPolytopeRequest(polynomial=poly_xz))
         assert result.variables == ("x", "z")
 
     def test_interior_point_is_nonextreme(self) -> None:
@@ -584,7 +565,7 @@ class TestNewtonPolytope:
             _term(1, [0, 4]),
             _term(1, [0, 0]),
         )
-        result = compute_newton_polytope(
+        result = _run_newton_polytope(
             NewtonPolytopeRequest(polynomial=_polynomial(terms, VARS))
         )
         assert set(result.vertices) == {(0, 0), (4, 0), (0, 4)}
@@ -600,7 +581,7 @@ class TestNewtonPolytope:
             _term(1, [0, 1]),
             _term(1, [0, 0]),
         )
-        result = compute_newton_polytope(
+        result = _run_newton_polytope(
             NewtonPolytopeRequest(polynomial=_polynomial(terms, VARS))
         )
         assert set(result.vertices) == {(0, 0), (0, 2), (1, 5)}
@@ -644,7 +625,7 @@ class TestNewtonPolytope:
                 terms = tuple(
                     _term(1, list(point)) for point in sorted(points, reverse=True)
                 )
-                result = compute_newton_polytope(
+                result = _run_newton_polytope(
                     NewtonPolytopeRequest(polynomial=_polynomial(terms, VARS))
                 )
                 assert set(result.vertices) == hull(points)
@@ -659,12 +640,12 @@ class TestNewtonPolytope:
         with raises_domain_code(
             "polynomial_support_geometry.newton_term_count_exceeded"
         ):
-            compute_newton_polytope(request)
+            _run_newton_polytope(request)
 
 
 class TestWeightProfile:
     def test_weight_profile_uniform(self) -> None:
-        result = compute_weight_profile(
+        result = _run_weight_profile(
             WeightProfileRequest(polynomial=_polynomial(_XY_TERMS, VARS), weight=(1, 1))
         )
         # All exponents have weight 2, so min weight is 2
@@ -677,7 +658,7 @@ class TestWeightProfile:
         assert result.weight_layers == ((2, ((0, 2), (1, 1), (2, 0))),)
 
     def test_weight_profile_nonuniform(self) -> None:
-        result = compute_weight_profile(
+        result = _run_weight_profile(
             WeightProfileRequest(polynomial=_polynomial(_XY_TERMS, VARS), weight=(1, 0))
         )
         # Weights: (2,0)->2, (0,2)->0, (1,1)->1
@@ -703,22 +684,20 @@ class TestWeightProfile:
             polynomial=_polynomial((), VARS), weight=(1, 1)
         )
         with raises_domain_code("polynomial_support_geometry.zero_weight_profile"):
-            compute_weight_profile(weight_request)
+            _run_weight_profile(weight_request)
         with raises_domain_code("polynomial_support_geometry.zero_weight_profile"):
-            compute_initial_form(initial_request)
+            _run_initial_form(initial_request)
 
 
 class TestInitialForm:
     def test_initial_form_uniform(self) -> None:
         source = _polynomial(_XY_TERMS, VARS)
-        result = compute_initial_form(
-            InitialFormRequest(polynomial=source, weight=(1, 1))
-        )
+        result = _run_initial_form(InitialFormRequest(polynomial=source, weight=(1, 1)))
         # All terms at min weight 2, so initial form is the whole polynomial
         assert result.initial_form == source
 
     def test_initial_form_nonuniform(self) -> None:
-        result = compute_initial_form(
+        result = _run_initial_form(
             InitialFormRequest(polynomial=_polynomial(_XY_TERMS, VARS), weight=(1, 0))
         )
         # Minimum weight 0 at (0,2), initial form is y^2 over the same ring
@@ -729,7 +708,7 @@ class TestInitialForm:
 
     def test_initial_form_with_coeffs(self) -> None:
         terms = (_term(3, [2, 0]), _term(5, [0, 2]))
-        result = compute_initial_form(
+        result = _run_initial_form(
             InitialFormRequest(polynomial=_polynomial(terms, VARS), weight=(1, 0))
         )
         # Minimum weight 0 at (0,2), initial form is 5*y^2
@@ -739,10 +718,10 @@ class TestInitialForm:
 
     def test_initial_form_composes_as_polynomial_input(self) -> None:
         """The returned canonical value feeds another request unchanged."""
-        first = compute_initial_form(
+        first = _run_initial_form(
             InitialFormRequest(polynomial=_polynomial(_XY_TERMS, VARS), weight=(1, 0))
         )
-        follow_up = compute_support(SupportRequest(polynomial=first.initial_form))
+        follow_up = _run_support(SupportRequest(polynomial=first.initial_form))
         assert follow_up.term_count == 1
 
 
@@ -772,12 +751,11 @@ class TestTransportableBounds:
         with raises_domain_code(
             "polynomial_support_geometry.weighted_term_count_exceeded"
         ):
-            compute_initial_form(request)
+            _run_initial_form(request)
 
 
 class TestNewtonInvariants:
     def test_forged_polytope_rejected(self) -> None:
-        from jacobian.math.polynomials.support_geometry.values import NewtonPolytope
 
         with raises_code("ambient_dimension_mismatch"):
             NewtonPolytope(
@@ -927,7 +905,7 @@ class TestSupportCrossFieldValidation:
     def test_source_and_claim_forgery_are_rejected(self) -> None:
         """The explicit verifier checks source and derived fields together."""
         source = _polynomial(_XY_TERMS, VARS)
-        claim = compute_support(SupportRequest(polynomial=source))
+        claim = _run_support(SupportRequest(polynomial=source))
 
         source_forgery = claim.model_dump()
         source_forgery["polynomial"]["polynomial"]["terms"][2]["exponents"] = [0, 3]
@@ -1031,7 +1009,7 @@ class TestSupportCrossFieldValidation:
                 raise RuntimeError("hostile tuple iterator")
 
         source = _polynomial(_XY_TERMS, VARS)
-        claim = compute_support(SupportRequest(polynomial=source))
+        claim = _run_support(SupportRequest(polynomial=source))
         for field in ("exponents", "coordinate_min", "coordinate_max"):
             forged = claim.model_copy(update={field: EvilTuple(getattr(claim, field))})
             assert not verify_polynomial_support(forged)
@@ -1087,7 +1065,7 @@ class TestSupportCrossFieldValidation:
         hostile_sparse = source.polynomial.model_copy(
             update={"terms": (hostile_term, *source.polynomial.terms[1:])}
         )
-        claim = compute_support(SupportRequest(polynomial=source))
+        claim = _run_support(SupportRequest(polynomial=source))
         hostile_source = source.model_copy(update={"polynomial": hostile_sparse})
         assert not verify_polynomial_support(
             claim.model_copy(update={"polynomial": hostile_source})
@@ -1098,7 +1076,6 @@ class TestNewtonReplay:
     def test_ragged_exponent_widths_rejected(self) -> None:
         """Exponents narrower than the ambient dimension are rejected with a
         ValidationError instead of leaking an IndexError from the replay."""
-        from jacobian.math.polynomials.support_geometry.values import NewtonPolytope
 
         payload = {
             "is_zero": False,
@@ -1116,7 +1093,6 @@ class TestNewtonReplay:
         """A caller-authored payload cannot bypass the admitted hull size."""
         from jacobian.math.polynomials.support_geometry.values import (
             MAX_NEWTON_TERMS,
-            NewtonPolytope,
         )
 
         exponents = [[i] for i in range(MAX_NEWTON_TERMS + 1)]
@@ -1153,7 +1129,6 @@ class TestSupportValueInvariants:
         assert not verify_polynomial_support(claim)
 
     def test_nonzero_newton_result_must_retain_support(self) -> None:
-        from jacobian.math.polynomials.support_geometry.values import NewtonPolytope
 
         with raises_code("nonzero_newton_missing_support"):
             NewtonPolytope.model_validate(
@@ -1199,7 +1174,6 @@ class TestSupportValueInvariants:
     def test_zero_newton_polytope_requires_zero_affine_dimension(self) -> None:
         """A deserialized zero result must not contradict its own empty
         support: the empty polytope has affine dimension zero."""
-        from jacobian.math.polynomials.support_geometry.values import NewtonPolytope
 
         with raises_code("zero_newton_affine_dimension"):
             NewtonPolytope(
@@ -1235,7 +1209,6 @@ class TestSupportValueInvariants:
                 )
 
     def test_newton_exponents_outside_canonical_domain_rejected(self) -> None:
-        from jacobian.math.polynomials.support_geometry.values import NewtonPolytope
 
         for point in (-1, 40000):
             with raises_code("exponents_out_of_domain"):
@@ -1255,7 +1228,6 @@ class TestSupportValueInvariants:
         """Retained vertices, nonextreme points, and support are sets of
         distinct exponents; duplicates would make the tuple fields
         noncanonical before any set-based check runs."""
-        from jacobian.math.polynomials.support_geometry.values import NewtonPolytope
 
         with raises_code("newton_points_not_distinct"):
             NewtonPolytope.model_validate(

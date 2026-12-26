@@ -3,6 +3,7 @@ from __future__ import annotations
 from fractions import Fraction
 from pathlib import Path
 
+import pytest
 from benchmarks.validation._source_module import load_task_verifier
 
 ROOT = Path(__file__).parents[3]
@@ -29,26 +30,8 @@ def _result():
         "missing_projective_parameter": _point(["1", "0"]),
         "missing_point": _point(["-2", "0"]),
         "footpoint_records": [
-            {
-                "point": _point(["-2", "0"]),
-                "ellipse_residual": _q("0"),
-                "normal_residual": _q("0"),
-            },
-            {
-                "point": _point(["0", "-1"]),
-                "ellipse_residual": _q("0"),
-                "normal_residual": _q("0"),
-            },
-            {
-                "point": _point(["0", "1"]),
-                "ellipse_residual": _q("0"),
-                "normal_residual": _q("0"),
-            },
-            {
-                "point": _point(["2", "0"]),
-                "ellipse_residual": _q("0"),
-                "normal_residual": _q("0"),
-            },
+            {"point": _point(xy), "ellipse_residual": _q(0), "normal_residual": _q(0)}
+            for xy in [(-2, 0), (0, -1), (0, 1), (2, 0)]
         ],
     }
 
@@ -71,13 +54,8 @@ def test_rejects_corrupted_normal_residual():
 
 def test_accepts_permuted_points_and_records():
     result = _result()
-    result["finite_parameters"] = _point(["1", "0", "-1"])
-    result["finite_points"] = [
-        _point(["2", "0"]),
-        _point(["0", "1"]),
-        _point(["0", "-1"]),
-    ]
-    result["footpoint_records"] = list(reversed(result["footpoint_records"]))
+    for field in ("finite_parameters", "finite_points", "footpoint_records"):
+        result[field].reverse()
     assert _module().mathematics(result)
 
 
@@ -87,16 +65,17 @@ def test_accepts_unreduced_rational():
     assert _module().mathematics(result)
 
 
-def test_rejects_string_rational(monkeypatch):
+def test_invalid_rationals_are_rejected_before_conversion(monkeypatch):
     module = _module()
 
-    def unexpected_fraction(_value):
-        raise AssertionError("string rationals must not reach Fraction")
+    def unexpected_fraction(*_args):
+        raise AssertionError("invalid rationals must not reach Fraction")
 
     monkeypatch.setattr(module, "Fraction", unexpected_fraction)
-    try:
-        module._q("1e100000000")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("string rational was accepted")
+    for value in (
+        "1e10000000000",
+        {"numerator": False, "denominator": 1},
+        {"numerator": 1, "denominator": True},
+    ):
+        with pytest.raises(ValueError):
+            module._q(value)

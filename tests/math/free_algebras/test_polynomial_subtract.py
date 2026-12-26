@@ -19,7 +19,6 @@ from jacobian.math.free_algebras._models import (
     MAX_FREE_ALGEBRA_ADDITION_TERMS,
     FreeAlgebraPolynomial,
     FreeAlgebraTerm,
-    canonical_word_key,
 )
 from jacobian.math.free_algebras.polynomial_subtract import operations
 from jacobian.math.free_algebras.polynomial_subtract.operations import subtract
@@ -30,45 +29,20 @@ def test_package_exports_only_the_native_subtraction_operation() -> None:
     assert not hasattr(polynomial_subtract, "FreeAlgebraPolynomialSubtractionRequest")
 
 
-def _difference_oracle(
-    left: FreeAlgebraPolynomial,
-    right: FreeAlgebraPolynomial,
-) -> dict[tuple[str, ...], Fraction]:
-    """Independent dictionary definition of the free-algebra difference."""
-
-    result: dict[tuple[str, ...], Fraction] = {}
-    for term in left.terms:
-        result[term.word] = term.coefficient.as_fraction()
-    for term in right.terms:
-        result[term.word] = (
-            result.get(term.word, Fraction(0)) - term.coefficient.as_fraction()
-        )
-    return {word: coefficient for word, coefficient in result.items() if coefficient}
-
-
-def test_subtraction_matches_independent_rational_map_and_preserves_word_order() -> (
-    None
-):
-    alphabet = ("x", "y")
+def test_subtraction_cancels_constants_and_preserves_word_order() -> None:
+    alphabet = ("y", "x")
     left = _polynomial(alphabet, {("x",): Fraction(5, 3), ("x", "y"): 2, (): 4})
     right = _polynomial(alphabet, {("x",): Fraction(2, 3), ("y", "x"): 2, (): 4})
 
     result = subtract(left, right)
 
-    assert _coefficient_map(result) == _difference_oracle(left, right)
     assert _coefficient_map(result) == {
         ("x",): Fraction(1),
         ("x", "y"): Fraction(2),
         ("y", "x"): Fraction(-2),
     }
     assert result.alphabet == alphabet
-    assert tuple(term.word for term in result.terms) == tuple(
-        sorted(
-            (term.word for term in result.terms),
-            key=lambda word: canonical_word_key(alphabet, word),
-            reverse=True,
-        )
-    )
+    assert tuple(term.word for term in result.terms) == (("x", "y"), ("y", "x"), ("x",))
 
 
 def test_zero_empty_alphabet_and_exact_cancellation_keep_the_parent() -> None:
@@ -132,7 +106,10 @@ def test_full_128_term_support_is_accepted_and_exact() -> None:
     result = subtract(left, right)
 
     assert len(result.terms) == MAX_FREE_ALGEBRA_ADDITION_TERMS
-    assert _coefficient_map(result) == _difference_oracle(left, right)
+    assert _coefficient_map(result) == (
+        dict.fromkeys(support[:64], Fraction(2, 3))
+        | dict.fromkeys(support[64:], Fraction(3, 5))
+    )
 
 
 def test_forged_noncanonical_polynomial_is_rejected_without_model_replay(

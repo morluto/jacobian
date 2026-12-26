@@ -191,8 +191,12 @@ def _execute_child(app: Path, tests: Path, logs: Path) -> None:
     # Some dependencies register concrete pathlib classes while importing.
     importlib.import_module("jsonschema")
     importlib.import_module("referencing")
+    # Read normal interpreter and dependency caches only before task imports.
+    # Task modules must never pick up bytecode from the mounted workspace.
+    original_prefix = sys.pycache_prefix
     original_path = pathlib.Path
     try:
+        sys.pycache_prefix = str(logs / ".pycache")
         pathlib.Path = mapper  # type: ignore[misc,assignment]
         sys.path.insert(0, str(tests_root))
         support_module = type(sys)("verifier_support")
@@ -212,6 +216,7 @@ def _execute_child(app: Path, tests: Path, logs: Path) -> None:
     finally:
         sys.path.remove(str(tests_root))
         sys.modules.pop("verifier_support", None)
+        sys.pycache_prefix = original_prefix
         pathlib.Path = original_path  # type: ignore[misc]
 
 
@@ -263,12 +268,7 @@ def run_verifier_in_child(
         _validate_workspace_tree(root)
     cache_root = logs_root / ".pycache"
     cache_root.mkdir(exist_ok=True)
-    environment = operator_environment(
-        declared={
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONPYCACHEPREFIX": str(cache_root),
-        }
-    )
+    environment = operator_environment(declared={"PYTHONDONTWRITEBYTECODE": "1"})
     request = ToolCommandRequest(
         # Preserve the active virtual-environment interpreter. Resolving this
         # symlink would select the base interpreter and lose verifier deps.

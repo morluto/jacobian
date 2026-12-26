@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import py_compile
 import socket
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +27,7 @@ from benchmarks.validation.public_reproductions_v1._verifier import (
 def _write_task(task: Path) -> None:
     tests = task / "tests"
     tests.mkdir(parents=True)
+    (tests / "local_value.py").write_text("VALUE = 1.0\n", encoding="utf-8")
     (tests / "verifier_support.py").write_text(
         "LOAD_COUNT = globals().get('LOAD_COUNT', 0) + 1\n",
         encoding="utf-8",
@@ -34,9 +36,10 @@ def _write_task(task: Path) -> None:
         """import json
 from pathlib import Path
 from verifier_support import LOAD_COUNT
+from local_value import VALUE
 
 Path('/logs/verifier/reward.json').write_text(
-    json.dumps({'reward': 1.0})
+    json.dumps({'reward': VALUE})
 )
 Path('/logs/verifier/reward-details.json').write_text(
     json.dumps({'load_count': LOAD_COUNT})
@@ -62,13 +65,20 @@ def test_verifier_runs_in_fresh_interpreter_without_task_bytecode(
     task, app, logs = _workspace(tmp_path)
 
     first = run_verifier_in_child(task=task, app=app, logs=logs)
-    second = run_verifier_in_child(task=task, app=app, logs=logs)
 
     assert first.reward == 1.0
     assert first.details == {"load_count": 1}
-    assert second == first
     assert not list(task.rglob("*.pyc"))
     assert not list(app.rglob("*.pyc"))
+
+    # A task-local cache must not supersede the mounted source on a fresh run.
+    helper = task / "tests/local_value.py"
+    helper.write_text("VALUE = 0.0\n", encoding="utf-8")
+    py_compile.compile(
+        str(helper), invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH
+    )
+    helper.write_text("VALUE = 1.0\n", encoding="utf-8")
+    assert run_verifier_in_child(task=task, app=app, logs=logs) == first
 
 
 def test_virtual_path_mapper_rejects_traversal_and_unsupported_roots(
@@ -125,23 +135,12 @@ def test_nonregular_input_is_rejected_at_the_host_boundary(tmp_path: Path) -> No
 def test_verifier_output_schema_normalizes_a_valid_reward_record(
     tmp_path: Path,
 ) -> None:
-    _task, _app, logs = _workspace(tmp_path)
-    _write_output_records(logs, '{"reward": 1}', '{"correctness": 1.0}')
+    _write_output_records(tmp_path, '{"reward": 1}', '{"correctness": 1.0}')
 
-    output = _read_verifier_output(logs)
+    output = _read_verifier_output(tmp_path)
 
     assert output.reward == 1.0
     assert output.details == {"correctness": 1.0}
-
-
-def test_verifier_output_schema_rejects_a_nonobject_reward_without_a_child(
-    tmp_path: Path,
-) -> None:
-    _task, _app, logs = _workspace(tmp_path)
-    _write_output_records(logs, "[]", "{}")
-
-    with pytest.raises(VerifierExecutionError, match="JSON object"):
-        _read_verifier_output(logs)
 
 
 def test_overlapping_runs_cannot_mix_reward_records(tmp_path: Path) -> None:
@@ -174,7 +173,7 @@ def test_retry_reads_only_records_from_the_current_execution(
     tmp_path: Path, artifact: str | None
 ) -> None:
     task, app, logs = _workspace(tmp_path)
-    assert run_verifier_in_child(task, app, logs).reward == 1.0
+    _write_output_records(logs, '{"reward": 1.0}', '{"correctness": 1.0}')
     script = ""
     if artifact:
         payload = (
@@ -206,16 +205,14 @@ def test_child_execution_failure_remains_a_process_boundary(
 
 
 def test_failure_output_is_a_directly_checked_protocol_record(tmp_path: Path) -> None:
-    _task, _app, logs = _workspace(tmp_path)
-
-    _write_failure_output(logs)
-
-    assert _read_verifier_output(logs).reward == 0.0
+    _write_failure_output(tmp_path)
+    assert _read_verifier_output(tmp_path).reward == 0.0
 
 
 @pytest.mark.parametrize(
     ("reward", "details", "message"),
     [
+        ("[]", "{}", "JSON object"),
         ('{"reward": 1.0, "correctness": 1.0}', "{}", "exactly reward"),
         ('{"reward": true}', "{}", "finite number"),
         ('{"reward": NaN}', "{}", "non-finite JSON"),
@@ -227,8 +224,7 @@ def test_failure_output_is_a_directly_checked_protocol_record(tmp_path: Path) ->
 def test_verifier_output_schema_rejects_noncanonical_records_without_a_child(
     tmp_path: Path, reward: str, details: str | None, message: str
 ) -> None:
-    _task, _app, logs = _workspace(tmp_path)
-    _write_output_records(logs, reward, details)
+    _write_output_records(tmp_path, reward, details)
 
     with pytest.raises(VerifierExecutionError, match=message):
-        _read_verifier_output(logs)
+        _read_verifier_output(tmp_path)

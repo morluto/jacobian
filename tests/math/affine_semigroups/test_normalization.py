@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from fractions import Fraction
 from itertools import combinations
 from math import gcd
-from typing import cast
 
 import pytest
 
 from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import (
+    MathTool,
     OperationDomainValidationError,
     OperationResourceAdmissionError,
 )
@@ -124,46 +123,36 @@ def test_normalization_matches_small_exact_lattice_oracle() -> None:
         assert result.semigroup.configuration.columns_vectors == vectors
 
 
-@pytest.mark.parametrize(
-    "vectors",
-    (
-        ((1, 0),),
-        ((1, 0), (2, 0)),
-        ((1, 1), (2, 2)),
-        ((1, 1), (2, 2), (3, 3)),
-    ),
-)
-def test_normalization_reports_expected_native_domain_failures(
-    vectors: tuple[tuple[int, int], ...],
-) -> None:
-    with pytest.raises(OperationDomainValidationError) as exc_info:
-        normalization(_semigroup(vectors))
-    assert exc_info.value.errors()[0]["type"] == "affine_semigroup.normalization_domain"
-
-
-def test_normalization_catalog_preserves_native_owner_diagnostic() -> None:
+def _tool() -> MathTool[
+    AffineSemigroupNormalizationRequest, AffineSemigroupNormalization
+]:
     tool = next(
         tool
         for tool in TOOLS
         if tool.operation_id == "affine_semigroup.normalization.compute"
     )
-    run_normalization = cast(
-        Callable[
-            [AffineSemigroupNormalizationRequest],
-            AffineSemigroupNormalization,
-        ],
-        tool.run,
-    )
-    # Domain and resource failures must keep the same owner diagnostic whether
-    # the caller uses the exported Python operation or the catalog wrapper.
-    cases = (((1, 0),), ((1, 0), (2, 0)), ((1, 0), (1, 1001), (2, 1)))
-    for vectors in cases:
-        semigroup = _semigroup(vectors)
-        with pytest.raises(OperationDomainValidationError) as native_info:
-            normalization(semigroup)
-        with pytest.raises(OperationDomainValidationError) as catalog_info:
-            run_normalization(AffineSemigroupNormalizationRequest(semigroup=semigroup))
-        assert catalog_info.value.errors() == native_info.value.errors()
+    assert tool.request_type is AffineSemigroupNormalizationRequest
+    assert tool.result_type is AffineSemigroupNormalization
+    return tool
+
+
+@pytest.mark.parametrize(
+    "vectors",
+    [
+        ((1, 0),),
+        ((1, 0), (2, 0)),
+        ((1, 1), (2, 2)),
+        ((1, 1), (2, 2), (3, 3)),
+    ],
+)
+def test_rank_failures_match_catalog(vectors: tuple[tuple[int, int], ...]) -> None:
+    source = _semigroup(vectors)
+    with pytest.raises(OperationDomainValidationError) as native:
+        normalization(source)
+    assert native.value.errors()[0]["type"] == "affine_semigroup.normalization_domain"
+    with pytest.raises(OperationDomainValidationError) as public:
+        _tool().run(AffineSemigroupNormalizationRequest(semigroup=source))
+    assert public.value.errors() == native.value.errors()
 
 
 def test_normalization_matches_exhaustive_small_pointed_semigroups() -> None:
@@ -184,22 +173,12 @@ def test_normalization_matches_exhaustive_small_pointed_semigroups() -> None:
 
 
 def test_normalization_catalog_contract_and_example() -> None:
-    tool = next(
-        tool
-        for tool in TOOLS
-        if tool.operation_id == "affine_semigroup.normalization.compute"
-    )
+    tool = _tool()
     request = AffineSemigroupNormalizationRequest.model_validate_json(
         json.dumps(tool.examples[0].input)
     )
-    run_normalization = cast(
-        Callable[
-            [AffineSemigroupNormalizationRequest],
-            AffineSemigroupNormalization,
-        ],
-        tool.run,
-    )
-    result = run_normalization(request)
+    result = tool.run(request)
+    assert result.semigroup == request.semigroup
     assert result.generators == ((0, 2), (2, 0))
 
 
@@ -229,16 +208,14 @@ def test_normalization_preserves_full_source_through_model_and_json_round_trips(
     assert decoded.semigroup.model_dump_json() == source.model_dump_json()
 
 
-def test_normalization_requires_full_rank_and_bounded_hilbert_search() -> None:
-    with pytest.raises(OperationDomainValidationError) as exc_info:
-        normalization(_semigroup(((1, 0), (2, 0))))
-    assert exc_info.value.errors()[0]["type"] == "affine_semigroup.normalization_domain"
-
-    # The group lattice is Z^2 due to the interior vector, while the cone rays
-    # have determinant 1,001. The request is rejected before Hilbert enumeration.
-    with pytest.raises(OperationResourceAdmissionError) as exc_info:
-        normalization(_semigroup(((1, 0), (1, 1001), (2, 1))))
+def test_normalization_refuses_excessive_hilbert_determinant() -> None:
+    source = _semigroup(((1, 0), (1, 1001), (2, 1)))
+    with pytest.raises(OperationResourceAdmissionError) as native:
+        normalization(source)
     assert (
-        exc_info.value.errors()[0]["type"]
+        native.value.errors()[0]["type"]
         == "affine_semigroup.normalization_hilbert_determinant"
     )
+    with pytest.raises(OperationResourceAdmissionError) as public:
+        _tool().run(AffineSemigroupNormalizationRequest(semigroup=source))
+    assert public.value.errors() == native.value.errors()

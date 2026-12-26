@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from tests.math.function_fields._examples import artin_schreier_field as _field
 from tests.math.function_fields._examples import binary_ratio as _rf
+from tests.math.function_fields._examples import rational_field
 
 from jacobian.catalog.models import (
     OperationDomainValidationError,
@@ -39,16 +40,15 @@ def test_generator_inverse_multiplies_to_the_parent_unit() -> None:
     )
 
 
-def test_rational_function_inverse_is_exact_and_parent_bound() -> None:
-    field = _field()
-    value = FiniteFunctionFieldElement(
-        field=field, coordinates=(_rf((1, 1)), _rf((0,)))
-    )
-
+@pytest.mark.parametrize("field", [rational_field(2), _field()])
+def test_rational_function_inverse_is_exact_and_parent_bound(
+    field: FiniteFunctionField,
+) -> None:
+    padding = (_rf((0,)),) * (field.degree - 1)
+    value = FiniteFunctionFieldElement(field=field, coordinates=(_rf((1, 1)), *padding))
     inverse = function_field_element_inverse(value)
-
     assert inverse.field == field
-    assert inverse.coordinates == (_rf((1,), (1, 1)), _rf((0,)))
+    assert inverse.coordinates == (_rf((1,), (1, 1)), *padding)
 
 
 def test_zero_has_no_inverse() -> None:
@@ -87,5 +87,8 @@ def test_conservative_coefficient_growth_boundary_rejects_before_inversion() -> 
     )
 
 
-def test_inverse_is_published_in_owner_manifest() -> None:
-    assert OPERATION_ID in {tool.operation_id for tool in TOOLS}
+def test_published_inverse_example_divides_y_plus_one_by_x() -> None:
+    tool = next(tool for tool in TOOLS if tool.operation_id == OPERATION_ID)
+    request = tool.request_type.model_validate(tool.examples[0].input)
+    # y(y + 1) = x in this characteristic-two extension.
+    assert tool.run(request) == _element((_rf((1,), (0, 1)),) * 2)

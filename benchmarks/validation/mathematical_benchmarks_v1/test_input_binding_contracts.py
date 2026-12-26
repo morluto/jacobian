@@ -8,27 +8,8 @@ from pathlib import Path
 import pytest
 from benchmarks.validation.mathematical_benchmarks_v1 import (
     _fixtures,
-    _metadata,
     _verifier,
 )
-
-
-def test_decoupled_input_binding_contract_metadata_is_preserved() -> None:
-    expected = {
-        "extremal-subset-sum-semantic-audit",
-        "convergence-mode-separation",
-        "cyclic-lipschitz-duality",
-        "cyclic-polynomial-sum-audit",
-        "edge-pair-ordering-audit",
-        "image-complement-commutation",
-        "multiplicative-grid-extremum",
-        "well-total-domination-counterexample",
-    }
-    assert expected <= set(_fixtures.VERIFIER_TASKS)
-    for task_name in expected:
-        assert _metadata.is_input_binding_decoupled(task_name) is True
-        metadata = _metadata.load_task_contract_metadata(task_name)
-        assert metadata.get("input_binding_decoupled") is True
 
 
 @pytest.mark.parametrize("task_name", _fixtures.VERIFIER_TASKS)

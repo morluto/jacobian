@@ -63,21 +63,19 @@ def test_complete_phrase_eligibility_preserves_ranking_and_pagination() -> None:
     )
     index = OperationSearchIndex(tuple(reversed(operations)))
     cursor = None
-    found: list[str] = []
-    while True:
+    expected = ["b.neighbor.inspect", "a.alias.inspect", "z.alias.inspect"]
+    for owner in expected:
         result = index.match(
             OperationMatchRequest(need="pp-defined relation", limit=1, cursor=cursor)
         )
-        found.extend(match.operation_id for match in result.matches)
+        assert result.total_matches == len(expected)
+        assert [match.operation_id for match in result.matches] == [owner]
         cursor = result.next_cursor
-        if cursor is None:
-            break
-    assert found == ["b.neighbor.inspect", "a.alias.inspect", "z.alias.inspect"]
+    assert cursor is None
     broad = index.match(
         OperationMatchRequest(need="pp-defined relation", search_mode="broad")
     )
-    assert found == [match.operation_id for match in broad.matches]
-    assert len(found) == len(set(found))
+    assert [match.operation_id for match in broad.matches] == expected
     report = authored_phrase_recall(operations, page_limit=2)
     shared = [row for row in report.rows if row.phrase == "pp-defined relation"]
     assert [(row.owner, row.first_page_rank) for row in shared] == [
@@ -109,31 +107,24 @@ def test_partial_reordered_or_changed_postcondition_does_not_get_phrase_override
 
 def test_exact_phrase_does_not_override_namespace_or_explicit_domain() -> None:
     phrase = "check polynomial identity over integers"
-    index = OperationSearchIndex(
-        (
-            _descriptor(
-                "modular.polynomial.check",
-                title="Check polynomial identity",
-                phrase=phrase,
-                tags=("modular",),
-            ),
-        )
+    modular = _descriptor(
+        "modular.polynomial.check",
+        title="Check polynomial identity",
+        phrase=phrase,
+        tags=("modular",),
     )
-    assert not index.match(OperationMatchRequest(need=phrase)).matches
-    assert (
-        not Catalog.open()
-        .match(OperationMatchRequest(need="solve Ax=b", namespace="smt"))
-        .matches
-    )
+    request = OperationMatchRequest(need=phrase, limit=10)
+    assert not OperationSearchIndex((modular,)).match(request).matches
+    catalog = Catalog.open()
+    assert not catalog.match(request).matches
+    assert not catalog.match(
+        OperationMatchRequest(need="solve Ax=b", namespace="smt")
+    ).matches
 
 
 @pytest.mark.parametrize(
     "query",
-    [
-        "check polynomial identity over integers",
-        "classify every finite simple group by proof",
-        "normalize pp-defined relation",
-    ],
+    ["classify every finite simple group by proof", "normalize pp-defined relation"],
 )
 def test_unsupported_or_neighboring_tasks_keep_existing_precise_behavior(
     query: str,
@@ -142,8 +133,6 @@ def test_unsupported_or_neighboring_tasks_keep_existing_precise_behavior(
     assert "pp_formula.evaluate_relation.compute" not in {
         match.operation_id for match in matches
     }
-    if query == "check polynomial identity over integers":
-        assert not matches
 
 
 @pytest.mark.parametrize(

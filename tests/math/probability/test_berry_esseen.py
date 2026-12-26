@@ -5,12 +5,9 @@ import random
 import time
 from collections.abc import Callable, Iterator
 from fractions import Fraction
-from importlib import import_module
-from math import isqrt
 from typing import Any, cast
 
 import pytest
-import sympy
 from pydantic import ValidationError
 
 from jacobian._execution import (
@@ -89,35 +86,21 @@ def test_five_atom_oracle_returns_exact_source_moments() -> None:
     )
 
 
-def _dyadic_sqrt_interval(value: Fraction) -> tuple[Fraction, Fraction]:
-    scale = 1 << 64
-    scaled_numerator = value.numerator * scale * scale
-    if scaled_numerator % value.denominator == 0:
-        exact_scaled = scaled_numerator // value.denominator
-        root = isqrt(exact_scaled)
-        if root * root == exact_scaled:
-            exact = Fraction(root, scale)
-            return exact, exact
-    scaled_floor = scaled_numerator // value.denominator
-    lower_numerator = isqrt(scaled_floor)
-    return Fraction(lower_numerator, scale), Fraction(lower_numerator + 1, scale)
-
-
-def test_symmetric_bernoulli_has_exact_single_sample_bound() -> None:
+@pytest.mark.parametrize("height", [1, 10**100])
+def test_symmetric_bernoulli_bound_is_scale_invariant(height: int) -> None:
     result = berry_esseen_bound(
-        _request(_distribution((0, Fraction(1, 2)), (1, Fraction(1, 2))))
+        _request(_distribution((0, Fraction(1, 2)), (height, Fraction(1, 2))))
     )
-    lower, upper = _dyadic_sqrt_interval(Fraction(196, 625))
+    lower = result.bound_lower.as_fraction()
+    upper = result.bound_upper.as_fraction()
 
     assert result.theorem_variant == BERRY_ESSEEN_THEOREM_VARIANT
     assert result.universal_constant.as_fraction() == BERRY_ESSEEN_CONSTANT
-    assert result.mean.as_fraction() == Fraction(1, 2)
-    assert result.variance.as_fraction() == Fraction(1, 4)
-    assert result.third_absolute_central_moment.as_fraction() == Fraction(1, 8)
+    assert result.mean.as_fraction() == Fraction(height, 2)
+    assert result.variance.as_fraction() == Fraction(height**2, 4)
+    assert result.third_absolute_central_moment.as_fraction() == Fraction(height**3, 8)
     assert result.bound_squared.as_fraction() == Fraction(196, 625)
-    assert result.bound_lower.as_fraction() == lower
-    assert result.bound_upper.as_fraction() == upper
-    assert lower * lower <= Fraction(196, 625) <= upper * upper
+    assert 0 <= lower < Fraction(14, 25) < upper
     assert (lower * (1 << 64)).denominator == 1
     assert upper - lower == Fraction(1, 1 << 64)
 
@@ -134,38 +117,13 @@ def test_asymmetric_bernoulli_and_n_monotonicity() -> None:
     assert four.bound_upper.as_fraction() <= one.bound_upper.as_fraction()
 
 
-def test_large_positive_count_is_admitted_without_sample_expansion() -> None:
+@pytest.mark.parametrize("count", [257, 1_000_000_000_001])
+def test_large_positive_count_is_admitted_without_sample_expansion(count: int) -> None:
     result = berry_esseen_bound(
-        _request(_distribution((0, Fraction(1, 2)), (1, Fraction(1, 2))), 257)
+        _request(_distribution((0, Fraction(1, 2)), (1, Fraction(1, 2))), count)
     )
-
-    assert result.source.sample_count == 257
-    assert result.bound_squared.as_fraction() == Fraction(196, 625 * 257)
-
-
-def test_native_trillion_plus_count_is_admitted_from_growth() -> None:
-    result = berry_esseen_bound(
-        _request(
-            _distribution((0, Fraction(1, 2)), (1, Fraction(1, 2))),
-            1_000_000_000_001,
-        )
-    )
-
-    assert result.source.sample_count == 1_000_000_000_001
-    assert result.bound_squared.as_fraction() == Fraction(196, 625 * 1_000_000_000_001)
-
-
-def test_affine_rescaling_cancels_before_intermediate_height() -> None:
-    result = berry_esseen_bound(
-        _request(_distribution((0, Fraction(1, 2)), (10**100, Fraction(1, 2))))
-    )
-
-    assert result.mean.as_fraction() == Fraction(10**100, 2)
-    assert result.variance.as_fraction() == Fraction(10**200, 4)
-    assert result.bound_squared.as_fraction() == Fraction(196, 625)
-    lower, upper = _dyadic_sqrt_interval(Fraction(196, 625))
-    assert result.bound_lower.as_fraction() == lower
-    assert result.bound_upper.as_fraction() == upper
+    assert result.source.sample_count == count
+    assert result.bound_squared.as_fraction() == Fraction(196, 625 * count)
 
 
 def test_successful_compute_does_not_replay_distribution_admission(
@@ -173,9 +131,10 @@ def test_successful_compute_does_not_replay_distribution_admission(
 ) -> None:
     """Kernel result construction does not repeat source normalization."""
 
-    berry_module = import_module("jacobian.math.probability._berry_esseen")
+    from jacobian.math.probability._distribution import require_input_distribution
+
     call_count = 0
-    original = cast(Callable[..., object], berry_module.require_input_distribution)
+    original = cast(Callable[..., object], require_input_distribution)
 
     def counted(*args: object, **kwargs: object) -> object:
         nonlocal call_count
@@ -622,43 +581,6 @@ def test_nested_noncanonical_rational_is_rejected() -> None:
     assert error.value.errors()[0]["type"] == "probability.berry_esseen.atom_contract"
 
 
-def test_atom_cap_stops_before_revalidating_every_atom(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The cap is enforced before the per-atom revalidation loop runs."""
-    from jacobian._exact import CanonicalRational
-    from jacobian.math.probability import _berry_esseen as module
-    from jacobian.math.probability._distribution import (
-        FiniteDistributionAtom,
-        FiniteRationalDistribution,
-    )
-
-    atoms = tuple(
-        FiniteDistributionAtom.model_construct(
-            value=CanonicalRational(num=index, den=1),
-            probability=CanonicalRational(num=1, den=20_000),
-        )
-        for index in range(20_000)
-    )
-    request = BerryEsseenRequest.model_construct(
-        distribution=FiniteRationalDistribution.model_construct(atoms=atoms),
-        sample_count=1,
-    )
-
-    validations = 0
-    original = FiniteDistributionAtom.model_validate
-
-    def counted(*args: Any, **kwargs: Any) -> FiniteDistributionAtom:
-        nonlocal validations
-        validations += 1
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(FiniteDistributionAtom, "model_validate", counted)
-    with pytest.raises(OperationResourceAdmissionError):
-        module.berry_esseen_bound(request)
-    assert validations == 0
-
-
 def test_zero_mass_atom_cannot_reject_an_otherwise_cheap_law() -> None:
     """A support point that carries no mass contributes nothing.
 
@@ -726,25 +648,11 @@ def test_zero_mass_atom_cannot_reject_an_otherwise_cheap_law() -> None:
 
 
 def test_atom_cap_is_enforced_before_atoms_are_traversed() -> None:
-    """A forged over-long distribution is refused without walking it.
-
-    `any(not isinstance(atom, FiniteDistributionAtom) for atom in atoms)` sat in
-    the same condition as the container test, ahead of the `len(atoms)` cap, so
-    an arbitrarily large tuple of genuine atoms was traversed element by element
-    before the resource refusal that is meant to bound it. This field reports an
-    oversized length and fails if anything iterates it.
-    """
+    """Reject oversize sources before either traversal or revalidation."""
 
     class _ForgedAtomTuple(tuple):  # type: ignore[type-arg]
-        declared_length: int
-
-        def __new__(cls, declared_length: int) -> "_ForgedAtomTuple":
-            forged = tuple.__new__(cls)
-            forged.declared_length = declared_length
-            return forged
-
-        def __len__(self) -> int:
-            return self.declared_length
+        def __getitem__(self, index: Any) -> Any:
+            raise AssertionError("oversized source indexed")
 
         def __iter__(self) -> Iterator[Any]:
             raise AssertionError(
@@ -753,7 +661,7 @@ def test_atom_cap_is_enforced_before_atoms_are_traversed() -> None:
 
     distribution = _request(_five_atom_oracle_distribution()).distribution
     forged_distribution = type(distribution).model_construct(
-        atoms=_ForgedAtomTuple(MAX_BERRY_ESSEEN_ATOMS + 1)
+        atoms=_ForgedAtomTuple((distribution.atoms[0],) * (MAX_BERRY_ESSEEN_ATOMS + 1))
     )
     request = BerryEsseenRequest.model_construct(
         distribution=forged_distribution, sample_count=1
@@ -799,55 +707,41 @@ def test_probability_normalization_does_not_depend_on_support_order() -> None:
 
     from jacobian.math.probability._distribution import _bounded_fraction_sum
 
-    primes = [sympy.prime(index + 100) * 10**49 + 3 for index in range(11)]
+    denominators = [10**49 + index for index in range(1, 12)]
     masses: list[Fraction] = []
-    for prime in primes:
-        masses.append(Fraction(1, 11 * prime))
-        masses.append(Fraction(prime - 1, 11 * prime))
+    for d in denominators:
+        masses.append(Fraction(1, 11 * d))
+        masses.append(Fraction(d - 1, 11 * d))
 
     assert _bounded_fraction_sum(tuple(sorted(masses)), label="test") == 1
 
     shuffled = list(masses)
-    random.shuffle(shuffled)
+    random.Random(2503).shuffle(shuffled)
     assert _bounded_fraction_sum(tuple(shuffled), label="test") == 1
 
 
 def test_atom_revalidation_checkpoints_while_it_validates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The native revalidation loop is a cooperative phase.
+    """Expiry after the first validation must preempt a malformed last atom."""
+    from jacobian.math.probability._distribution import FiniteDistributionAtom
 
-    It performs up to `MAX_BERRY_ESSEEN_ATOMS` separate Pydantic validations
-    after the after-parsing checkpoint, so cancellation and expiry would not be
-    observed until the later input-height scan without a checkpoint here.
-    """
-
-    from jacobian._exact import CanonicalRational
-    from jacobian.math.probability import _berry_esseen as module
-    from jacobian.math.probability._distribution import (
-        FiniteDistributionAtom,
-        FiniteRationalDistribution,
+    request = _request(_five_atom_oracle_distribution())
+    first = request.distribution.atoms[0]
+    broken = first.model_copy(update={"value": None})
+    distribution = request.distribution.model_copy(
+        update={"atoms": (first,) * 599 + (broken,)}
     )
+    validate = FiniteDistributionAtom.model_validate
 
-    atoms = tuple(
-        FiniteDistributionAtom.model_construct(
-            value=CanonicalRational(num=index, den=1),
-            probability=CanonicalRational(num=1, den=600),
-        )
-        for index in range(600)
-    )
-    request = BerryEsseenRequest.model_construct(
-        distribution=FiniteRationalDistribution.model_construct(atoms=atoms),
-        sample_count=1,
-    )
+    def expire(payload: object) -> FiniteDistributionAtom:
+        atom = validate(payload)
+        bind_request_deadline(time.monotonic() - 1)
+        return atom
 
-    observed: list[str] = []
-
-    def _observe(stage: str) -> None:
-        observed.append(stage)
-
-    monkeypatch.setattr(
-        "jacobian.math.probability._berry_esseen.request_checkpoint", _observe
-    )
-    module.berry_esseen_bound(request)
-    assert any("atom revalidation" in stage for stage in observed)
+    monkeypatch.setattr(FiniteDistributionAtom, "model_validate", expire)
+    with (
+        request_execution(time.monotonic()),
+        pytest.raises(OperationExecutionTimeoutError),
+    ):
+        berry_esseen_bound(request.model_copy(update={"distribution": distribution}))

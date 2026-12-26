@@ -29,17 +29,11 @@ from jacobian.process import (
 )
 
 
-def test_expired_input_spooling_does_not_launch_a_worker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monotonic = iter((0.0, 2.0))
-    monkeypatch.setattr("jacobian.process.time.monotonic", lambda: next(monotonic))
-
+def _expect_no_launch(monkeypatch: pytest.MonkeyPatch) -> BoundedProcessResult:
     def fail_to_launch(*_args: object, **_kwargs: object) -> Never:
-        raise AssertionError("expired request must not launch a worker")
+        raise AssertionError("expired or cancelled request launched a worker")
 
     monkeypatch.setattr("jacobian.process.subprocess.Popen", fail_to_launch)
-
     completed = run_bounded_process(
         [sys.executable, "-c", "raise SystemExit(0)"],
         input_bytes=b"input",
@@ -48,34 +42,29 @@ def test_expired_input_spooling_does_not_launch_a_worker(
         stdout_limit=4096,
         stderr_limit=4096,
     )
+    assert completed.returncode is None
+    assert completed.stdout == completed.stderr == b""
+    return completed
 
+
+def test_expired_input_spooling_does_not_launch_a_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monotonic = iter((0.0, 2.0))
+    monkeypatch.setattr("jacobian.process.time.monotonic", lambda: next(monotonic))
+    completed = _expect_no_launch(monkeypatch)
     assert completed.timed_out
     assert not completed.cancelled
-    assert completed.returncode is None
 
 
 def test_expired_request_envelope_does_not_launch_a_worker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def fail_to_launch(*_args: object, **_kwargs: object) -> Never:
-        raise AssertionError("expired request must not launch a worker")
-
-    monkeypatch.setattr("jacobian.process.subprocess.Popen", fail_to_launch)
-
     with request_execution(0.0):
         bind_request_deadline(0.0)
-        completed = run_bounded_process(
-            [sys.executable, "-c", "raise SystemExit(0)"],
-            input_bytes=b"input",
-            timeout_seconds=30,
-            environment=dict(os.environ),
-            stdout_limit=4096,
-            stderr_limit=4096,
-        )
-
+        completed = _expect_no_launch(monkeypatch)
     assert completed.timed_out
     assert not completed.cancelled
-    assert completed.returncode is None
 
 
 def test_request_envelope_caps_worker_wall_time() -> None:
@@ -102,10 +91,6 @@ def test_cancelled_request_does_not_launch_a_worker(
     monkeypatch: pytest.MonkeyPatch,
     envelope_only: bool,
 ) -> None:
-    def fail_to_launch(*_args: object, **_kwargs: object) -> Never:
-        raise AssertionError("cancelled request must not launch a worker")
-
-    monkeypatch.setattr("jacobian.process.subprocess.Popen", fail_to_launch)
     cancellation_event = threading.Event()
     cancellation_event.set()
 
@@ -115,19 +100,9 @@ def test_cancelled_request_does_not_launch_a_worker(
         else request_cancellation(cancellation_event)
     )
     with cancellation_scope:
-        completed = run_bounded_process(
-            [sys.executable, "-c", "raise SystemExit(0)"],
-            input_bytes=b"input",
-            timeout_seconds=30,
-            environment=dict(os.environ),
-            stdout_limit=4096,
-            stderr_limit=4096,
-        )
-
+        completed = _expect_no_launch(monkeypatch)
     assert completed.cancelled
     assert not completed.timed_out
-    assert completed.returncode is None
-    assert completed.stdout == completed.stderr == b""
 
 
 @pytest.mark.parametrize(

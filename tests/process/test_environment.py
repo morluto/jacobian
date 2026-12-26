@@ -16,54 +16,31 @@ from jacobian.process import (
 )
 
 
-def test_worker_environment_does_not_forward_parent_secrets(
+def test_worker_environment_excludes_ambient_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("JACOBIAN_TEST_SECRET", "do-not-forward")
-    monkeypatch.setenv("HTTPS_PROXY", "http://secret.invalid")
+    ambient = {
+        "JACOBIAN_TEST_SECRET": "do-not-forward",
+        "HTTP_PROXY": "http://proxy.invalid",
+        "HTTPS_PROXY": "http://secret.invalid",
+        "https_proxy": "http://proxy.invalid",
+        "NO_PROXY": "*",
+        "AWS_SECRET_ACCESS_KEY": "ambient-credential",
+        "JACOBIAN_ARBITRARY_HOST_VAR": "ambient-value",
+        "PATH": "/ambient/host/path",
+        "PYTHONPATH": "/ambient/host/pythonpath",
+        "HOME": "/ambient/host/home",
+        "TMPDIR": "/ambient/host/tmp",
+        "LC_CTYPE": "C",
+    }
+    for name, value in ambient.items():
+        monkeypatch.setenv(name, value)
 
     environment = worker_environment()
 
-    assert "JACOBIAN_TEST_SECRET" not in environment
-    assert "HTTPS_PROXY" not in environment
+    assert not ambient.keys() & environment.keys()
     assert environment["PYTHONHASHSEED"] == "0"
     assert environment["TZ"] == "UTC"
-
-
-def test_worker_environment_omits_ambient_path_pythonpath_and_home(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("PATH", "/ambient/host/path")
-    monkeypatch.setenv("PYTHONPATH", "/ambient/host/pythonpath")
-    monkeypatch.setenv("HOME", "/ambient/host/home")
-
-    environment = worker_environment()
-
-    assert "PATH" not in environment
-    assert "PYTHONPATH" not in environment
-    assert "HOME" not in environment
-
-
-def test_worker_environment_omits_proxies_credentials_and_arbitrary_host_vars(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid")
-    monkeypatch.setenv("https_proxy", "http://proxy.invalid")
-    monkeypatch.setenv("NO_PROXY", "*")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "ambient-credential")
-    monkeypatch.setenv("JACOBIAN_ARBITRARY_HOST_VAR", "ambient-value")
-    monkeypatch.setenv("TMPDIR", "/ambient/host/tmp")
-    monkeypatch.setenv("LC_CTYPE", "C")
-
-    environment = worker_environment()
-
-    assert "HTTP_PROXY" not in environment
-    assert "https_proxy" not in environment
-    assert "NO_PROXY" not in environment
-    assert "AWS_SECRET_ACCESS_KEY" not in environment
-    assert "JACOBIAN_ARBITRARY_HOST_VAR" not in environment
-    assert "TMPDIR" not in environment
-    assert "LC_CTYPE" not in environment
 
 
 def test_path_prefix_builds_toolchain_only_path_without_ambient_append(
@@ -74,7 +51,6 @@ def test_path_prefix_builds_toolchain_only_path_without_ambient_append(
     environment = worker_environment(path_prefix="/authorized/toolchain/bin")
 
     assert environment["PATH"] == "/authorized/toolchain/bin"
-    assert "/ambient/host/path" not in environment["PATH"]
 
 
 def test_extra_variables_explicitly_opts_host_values_back_in(

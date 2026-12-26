@@ -45,9 +45,11 @@ def test_native_nerve_rejects_non_category_before_dereferencing() -> None:
 
 
 def test_interval_nerve_is_a_reusable_prefix_with_canonical_transport() -> None:
-    nerve = nerve_prefix(_interval(), 2)
+    category = _interval()
+    nerve = nerve_prefix(category, 2)
     simplicial_set = nerve.simplicial_set
-    assert nerve.category == _interval()
+    assert nerve.category == category
+    assert simplicial_set.checked_identities == 3 + 1 + 8
     assert tuple(map(len, simplicial_set.sets)) == (2, 3, 4)
     assert nerve.simplex_morphisms[0] == ((), ())
     one_simplices = dict(
@@ -104,12 +106,6 @@ def test_one_object_group_nerve_uses_composition_for_inner_faces() -> None:
     for index, (first, second) in enumerate(two_simplices):
         composite = "e" if first == second == "g" else second if first == "e" else first
         assert middle_face[index] == degree_one[(composite,)]
-
-
-def test_nerve_simplicial_identities_are_exhausted_and_retained() -> None:
-    simplicial_set = nerve_prefix(_interval(), 2).simplicial_set
-    # The exact count is the finite identity families implemented by the set owner.
-    assert simplicial_set.checked_identities == 3 + 1 + 8
 
 
 def test_nerve_growth_is_rejected_before_materializing_an_oversized_degree() -> None:

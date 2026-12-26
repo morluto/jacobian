@@ -1,6 +1,5 @@
 """Tests for finite category operations."""
 
-from copy import deepcopy
 from typing import TypedDict
 
 import pytest
@@ -134,44 +133,35 @@ def _parallel_arrow_category(count: int, label_width: int) -> FiniteCategory:
 
 
 class TestProfile:
-    def test_counts(self) -> None:
+    def test_interval_profile_and_serialized_verification(self) -> None:
         result = compute_category_profile(FiniteCategory.model_validate(CATEGORY))
-        assert result.num_objects == 2
-        assert result.num_morphisms == 3
-
-    def test_hom_sets_are_structural(self) -> None:
-        result = compute_category_profile(FiniteCategory.model_validate(CATEGORY))
-        assert set(result.hom_sets) == {("A", "A", 1), ("A", "B", 1), ("B", "B", 1)}
-
-    def test_endomorphisms(self) -> None:
-        result = compute_category_profile(FiniteCategory.model_validate(CATEGORY))
-        endo = dict(result.endomorphisms)
-        assert endo.get("A") == 1
-        assert endo.get("B") == 1
-
-    def test_identity_morphisms(self) -> None:
-        result = compute_category_profile(FiniteCategory.model_validate(CATEGORY))
-        ids = dict(result.identity_morphisms)
-        assert ids.get("A") == "id_A"
-        assert ids.get("B") == "id_B"
-
-    def test_serialized_profile_verifier_rejects_forged_count(self) -> None:
-        result = compute_category_profile(FiniteCategory.model_validate(CATEGORY))
+        assert (result.num_objects, result.num_morphisms) == (2, 3)
+        assert result.hom_sets == (("A", "A", 1), ("A", "B", 1), ("B", "B", 1))
+        assert result.endomorphisms == (("A", 1), ("B", 1))
+        assert result.identity_morphisms == (("A", "id_A"), ("B", "id_B"))
         restored = type(result).model_validate_json(result.model_dump_json())
 
         assert restored == result
         assert verify_category_profile(restored)
 
-        forged = deepcopy(restored.model_dump(mode="json"))
+        forged = restored.model_dump(mode="json")
         forged["hom_sets"][0][2] = 2
         decoded = type(result).model_validate(forged)
 
         assert not verify_category_profile(decoded)
 
+    def test_counts_distinguish_multiple_arrows_from_occupied_pairs(self) -> None:
+        loops = compute_category_profile(_cyclic_group_category(3))
+        assert loops.hom_sets == (("*", "*", 3),)
+        assert loops.endomorphisms == (("*", 3),)
+        parallel = compute_category_profile(_parallel_arrow_category(2, 3))
+        assert ("A0_", "B0_", 2) in parallel.hom_sets
+
     def test_empty_category_profile_round_trips(self) -> None:
         category = FiniteCategory(
             objects=(), morphisms=(), identities=(), composition=()
         )
+        assert category.objects == ()
         result = compute_category_profile(category)
         restored = type(result).model_validate_json(result.model_dump_json())
 
@@ -180,36 +170,32 @@ class TestProfile:
 
 
 class TestOpposite:
-    def test_reverses_morphisms(self) -> None:
-        result = compute_opposite_category(FiniteCategory.model_validate(CATEGORY))
+    def test_reverses_arrows_and_composition(self) -> None:
+        category = FiniteCategory.model_validate(CATEGORY)
+        result = compute_opposite_category(category)
+        assert result.objects == category.objects
+        assert len(result.morphisms) == 3
         morph_map = {m.morphism_id: m for m in result.morphisms}
         assert morph_map["f"].source == "B"
         assert morph_map["f"].target == "A"
         assert morph_map["id_A"].source == "A"
         assert morph_map["id_A"].target == "A"
 
-    def test_reverses_composition(self) -> None:
-        result = compute_opposite_category(FiniteCategory.model_validate(CATEGORY))
         comp = {(g, f): r for (g, f, r) in result.composition}
         # f∘f is not composable, but id_B∘f = f in the source becomes
         # f∘id_B = f in the opposite.
         assert comp[("f", "id_B")] == "f"
         assert comp[("id_A", "f")] == "f"
 
-    def test_opposite_is_a_valid_category(self) -> None:
-        result = compute_opposite_category(FiniteCategory.model_validate(CATEGORY))
-        # The opposite value must itself satisfy the category laws.
-        assert set(result.objects) == set(CATEGORY["objects"])
-        assert len(result.morphisms) == 3
+        assert compute_opposite_category(result) == category
+        profile = compute_category_profile(category)
+        opposite_profile = compute_category_profile(result)
+        assert {(t, s, count) for s, t, count in opposite_profile.hom_sets} == set(
+            profile.hom_sets
+        )
 
 
 class TestValidation:
-    def test_empty_category_is_a_valid_degenerate_value(self) -> None:
-        category = FiniteCategory(
-            objects=(), morphisms=(), identities=(), composition=()
-        )
-        assert category.objects == ()
-
     def test_extensional_row_order_is_canonicalized(self) -> None:
         shuffled = FiniteCategory.model_validate(
             {
@@ -464,14 +450,3 @@ def test_profile_verifier_propagates_operational_failure(
     monkeypatch.setattr(operations, "_require_category_laws", fail)
     with pytest.raises(RuntimeError, match="injected operational failure"):
         verify_category_profile(claim)
-
-
-def test_opposite_is_involutive_and_transposes_hom_sets() -> None:
-    category = FiniteCategory.model_validate(CATEGORY)
-    once = compute_opposite_category(category)
-    assert compute_opposite_category(once) == category
-    profile = compute_category_profile(category)
-    opposite_profile = compute_category_profile(once)
-    assert {
-        (target, source, count) for source, target, count in opposite_profile.hom_sets
-    } == set(profile.hom_sets)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from pydantic import ValidationError
 
@@ -9,14 +11,27 @@ from jacobian.catalog.catalog import Catalog
 from jacobian.dispatch import invoke_operation
 from jacobian.math.quantum import (
     CheckSpaceValue,
+    CSSCheckSpaceValue,
+    CSSDistanceResult,
+    CSSLogicalPauliFrame,
     ExactQubitPauli,
     LogicalPauliFrame,
     PhaseFreeQubitPauli,
     QubitRegister,
+    css_check_space,
     css_exact_distance,
     css_logical_pauli_frame,
+    stabilizer_error_equivalence,
+    stabilizer_syndrome,
 )
-from jacobian.math.quantum._models import ExactStabilizerGroup
+from jacobian.math.quantum._models import ExactStabilizerGroup, StabilizerCodeValue
+
+
+def _example(operation_id: str) -> dict[str, Any]:
+    catalog = Catalog.open()
+    operation = catalog.operation(operation_id)
+    assert operation is not None
+    return invoke_operation(operation_id, operation.examples[0].input, catalog).output
 
 
 def _pauli(
@@ -32,24 +47,10 @@ def _pauli(
 
 
 def test_catalog_example_serializes_into_existing_stabilizer_consumers() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-    from jacobian.math.quantum import (
-        PhaseFreeQubitPauli,
-        stabilizer_error_equivalence,
-        stabilizer_syndrome,
-    )
+    output = _example("quantum.stabilizer.css_check_space.compute")
+    assert output["witness"] is None
 
-    catalog = Catalog.open()
-    operation = catalog.operation("quantum.stabilizer.css_check_space.compute")
-    assert operation is not None
-    result = invoke_operation(
-        operation.operation_id, operation.examples[0].input, catalog
-    )
-    assert result.output["witness"] is None
-    from jacobian.math.quantum import CSSCheckSpaceValue
-
-    css_value = CSSCheckSpaceValue.model_validate(result.output["css_check_space"])
+    css_value = CSSCheckSpaceValue.model_validate(output["css_check_space"])
     check_space = CheckSpaceValue.model_validate(css_value.check_space.model_dump())
     error = PhaseFreeQubitPauli(
         register=check_space.qubit_register,
@@ -63,32 +64,13 @@ def test_catalog_example_serializes_into_existing_stabilizer_consumers() -> None
 
 
 def test_catalog_css_logical_frame_and_steane_parameter_fixture() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-    from jacobian.math.quantum import (
-        CSSCheckSpaceValue,
-        CSSLogicalPauliFrame,
-        css_check_space,
-    )
-
-    catalog = Catalog.open()
-    operation = catalog.operation("quantum.stabilizer.css_logical_frame.compute")
-    assert operation is not None
-    result = invoke_operation(
-        operation.operation_id, operation.examples[0].input, catalog
-    )
-    frame = CSSLogicalPauliFrame.model_validate(result.output)
+    output = _example("quantum.stabilizer.css_logical_frame.compute")
+    frame = CSSLogicalPauliFrame.model_validate(output)
     assert frame.logical_qubits == 2
-    distance_operation = catalog.operation("quantum.stabilizer.css_distance.compute")
-    assert distance_operation is not None
-    distance_result = invoke_operation(
-        distance_operation.operation_id,
-        distance_operation.examples[0].input,
-        catalog,
+    distance = CSSDistanceResult.model_validate(
+        _example("quantum.stabilizer.css_distance.compute")
     )
-    from jacobian.math.quantum import CSSDistanceResult
-
-    distance = CSSDistanceResult.model_validate(distance_result.output)
+    assert frame.css_check_space == distance.css_check_space
     assert distance.logical_qubits == 2
     assert distance.x_distance == distance.z_distance == 2
 
@@ -124,10 +106,7 @@ def test_catalog_css_logical_frame_and_steane_parameter_fixture() -> None:
     assert distance.x_representative.weight == distance.z_representative.weight == 3
 
 
-def test_exact_group_is_available_through_catalog_dispatch() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
+def test_dispatched_exact_group_supplies_the_negative_eigenspace() -> None:
     catalog = Catalog.open()
     operation_id = "quantum.stabilizer.exact_group.from_generators.compute"
     assert catalog.operation(operation_id) is not None
@@ -153,15 +132,19 @@ def test_exact_group_is_available_through_catalog_dispatch() -> None:
         _pauli(QubitRegister(qubit_ids=("q",)), (0,), (1,), 0),
     )
 
+    raw = invoke_operation(
+        "quantum.stabilizer.code.compute",
+        {"group": operation_result.output, "generator_eigenvalues": [-1]},
+        catalog,
+    )
+    value = StabilizerCodeValue.model_validate(raw.output)
+    assert value.logical_qubits == 0
+    assert value.group.generators == (_pauli(result.register, (0,), (1,), 2),)
+
 
 def test_catalog_publishes_generic_mixed_pauli_logical_frame() -> None:
-    catalog = Catalog.open()
-    operation = catalog.operation("quantum.stabilizer.logical_frame.compute")
-    assert operation is not None
-    result = invoke_operation(
-        operation.operation_id, operation.examples[0].input, catalog
-    )
-    frame = LogicalPauliFrame.model_validate(result.output)
+    output = _example("quantum.stabilizer.logical_frame.compute")
+    frame = LogicalPauliFrame.model_validate(output)
     assert frame.logical_qubits == 1
     assert frame.x_logical_basis[0].qubit_register == frame.check_space.qubit_register
     assert frame.z_logical_basis[0].qubit_register == frame.check_space.qubit_register
@@ -182,9 +165,6 @@ def test_catalog_publishes_generic_mixed_pauli_logical_frame() -> None:
 
 
 def test_label_conversion_catalog_round_trip_preserves_y_scalar() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
     catalog = Catalog.open()
     from_labels = catalog.operation("quantum.pauli.qubit.from_labels.compute")
     to_labels = catalog.operation("quantum.pauli.qubit.to_labels.compute")
@@ -194,6 +174,10 @@ def test_label_conversion_catalog_round_trip_preserves_y_scalar() -> None:
         {"register": {"qubit_ids": ["a", "b"]}, "labels": ["Y", "Z"], "phase": 2},
         catalog,
     )
+    # Y = iXZ, so the encoded exponent of i in -YZ is three.
+    assert ExactQubitPauli.model_validate(constructed.output["pauli"]) == _pauli(
+        QubitRegister(qubit_ids=("a", "b")), (1, 0), (1, 1), 3
+    )
     decoded = invoke_operation(
         to_labels.operation_id, {"pauli": constructed.output["pauli"]}, catalog
     ).output
@@ -201,50 +185,13 @@ def test_label_conversion_catalog_round_trip_preserves_y_scalar() -> None:
     assert decoded["phase"] == 2
 
 
-def test_code_value_is_published_and_roundtrips_through_catalog() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
-    catalog = Catalog.open()
-    operation_id = "quantum.stabilizer.code.compute"
-    assert catalog.operation(operation_id) is not None
-    raw = invoke_operation(
-        operation_id,
-        {
-            "group": {
-                "register": {"qubit_ids": ["q"]},
-                "generators": [
-                    {
-                        "phase_free": {
-                            "register": {"qubit_ids": ["q"]},
-                            "x_bits": [0],
-                            "z_bits": [1],
-                        },
-                        "phase": 0,
-                    }
-                ],
-            },
-            "generator_eigenvalues": [-1],
-        },
-        catalog,
-    )
-    from jacobian.math.quantum._models import StabilizerCodeValue
-
-    value = StabilizerCodeValue.model_validate(raw.output)
-    assert value.logical_qubits == 0
-    assert value.group.generators[0].phase == 2
-
-
 def test_catalog_example_runs_and_returns_source_bound_result() -> None:
-    from jacobian.catalog.catalog import Catalog
-    from jacobian.dispatch import invoke_operation
-
-    catalog = Catalog.open()
-    operation = catalog.operation("quantum.stabilizer.distance.compute")
-    assert operation is not None
-    output = invoke_operation(
-        operation.operation_id, operation.examples[0].input, catalog
-    ).output
+    output = _example("quantum.stabilizer.distance.compute")
     assert output["logical_qubits"] == 1
     assert output["distance"] == 1
     assert output["representative"]["register"] == output["check_space"]["register"]
+
+    # For the YI check, any weight-one logical acts on the second qubit.
+    representative = output["representative"]
+    assert representative["x_bits"][0] == representative["z_bits"][0] == 0
+    assert representative["x_bits"][1] or representative["z_bits"][1]

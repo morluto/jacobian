@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 from fractions import Fraction
-from typing import Any
 
 import pytest
+from tests.math.free_algebras._polynomials import coefficient_map as _coordinates
 from tests.math.free_algebras._polynomials import polynomial as _polynomial
 from tests.math.free_algebras._polynomials import two_sided_ideal as _ideal
 
@@ -15,33 +15,10 @@ from jacobian.catalog.models import (
     OperationResourceAdmissionError,
 )
 from jacobian.math.free_algebras import (
-    FreeAlgebraPolynomial,
     TruncatedFreeAlgebraQuotient,
+    operations,
     truncated_quotient_algebra,
 )
-
-
-def _coordinates(value: FreeAlgebraPolynomial) -> dict[tuple[str, ...], Fraction]:
-    return {term.word: term.coefficient.as_fraction() for term in value.terms}
-
-
-def _multiply_coordinates(
-    algebra: TruncatedFreeAlgebraQuotient,
-    left: dict[tuple[str, ...], Fraction],
-    right: dict[tuple[str, ...], Fraction],
-) -> dict[tuple[str, ...], Fraction]:
-    positions = {word: index for index, word in enumerate(algebra.basis_words)}
-    result: dict[tuple[str, ...], Fraction] = {}
-    for left_word, left_coefficient in left.items():
-        for right_word, right_coefficient in right.items():
-            value = algebra.multiplication[positions[left_word]][positions[right_word]]
-            for term in value.terms:
-                result[term.word] = result.get(term.word, Fraction(0)) + (
-                    left_coefficient
-                    * right_coefficient
-                    * term.coefficient.as_fraction()
-                )
-    return {word: coefficient for word, coefficient in result.items() if coefficient}
 
 
 def test_commutator_quotient_is_a_truncated_commutative_polynomial_algebra() -> None:
@@ -57,43 +34,12 @@ def test_commutator_quotient_is_a_truncated_commutative_polynomial_algebra() -> 
     assert algebra.basis_words == expected_basis
     assert algebra.unit == _polynomial(alphabet, {(): 1})
 
-    positions = {word: index for index, word in enumerate(algebra.basis_words)}
-    for left in algebra.basis_words:
-        for right in algebra.basis_words:
-            product = algebra.multiplication[positions[left]][positions[right]]
-            if len(left) + len(right) > 3:
-                assert not product.terms
-            else:
-                expected = ("x",) * (left.count("x") + right.count("x")) + ("y",) * (
-                    left.count("y") + right.count("y")
-                )
-                assert _coordinates(product) == {expected: Fraction(1)}
-
-    for left in algebra.basis_words:
-        left_coordinates = {left: Fraction(1)}
-        assert (
-            _multiply_coordinates(algebra, _coordinates(algebra.unit), left_coordinates)
-            == left_coordinates
-        )
-        for middle in algebra.basis_words:
-            middle_coordinates = {middle: Fraction(1)}
-            for right in algebra.basis_words:
-                right_coordinates = {right: Fraction(1)}
-                left_associated = _multiply_coordinates(
-                    algebra,
-                    _multiply_coordinates(
-                        algebra, left_coordinates, middle_coordinates
-                    ),
-                    right_coordinates,
-                )
-                right_associated = _multiply_coordinates(
-                    algebra,
-                    left_coordinates,
-                    _multiply_coordinates(
-                        algebra, middle_coordinates, right_coordinates
-                    ),
-                )
-                assert left_associated == right_associated
+    # The full table fixes both unit actions and every iterated product.
+    zero = _polynomial(alphabet, {})
+    for left, row in zip(expected_basis, algebra.multiplication, strict=True):
+        for right, cell in zip(expected_basis, row, strict=True):
+            word = tuple(sorted(left + right))
+            assert cell == (zero if len(word) > 3 else _polynomial(alphabet, {word: 1}))
 
     restored = type(algebra).model_validate_json(algebra.model_dump_json())
     assert restored == algebra
@@ -160,15 +106,22 @@ def test_nonhomogeneous_ideal_is_rejected() -> None:
     )
 
 
+@pytest.fixture
+def block_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_table(*args: object, **kwargs: object) -> None:
+        raise AssertionError("table construction began before admission")
+
+    monkeypatch.setattr(operations, "_truncated_multiplication_table", no_table)
+
+
+@pytest.mark.usefixtures("block_table")
 def test_output_cell_bound_precedes_multiplication_table_construction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import jacobian.math.free_algebras.operations as operations
+    def no_encoding(*args: object, **kwargs: object) -> None:
+        raise AssertionError("output encoded before admission")
 
-    def no_table(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("multiplication table construction began before admission")
-
-    monkeypatch.setattr(operations, "_encode", no_table)
+    monkeypatch.setattr(operations, "_encode", no_encoding)
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         truncated_quotient_algebra(_ideal(("x",), ()), 32)
     assert exc_info.value.errors()[0]["type"] == (
@@ -176,15 +129,8 @@ def test_output_cell_bound_precedes_multiplication_table_construction(
     )
 
 
-def test_table_term_bound_precedes_multiplication_table_construction(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import jacobian.math.free_algebras.operations as operations
-
-    def no_table(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("multiplication table construction began before admission")
-
-    monkeypatch.setattr(operations, "_truncated_multiplication_table", no_table)
+@pytest.mark.usefixtures("block_table")
+def test_table_term_bound_precedes_multiplication_table_construction() -> None:
     monomial = _polynomial(("x", "y"), {("x", "x", "x"): 1})
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         truncated_quotient_algebra(_ideal(("x", "y"), (monomial,)), 6)
@@ -193,44 +139,17 @@ def test_table_term_bound_precedes_multiplication_table_construction(
     )
 
 
-def test_chained_reduction_coefficient_growth_is_admitted_before_table(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.usefixtures("block_table")
+@pytest.mark.parametrize(
+    ("leading", "tail"),
+    [(1, -(10**16)), (Fraction(1, 10**8), -(10**8))],
+    ids=["large-tail", "large-ratio"],
+)
+def test_chained_reduction_growth_precedes_table(
+    leading: int | Fraction, tail: int
 ) -> None:
-    import jacobian.math.free_algebras.operations as operations
-
     alphabet = ("x", "y")
-    relation = _polynomial(alphabet, {("y", "x"): 1, ("x", "y"): -(10**16)})
-
-    def no_table(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("table construction began before coefficient admission")
-
-    monkeypatch.setattr(operations, "_truncated_multiplication_table", no_table)
-    with pytest.raises(OperationResourceAdmissionError) as exc_info:
-        truncated_quotient_algebra(_ideal(alphabet, (relation,)), 4)
-    assert (
-        exc_info.value.errors()[0]["type"]
-        == "free_algebra.gs_coefficient_growth_budget"
-    )
-
-
-def test_reducer_coefficient_ratio_is_admitted_before_table(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import jacobian.math.free_algebras.operations as operations
-
-    alphabet = ("x", "y")
-    # Each crossing multiplies the coefficient by the 16-digit ratio between
-    # the 10^8 tail and the 1/10^8 leading coefficient, even though every
-    # individual component is only 9 digits wide.
-    relation = _polynomial(
-        alphabet,
-        {("y", "x"): Fraction(1, 10**8), ("x", "y"): -(10**8)},
-    )
-
-    def no_table(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("table construction began before coefficient admission")
-
-    monkeypatch.setattr(operations, "_truncated_multiplication_table", no_table)
+    relation = _polynomial(alphabet, {("y", "x"): leading, ("x", "y"): tail})
     with pytest.raises(OperationResourceAdmissionError) as exc_info:
         truncated_quotient_algebra(_ideal(alphabet, (relation,)), 4)
     assert (
@@ -252,3 +171,5 @@ def test_admitted_reducer_ratio_still_builds_the_table() -> None:
 
     product = algebra.multiplication[positions[("y",)]][positions[("x",)]]
     assert _coordinates(product) == {("x", "y"): Fraction(4)}
+    twice = algebra.multiplication[positions[("y",)]][positions[("x", "x")]]
+    assert _coordinates(twice) == {("x", "x", "y"): Fraction(16)}

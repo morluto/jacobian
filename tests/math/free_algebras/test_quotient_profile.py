@@ -8,6 +8,7 @@ import pytest
 from tests.math.free_algebras._polynomials import polynomial as _poly
 from tests.math.free_algebras._polynomials import two_sided_ideal as _ideal
 
+from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.free_algebras._models import (
     FreeAlgebraQuotientProfileRequest,
@@ -16,12 +17,6 @@ from jacobian.math.free_algebras._tools import TOOLS
 from jacobian.math.free_algebras.operations import quotient_normal_word_profile
 
 OPERATION_ID = "free_algebra.two_sided_quotient.normal_word_profile.compute"
-
-
-def _words_of_degree(
-    alphabet: tuple[str, ...], degree: int
-) -> tuple[tuple[str, ...], ...]:
-    return tuple(product(alphabet, repeat=degree))
 
 
 def test_commutator_quotient_matches_independent_hand_normal_word_oracle() -> None:
@@ -51,9 +46,7 @@ def test_profile_covers_zero_and_finite_dimensional_quotients() -> None:
     assert free.hilbert_function == (1, 2, 4, 8)
     assert tuple(
         word for component in free.components for word in component.normal_words
-    ) == tuple(
-        word for degree in range(4) for word in _words_of_degree(alphabet, degree)
-    )
+    ) == tuple(word for degree in range(4) for word in product(alphabet, repeat=degree))
 
     variables = _ideal(
         alphabet,
@@ -86,12 +79,9 @@ def test_word_search_is_admitted_before_completion() -> None:
 
 def test_profile_operation_is_published() -> None:
     operation = next(tool for tool in TOOLS if tool.operation_id == OPERATION_ID)
-    assert len(operation.examples) == 1
-    alphabet = ("x", "y")
-    commutator = _poly(alphabet, {("x", "y"): 1, ("y", "x"): -1})
     assert operation.request_type is FreeAlgebraQuotientProfileRequest
-    request = FreeAlgebraQuotientProfileRequest(
-        ideal=_ideal(alphabet, (commutator,)), degree=3
+    request = operation.request_type.model_validate_json(
+        encode_strict_json(operation.examples[0].input), strict=True
     )
     result = operation.run(request)
     assert result.hilbert_function == (1, 2, 3, 4)

@@ -255,12 +255,12 @@ def _first_order_product(
     left: DifferentialOreOperator, right: DifferentialOreOperator, variable: Any
 ) -> dict[int, Any]:
     """Apply the Weyl rule to two operators of order at most one."""
-    from sympy import cancel
+    from sympy import Integer, cancel
 
     p = _as_sympy(left, (variable,))
     q = _as_sympy(right, (variable,))
-    p0, p1 = p.get(0, 0), p.get(1, 0)
-    q0, q1 = q.get(0, 0), q.get(1, 0)
+    p0, p1 = p.get(0, Integer(0)), p.get(1, Integer(0))
+    q0, q1 = q.get(0, Integer(0)), q.get(1, Integer(0))
     return {
         0: cancel(p1 * q0.diff(variable) + p0 * q0),
         1: cancel(p1 * q1.diff(variable) + p1 * q0 + p0 * q1),
@@ -287,14 +287,14 @@ def differential_first_order_lclm(
     _admit_operator(canonical_right, "right")
     _preflight(canonical_left, canonical_right)
 
-    from sympy import cancel
+    from sympy import Integer, cancel
 
     x = symbols_for_variables(("x",))[0]
     left_coefficients = _as_sympy(canonical_left, (x,))
     right_coefficients = _as_sympy(canonical_right, (x,))
-    a0 = left_coefficients.get(0, 0)
+    a0 = left_coefficients.get(0, Integer(0))
     a1 = left_coefficients[1]
-    b0 = right_coefficients.get(0, 0)
+    b0 = right_coefficients.get(0, Integer(0))
     b1 = right_coefficients[1]
     delta = cancel(a0 * b1 - a1 * b0)
 

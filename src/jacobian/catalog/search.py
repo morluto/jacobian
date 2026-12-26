@@ -199,9 +199,13 @@ def _match_corpus(
         contract_phrases,
         authored_phrases,
     ) in corpus.entries:
+        authored_match = authored_query in authored_phrases
+        # Phrase bonuses require a positive lexical score. Only an exact
+        # authored alias (including a symbol with no tokens) can bypass it.
+        if not authored_match and all(map(need_terms.isdisjoint, fields)):
+            continue
         if not _explicit_domain_matches(request.need, need_terms, fields, descriptor):
             continue
-        authored_match = authored_query in authored_phrases
         score = need_relevance(
             fields,
             need_terms,

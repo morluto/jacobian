@@ -6,7 +6,6 @@ import inspect
 
 from jacobian.math.combinatorics.matroids import oriented as oriented_matroids
 from jacobian.math.combinatorics.matroids.oriented import (
-    BracketPolynomial,
     bracket_syzygy_residual,
     grassmann_pluecker_relation,
 )
@@ -25,6 +24,7 @@ def test_public_api_exports_bracket_operations_and_values() -> None:
         "ordered_bracket",
         "verify_chirotope_check",
     ]
+    assert all(hasattr(oriented_matroids, name) for name in oriented_matroids.__all__)
 
 
 def test_native_signatures_are_not_wire_request_models() -> None:
@@ -38,9 +38,7 @@ def test_native_signatures_are_not_wire_request_models() -> None:
 
 def test_native_pluecker_and_syzygy_compose_without_private_imports() -> None:
     relation = grassmann_pluecker_relation(6, (0, 1, 2, 3, 4, 5), "FOUR_TERM")
-    residual = bracket_syzygy_residual(
-        BracketPolynomial(ground_size=6, terms=()),
-        (),
-    )
-    assert relation.polynomial.ground_size == 6
-    assert residual.terms == ()
+    residual = bracket_syzygy_residual(relation.polynomial, ())
+    assert residual == relation.polynomial
+    assert residual.ground_size == 6
+    assert len(residual.terms) == 4

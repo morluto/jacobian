@@ -1,38 +1,20 @@
-"""Public native values for function-field operations."""
+"""Native place and divisor values retain their canonical identities."""
+
+from jacobian.math import function_fields
+from jacobian.math.function_fields import _models, operations
 
 
 def test_divisor_and_place_values_are_public_canonical_types() -> None:
-    from jacobian.math.function_fields import (
-        FunctionFieldDivisor,
-        FunctionFieldDivisorTerm,
-        FunctionFieldPlace,
-    )
-    from jacobian.math.function_fields._models import (
-        FunctionFieldDivisor as CanonicalDivisor,
-    )
-    from jacobian.math.function_fields._models import (
-        FunctionFieldDivisorTerm as CanonicalTerm,
-    )
-    from jacobian.math.function_fields._models import (
-        FunctionFieldPlace as CanonicalPlace,
-    )
-
-    assert FunctionFieldDivisor is CanonicalDivisor
-    assert FunctionFieldDivisorTerm is CanonicalTerm
-    assert FunctionFieldPlace is CanonicalPlace
+    assert function_fields.FunctionFieldDivisor is _models.FunctionFieldDivisor
+    assert function_fields.FunctionFieldDivisorTerm is _models.FunctionFieldDivisorTerm
+    assert function_fields.FunctionFieldPlace is _models.FunctionFieldPlace
 
 
 def test_residue_operation_and_result_are_public() -> None:
-    from jacobian.math.function_fields import (
-        FunctionFieldResidueResult,
-        function_field_place_residue,
+    assert (
+        function_fields.FunctionFieldResidueResult is _models.FunctionFieldResidueResult
     )
-    from jacobian.math.function_fields._models import (
-        FunctionFieldResidueResult as CanonicalResult,
+    assert (
+        function_fields.function_field_place_residue
+        is operations.function_field_place_residue
     )
-    from jacobian.math.function_fields.operations import (
-        function_field_place_residue as canonical_residue,
-    )
-
-    assert FunctionFieldResidueResult is CanonicalResult
-    assert function_field_place_residue is canonical_residue

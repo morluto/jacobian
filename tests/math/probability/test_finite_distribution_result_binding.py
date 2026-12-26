@@ -43,16 +43,12 @@ def _distribution() -> FiniteRationalDistribution:
 def test_raw_moment_producer_satisfies_its_contribution_identity() -> None:
     source = _distribution()
     result = raw_moment(source.atoms, 2)
-    assert all(
-        item.powered_value.as_fraction() == item.value.as_fraction() ** result.order
-        and item.contribution.as_fraction()
-        == item.probability.as_fraction() * item.powered_value.as_fraction()
-        for item in result.contributions
-    )
-    assert result.moment.as_fraction() == sum(
-        (item.contribution.as_fraction() for item in result.contributions),
-        start=0,
-    )
+    assert result.order == 2
+    assert result.moment == _q(8, 3)
+    assert [
+        (r.value, r.probability, r.powered_value, r.contribution)
+        for r in result.contributions
+    ] == [(_q(0), _q(1, 3), _q(0), _q(0)), (_q(2), _q(2, 3), _q(4), _q(8, 3))]
 
 
 def test_raw_moment_accepts_low_order_two_hundred_digit_probabilities() -> None:
@@ -72,17 +68,16 @@ def test_raw_moment_accepts_low_order_two_hundred_digit_probabilities() -> None:
 
 def test_condition_producer_binds_distribution_to_contributions() -> None:
     source = _distribution()
-    result = condition(source, (_q(0), _q(2)))
-    event_probability = result.event_probability.as_fraction()
-    assert all(
-        item.conditioned_probability.as_fraction()
-        == item.source_probability.as_fraction() / event_probability
-        for item in result.contributions
+    result = condition(source, (_q(2),))
+    assert result.event_probability == _q(2, 3)
+    assert result.distribution.atoms == (
+        FiniteDistributionAtom(value=_q(2), probability=_q(1)),
     )
-    assert tuple(
-        (atom.value, atom.probability) for atom in result.distribution.atoms
-    ) == tuple(
-        (item.value, item.conditioned_probability) for item in result.contributions
+    (row,) = result.contributions
+    assert (row.value, row.source_probability, row.conditioned_probability) == (
+        _q(2),
+        _q(2, 3),
+        _q(1),
     )
 
 
@@ -95,14 +90,13 @@ def test_pushforward_producer_aggregates_its_contributions() -> None:
             FinitePushforwardMapEntry(source=_q(2), target=_q(1)),
         ),
     )
-    expected: dict[Fraction, Fraction] = {}
-    for item in result.contributions:
-        target = item.target.as_fraction()
-        expected[target] = expected.get(target, 0) + item.probability.as_fraction()
-    assert {
-        atom.value.as_fraction(): atom.probability.as_fraction()
-        for atom in result.distribution.atoms
-    } == expected
+    assert [(r.source, r.target, r.probability) for r in result.contributions] == [
+        (_q(0), _q(1), _q(1, 3)),
+        (_q(2), _q(1), _q(2, 3)),
+    ]
+    assert result.distribution.atoms == (
+        FiniteDistributionAtom(value=_q(1), probability=_q(1)),
+    )
 
 
 def test_convolution_support_collisions_at_the_output_boundary() -> None:

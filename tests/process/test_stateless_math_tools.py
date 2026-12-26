@@ -6,23 +6,15 @@ import subprocess
 from pathlib import Path
 
 
-def test_process_runs_matrix_determinant_with_no_state_dir(tmp_path: Path) -> None:
+def test_matrix_determinant_leaves_working_directory_empty(tmp_path: Path) -> None:
     payload = {
         "matrix": {
             "domain": "QQ",
             "entries": [
-                [
-                    {"num": "1", "den": "1"},
-                    {"num": "2", "den": "1"},
-                ],
-                [
-                    {"num": "3", "den": "1"},
-                    {"num": "4", "den": "1"},
-                ],
+                [{"num": str(n), "den": "1"} for n in row] for row in ((1, 2), (3, 4))
             ],
         }
     }
-    missing = tmp_path / "no-state"
     jacobian = shutil.which("jacobian")
     assert jacobian is not None
     completed = subprocess.run(
@@ -42,4 +34,4 @@ def test_process_runs_matrix_determinant_with_no_state_dir(tmp_path: Path) -> No
     assert completed.returncode == 0, completed.stderr
     response = json.loads(completed.stdout)
     assert response["output"]["determinant"] == {"num": "-2", "den": "1"}
-    assert not missing.exists()
+    assert not list(tmp_path.iterdir())

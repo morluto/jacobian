@@ -31,28 +31,26 @@ def test_version_diagnostic_runs_bounded_executable(
     output: str,
     expected: str,
 ) -> None:
-    executable = tmp_path / "backend"
+    executable = tmp_path / ("Singular" if backend == "singular" else "qepcad")
     executable.write_text(f"#!{sys.executable}\nprint({output!r})\n")
     executable.chmod(0o755)
     support = tmp_path / "support"
     support.mkdir()
     (support / "default.qepcadrc").write_text("")
     monkeypatch.setenv("QEPCAD_ROOT", str(support))
-    monkeypatch.setattr(shutil, "which", lambda command: str(executable))
+    monkeypatch.setenv("PATH", str(tmp_path))
     assert check_backend(backend).status == expected
+    executable.unlink()
+    assert check_backend(backend).status == "MISSING"
 
 
 @pytest.mark.parametrize("backend", ["singular", "qepcad"])
-def test_installed_supported_backend_can_be_checked(backend: BackendName) -> None:
+def test_installed_supported_backend_tracks_path(
+    backend: BackendName, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     if shutil.which("Singular" if backend == "singular" else "qepcad") is None:
         pytest.skip("optional native executable is not installed")
     result = check_backend(backend)
     assert result.status == "AVAILABLE", result
-
-
-def test_availability_is_not_cached(monkeypatch: pytest.MonkeyPatch) -> None:
-    if shutil.which("Singular") is None:
-        pytest.skip("optional native executable is not installed")
-    assert check_backend("singular").status == "AVAILABLE"
-    monkeypatch.setattr(shutil, "which", lambda command: None)
-    assert check_backend("singular").status == "MISSING"
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert check_backend(backend).status == "MISSING"

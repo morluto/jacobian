@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -11,6 +10,7 @@ from tests.error_assertions import error_code
 
 from jacobian.canonical import encode_strict_json
 from jacobian.catalog.models import OperationDomainValidationError
+from jacobian.math.cluster_algebras import g_vectors, mutate_seed, verify_g_vectors
 from jacobian.math.cluster_algebras._models import (
     ExchangeMatrix,
     GVectorRequest,
@@ -18,22 +18,7 @@ from jacobian.math.cluster_algebras._models import (
     SeedMutationRequest,
     SeedMutationResult,
 )
-from jacobian.math.cluster_algebras.operations import (
-    g_vectors,
-    mutate_seed,
-)
-from jacobian.math.cluster_algebras.operations import (
-    mutate_seed as native_mutate_seed,
-)
-from jacobian.math.matrices.values import IntegerMatrix
-
-
-def compute_seed_mutation(request: SeedMutationRequest) -> SeedMutationResult:
-    return mutate_seed(request.exchange_matrix, request.mutation_index)
-
-
-def compute_g_vectors(request: GVectorRequest) -> GVectorResult:
-    return g_vectors(request.exchange_matrix)
+from jacobian.math.cluster_algebras._tools import _run_g_vectors, _run_seed_mutation
 
 
 def em(
@@ -52,41 +37,21 @@ def em(
 class TestSeedMutation:
     """Test cluster seed mutation."""
 
-    def test_a2_mutation_at_0(self) -> None:
-        """Mutate the A2 seed at index 0."""
+    @pytest.mark.parametrize("index", [0, 1])
+    def test_a2_mutation_reverses_the_arrow_and_is_involutive(self, index: int) -> None:
         b = em(2, ((0, 1), (-1, 0)), (1, 1))
-        result = compute_seed_mutation(
-            SeedMutationRequest(exchange_matrix=b, mutation_index=0)
+        result = _run_seed_mutation(
+            SeedMutationRequest(exchange_matrix=b, mutation_index=index)
         )
-        assert result.exchange_matrix.entries[0][1] == -1
-        assert result.exchange_matrix.entries[1][0] == 1
-
-    def test_a2_mutation_at_1(self) -> None:
-        """Mutate the A2 seed at index 1."""
-        b = em(2, ((0, 1), (-1, 0)), (1, 1))
-        result = compute_seed_mutation(
-            SeedMutationRequest(exchange_matrix=b, mutation_index=1)
-        )
-        assert result.exchange_matrix.entries[0][1] == -1
-        assert result.exchange_matrix.entries[1][0] == 1
-
-    def test_mutation_involutive(self) -> None:
-        """Double mutation at the same index returns to the original."""
-        b = em(2, ((0, 1), (-1, 0)), (1, 1))
-        result1 = compute_seed_mutation(
-            SeedMutationRequest(exchange_matrix=b, mutation_index=0)
-        )
-        result2 = compute_seed_mutation(
-            SeedMutationRequest(
-                exchange_matrix=result1.exchange_matrix, mutation_index=0
-            )
-        )
-        assert result2.exchange_matrix.entries == b.entries
+        assert result.source_exchange_matrix == b
+        assert result.mutation_index == index
+        assert result.exchange_matrix.entries == ((0, -1), (1, 0))
+        assert mutate_seed(result.exchange_matrix, index).exchange_matrix == b
 
     def test_mutation_matches_hand_fomin_zelevinsky_update(self) -> None:
         """An off-axis entry gains exactly the positive product term."""
         b = em(3, ((0, 2, -1), (-2, 0, 3), (1, -3, 0)), (1, 1, 1))
-        result = compute_seed_mutation(
+        result = _run_seed_mutation(
             SeedMutationRequest(exchange_matrix=b, mutation_index=1)
         )
         assert result.exchange_matrix.entries == (
@@ -106,20 +71,17 @@ class TestSeedMutation:
             ),
             (1, 1, 1),
         )
-        result = compute_seed_mutation(
+        result = _run_seed_mutation(
             SeedMutationRequest(exchange_matrix=b, mutation_index=1)
         )
-        # The mutated matrix should still be skew-symmetric
-        new = result.exchange_matrix.entries
-        for i in range(3):
-            assert new[i][i] == 0
+        assert result.exchange_matrix.entries == ((0, -1, 0), (1, 0, 0), (0, 0, 0))
 
     def test_invalid_mutation_index(self) -> None:
         """Mutation index out of range should fail."""
         b = em(2, ((0, 1), (-1, 0)), (1, 1))
         request = SeedMutationRequest(exchange_matrix=b, mutation_index=2)
         with pytest.raises(OperationDomainValidationError) as caught:
-            compute_seed_mutation(request)
+            _run_seed_mutation(request)
         assert caught.value.errors()[0]["loc"] == ("mutation_index",)
         assert caught.value.errors()[0]["type"] == "cluster_algebra.mutation_index"
 
@@ -127,30 +89,24 @@ class TestSeedMutation:
         """A non-skew-symmetrizable matrix should fail."""
         matrix = em(2, ((0, 1), (1, 0)), (1, 1))
         with pytest.raises(OperationDomainValidationError) as exc_info:
-            compute_seed_mutation(
+            _run_seed_mutation(
                 SeedMutationRequest(exchange_matrix=matrix, mutation_index=0)
             )
         assert (
             exc_info.value.errors()[0]["type"] == "cluster_algebra.skew_symmetrizable"
         )
 
-    def test_zero_symmetrizer_rejected(self) -> None:
-        """A symmetrizer with a zero entry is not an exchange matrix."""
-        with pytest.raises(ValueError) as exc_info:
-            em(2, ((0, 1), (-1, 0)), (0, 2))
-        assert error_code(exc_info.value) == "cluster_algebra.symmetrizer_positive"
-
-    def test_negative_symmetrizer_rejected(self) -> None:
-        """A symmetrizer with a negative entry is rejected."""
-        with pytest.raises(ValueError) as exc_info:
-            em(2, ((0, 1), (-1, 0)), (1, -1))
+    @pytest.mark.parametrize("weights", [(0, 2), (1, -1)])
+    def test_nonpositive_symmetrizer_rejected(self, weights: tuple[int, int]) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            em(2, ((0, 1), (-1, 0)), weights)
         assert error_code(exc_info.value) == "cluster_algebra.symmetrizer_positive"
 
 
 def test_native_surface_accepts_exchange_matrix_value() -> None:
     matrix = em(2, ((0, 1), (-1, 0)), (1, 1))
 
-    assert native_mutate_seed(matrix, 0).exchange_matrix.entries == (
+    assert mutate_seed(matrix, 0).exchange_matrix.entries == (
         (0, -1),
         (1, 0),
     )
@@ -172,14 +128,14 @@ class TestCoefficientBounds:
             ),
             (1, 1, 1),
         )
-        result = compute_seed_mutation(
+        result = _run_seed_mutation(
             SeedMutationRequest(exchange_matrix=b, mutation_index=1)
         )
         assert abs(result.exchange_matrix.entries[0][2]) == edge * edge
         composed = SeedMutationRequest(
             exchange_matrix=result.exchange_matrix, mutation_index=1
         )
-        assert compute_seed_mutation(composed).exchange_matrix.entries == b.entries
+        assert _run_seed_mutation(composed).exchange_matrix.entries == b.entries
 
     def test_involutive_mutation_near_ceiling_admitted(self) -> None:
         # b01=10**64, b12=6*10**64, b02=10**128 mutates to b'02=7*10**128;
@@ -195,11 +151,11 @@ class TestCoefficientBounds:
             ),
             (1, 1, 1),
         )
-        once = compute_seed_mutation(
+        once = _run_seed_mutation(
             SeedMutationRequest(exchange_matrix=b, mutation_index=1)
         )
         assert once.exchange_matrix.entries[0][2] == 7 * 10**128
-        involuted = compute_seed_mutation(
+        involuted = _run_seed_mutation(
             SeedMutationRequest(exchange_matrix=once.exchange_matrix, mutation_index=1)
         )
         assert involuted.exchange_matrix.entries == b.entries
@@ -217,14 +173,14 @@ class TestCoefficientBounds:
         )
         request = SeedMutationRequest(exchange_matrix=b, mutation_index=1)
         with pytest.raises(OperationDomainValidationError) as caught:
-            compute_seed_mutation(request)
+            _run_seed_mutation(request)
         assert caught.value.errors()[0]["loc"] == ("exchange_matrix",)
         assert caught.value.errors()[0]["type"] == "cluster_algebra.mutation_bounded"
 
     def test_request_accepts_large_entries_under_negation_only_mutation(self) -> None:
         edge = 10**129 - 1
         b = em(2, ((0, edge), (-edge, 0)), (1, 1))
-        result = compute_seed_mutation(
+        result = _run_seed_mutation(
             SeedMutationRequest(exchange_matrix=b, mutation_index=0)
         )
         assert result.exchange_matrix.entries == ((0, -edge), (edge, 0))
@@ -242,7 +198,7 @@ class TestCoefficientBounds:
             ),
             (1, 1, 1),
         )
-        result = compute_seed_mutation(
+        result = _run_seed_mutation(
             SeedMutationRequest(exchange_matrix=b, mutation_index=1)
         )
         mutated = result.exchange_matrix.entries[0][2]
@@ -272,7 +228,7 @@ class TestCoefficientBounds:
         # rank cap: 289 trivial updates returning a small exact matrix.
         n = 17
         b = em(n, tuple((0,) * n for _ in range(n)), (1,) * n)
-        result = compute_seed_mutation(
+        result = _run_seed_mutation(
             SeedMutationRequest(exchange_matrix=b, mutation_index=0)
         )
         assert result.exchange_matrix.entries == tuple((0,) * n for _ in range(n))
@@ -289,7 +245,7 @@ class TestCoefficientBounds:
             ((0, 10**64 + 1), (-(10**64 + 1), 0)),
             (1, 1),
         )
-        result = compute_g_vectors(GVectorRequest(exchange_matrix=b))
+        result = _run_g_vectors(GVectorRequest(exchange_matrix=b))
         assert result.g_matrix == ((1, 0), (0, 1))
 
 
@@ -306,7 +262,7 @@ class TestGVectorBinding:
             ),
             (1, 1, 1),
         )
-        result = compute_g_vectors(GVectorRequest(exchange_matrix=b))
+        result = _run_g_vectors(GVectorRequest(exchange_matrix=b))
         assert result.exchange_matrix == b
         assert result.g_matrix == ((1, 0, 0), (0, 1, 0), (0, 0, 1))
         assert result.convention == "FOMIN_ZELEVINSKY"
@@ -314,42 +270,23 @@ class TestGVectorBinding:
 
     def test_result_rejects_dimension_mismatch(self) -> None:
         b = em(2, ((0, 1), (-1, 0)), (1, 1))
+        wrong_size = g_vectors(em(3, ((0, 0, 0),) * 3, (1, 1, 1))).g_matrix
         with pytest.raises(ValidationError) as exc_info:
-            GVectorResult(
-                exchange_matrix=b,
-                g_matrix=cast(
-                    IntegerMatrix,
-                    {"entries": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]},
-                ),
-                convention="FOMIN_ZELEVINSKY",
-            )
+            GVectorResult(exchange_matrix=b, g_matrix=wrong_size)
         assert exc_info.value.errors()[0]["type"] == "cluster_algebra.g_matrix_shape"
 
     def test_result_rejects_arbitrary_convention(self) -> None:
         b = em(2, ((0, 1), (-1, 0)), (1, 1))
-        with pytest.raises(ValidationError):
-            GVectorResult.model_validate(
-                {
-                    "exchange_matrix": b,
-                    "g_matrix": ((1, 0), (0, 1)),
-                    "convention": "anything",
-                }
-            )
+        claim = g_vectors(b).model_dump()
+        with pytest.raises(ValidationError) as exc:
+            GVectorResult.model_validate({**claim, "convention": "anything"})
+        assert exc.value.errors()[0]["loc"] == ("convention",)
 
     def test_forged_empty_payload_rejected(self) -> None:
-        b = em(
-            3,
-            (
-                (0, 1, 0),
-                (-1, 0, 1),
-                (0, -1, 0),
-            ),
-            (1, 1, 1),
-        )
-        with pytest.raises(ValidationError):
-            GVectorResult.model_validate(
-                {"exchange_matrix": b, "g_matrix": (), "convention": "anything"}
-            )
+        b = em(3, ((0, 1, 0), (-1, 0, 1), (0, -1, 0)), (1, 1, 1))
+        with pytest.raises(ValidationError) as exc:
+            GVectorResult.model_validate({"exchange_matrix": b, "g_matrix": ()})
+        assert exc.value.errors()[0]["loc"][0] == "g_matrix"
 
 
 class TestGVector:
@@ -358,7 +295,7 @@ class TestGVector:
     def test_initial_g_vectors(self) -> None:
         """Initial g-vectors should be the identity."""
         b = em(2, ((0, 1), (-1, 0)), (1, 1))
-        result = compute_g_vectors(GVectorRequest(exchange_matrix=b))
+        result = _run_g_vectors(GVectorRequest(exchange_matrix=b))
         assert result.g_matrix == ((1, 0), (0, 1))
 
     def test_3x3_g_vectors(self) -> None:
@@ -372,7 +309,7 @@ class TestGVector:
             ),
             (1, 1, 1),
         )
-        result = compute_g_vectors(GVectorRequest(exchange_matrix=b))
+        result = _run_g_vectors(GVectorRequest(exchange_matrix=b))
         assert result.g_matrix == ((1, 0, 0), (0, 1, 0), (0, 0, 1))
 
 
@@ -388,7 +325,7 @@ class TestCanonicalIntegers:
             ((0, n, 0), (-n, 0, n), (0, -n, 0)),
             (1, 1, 1),
         )
-        result = compute_seed_mutation(
+        result = _run_seed_mutation(
             SeedMutationRequest(exchange_matrix=b, mutation_index=1)
         )
         payload = result.model_dump(mode="json")
@@ -410,8 +347,6 @@ class TestCanonicalIntegers:
 
 def test_g_vector_claim_rechecks_serialized_exchange_matrix_law() -> None:
     import json
-
-    from jacobian.math.cluster_algebras.operations import g_vectors, verify_g_vectors
 
     valid = ExchangeMatrix(n=2, entries=((0, 1), (-1, 0)), symmetrizer=(1, 1))
     claim = g_vectors(valid)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from itertools import permutations
+from itertools import permutations, product
 
 import pytest
 
@@ -23,7 +23,6 @@ def _positions(
 ) -> dict[str, int]:
     """Find the global ranks of named operations without scanning later pages."""
 
-    assert target_operation_ids
     targets = set(target_operation_ids)
     catalog = Catalog.open()
     cursor: str | None = None
@@ -45,6 +44,7 @@ def _positions(
         offset += len(result.matches)
         if targets <= positions.keys() or result.next_cursor is None:
             break
+        assert result.next_cursor != cursor
         cursor = result.next_cursor
     return positions
 
@@ -73,62 +73,34 @@ def test_determinant_need_ranks_determinants_before_charpolys() -> None:
     )
 
 
-def test_precise_mode_finds_published_aperiodic_autocorrelation() -> None:
-    result = Catalog.open().match(
-        OperationMatchRequest(need="aperiodic autocorrelation")
-    )
-    assert (
-        result.matches[0].operation_id == "sequence.autocorrelation.aperiodic.compute"
-    )
-
-
-def test_precise_mode_ignores_incidental_query_words() -> None:
-    result = Catalog.open().match(
-        OperationMatchRequest(need="please calculate determinant")
-    )
-    assert result.matches
-    assert result.matches[0].operation_id == "matrix.determinant.compute"
-
-
-def test_precise_mode_finds_published_sunflower_construction() -> None:
-    result = Catalog.open().match(
-        OperationMatchRequest(need="complete sunflower family construction")
-    )
-    assert result.matches
-    assert result.matches[0].operation_id == "set_system.sunflower_family.construct"
-
-
-def test_declared_petal_query_finds_complete_sunflower_family() -> None:
-    result = Catalog.open().match(
-        OperationMatchRequest(need="complete sunflower hypergraph for r petals")
-    )
-    assert result.matches
-    assert result.matches[0].operation_id == "set_system.sunflower_family.construct"
-
-
 def test_r3_sunflower_is_not_a_second_catalog_operation() -> None:
     catalog = Catalog.open()
     assert catalog.operation("set_system.sunflower_triple_hypergraph.construct") is None
     assert catalog.operation("set_system.sunflower_family.construct") is not None
 
 
-def test_discovery_cursor_is_bound_to_search_mode() -> None:
+def test_discovery_cursor_is_bound_to_the_request() -> None:
     catalog = Catalog.open()
-    first = catalog.match(
-        OperationMatchRequest(
-            need="exact mathematical computation", search_mode="broad"
-        )
+    request = OperationMatchRequest(
+        need="matrix", namespace="matrix", limit=1, search_mode="broad"
     )
+    first = catalog.match(request)
     assert first.next_cursor is not None
-
-    with pytest.raises(OperationDiscoveryCursorError, match="cursor is not present"):
-        catalog.match(
-            OperationMatchRequest(
-                need="exact mathematical computation",
-                cursor=first.next_cursor,
-                search_mode="precise",
-            )
+    for changes in (
+        {"need": "MATRIX"},
+        {"namespace": None},
+        {"search_mode": "precise"},
+    ):
+        changed = request.model_copy(update=changes)
+        # The cursor's operation must still be present for a missing binding to matter.
+        assert (
+            first.matches[0]
+            in catalog.match(changed.model_copy(update={"limit": 20})).matches
         )
+        with pytest.raises(
+            OperationDiscoveryCursorError, match="cursor is not present"
+        ):
+            catalog.match(changed.model_copy(update={"cursor": first.next_cursor}))
 
 
 def test_smt_model_query_discovers_the_solver_operation() -> None:
@@ -203,20 +175,16 @@ def test_discovery_terms_use_a_conservative_inflection_table(
     assert discovery_terms(term) == frozenset({expected})
 
 
-def test_subset_sum_singular_and_plural_queries_rank_the_profile_first() -> None:
-    catalog = Catalog.open()
-    for query in (
-        "all subset sum and repeated representation of a finite integer set",
-        "all subset sums and repeated representations of a finite integer set",
-    ):
-        result = catalog.match(OperationMatchRequest(need=query, limit=20))
-        assert result.need == query
-        assert result.matches[0].operation_id == "additive.subset_sum.profile.compute"
-
-
 @pytest.mark.parametrize(
     ("queries", "expected_operation_id"),
     [
+        (
+            (
+                "all subset sum and repeated representation of a finite integer set",
+                "all subset sums and repeated representations of a finite integer set",
+            ),
+            "additive.subset_sum.profile.compute",
+        ),
         (
             (
                 "return the exact pairwise distance profile of rational points",
@@ -245,42 +213,13 @@ def test_inflected_catalog_queries_retain_the_same_top_result(
     expected_operation_id: str,
 ) -> None:
     catalog = Catalog.open()
-    results = tuple(
-        catalog.match(OperationMatchRequest(need=query, limit=10)) for query in queries
-    )
-
-    assert all(
-        result.matches[0].operation_id == expected_operation_id for result in results
-    )
-
-
-def test_protected_mathematical_queries_retain_their_top_catalog_matches() -> None:
-    catalog = Catalog.open()
-    expected_top_matches = {
-        "compute a canonical basis of an integer lattice": (
-            "lattice.canonical_basis.compute"
-        ),
-        "return the communicating classes of a finite Markov chain": (
-            "probability.markov_chain.communicating_classes.compute"
-        ),
-        "compose two truncated rational formal power series": (
-            "formal_series.rational.compose.compute"
-        ),
-        "check a supplied rational sum-of-squares decomposition certificate": (
-            "polynomial.sos.decomposition.check"
-        ),
-    }
-
-    for query, expected_operation_id in expected_top_matches.items():
-        result = catalog.match(OperationMatchRequest(need=query, limit=5))
-
+    for query in queries:
+        result = catalog.match(OperationMatchRequest(need=query, limit=10))
+        assert result.need == query
         assert result.matches[0].operation_id == expected_operation_id
 
 
-@pytest.mark.parametrize("limit", [1, 2, 3, 4])
-def test_discovery_pages_partition_the_normalized_namespace_in_stable_order(
-    limit: int,
-) -> None:
+def test_discovery_pages_partition_the_normalized_namespace_in_stable_order() -> None:
     ids = ("finite-field.a.inspect", "finite_field.b.inspect", "finite_field.z.inspect")
     operations = tuple(
         OperationDescriptor(
@@ -294,7 +233,7 @@ def test_discovery_pages_partition_the_normalized_namespace_in_stable_order(
     )
     for ordering in permutations(operations):
         index = OperationSearchIndex(ordering)
-        for namespace in ("finite-field", "FINITE_FIELD"):
+        for namespace, limit in product(("finite-field", "FINITE_FIELD"), (1, 2, 3, 4)):
             match_cursor = browse_cursor = None
             for start in range(0, len(ids), limit):
                 matched = index.match(
@@ -386,6 +325,40 @@ def test_plural_queries_preserve_their_semantic_catalog_routing() -> None:
 @pytest.mark.parametrize(
     ("need", "expected_operation_id"),
     (
+        ("aperiodic autocorrelation", "sequence.autocorrelation.aperiodic.compute"),
+        ("please calculate determinant", "matrix.determinant.compute"),
+        (
+            "complete sunflower family construction",
+            "set_system.sunflower_family.construct",
+        ),
+        (
+            "complete sunflower hypergraph for r petals",
+            "set_system.sunflower_family.construct",
+        ),
+        (
+            "compute a canonical basis of an integer lattice",
+            "lattice.canonical_basis.compute",
+        ),
+        (
+            "return the communicating classes of a finite Markov chain",
+            "probability.markov_chain.communicating_classes.compute",
+        ),
+        (
+            "compose two truncated rational formal power series",
+            "formal_series.rational.compose.compute",
+        ),
+        (
+            "check a supplied rational sum-of-squares decomposition certificate",
+            "polynomial.sos.decomposition.check",
+        ),
+        (
+            "decide whether this integer set is Sidon and return a collision",
+            "combinatorics.integer_set.sidon.decide",
+        ),
+        (
+            "partition supplied candidate integers by whether each extends this Sidon set and return collision obstructions",
+            "combinatorics.integer_set.sidon.extension_profile.compute",
+        ),
         (
             "decide whether an integer set is Sidon and return a repeated-difference collision witness",
             "combinatorics.integer_set.sidon.decide",
@@ -424,34 +397,9 @@ def test_complete_local_needs_retain_problem_specific_intent(
     need: str,
     expected_operation_id: str,
 ) -> None:
-    result = Catalog.open().match(OperationMatchRequest(need=need, limit=5))
+    result = Catalog.open().match(OperationMatchRequest(need=need))
 
     assert result.matches[0].operation_id == expected_operation_id
-
-
-def test_requested_sidon_coverage_distinguishes_decision_from_extension_profile() -> (
-    None
-):
-    catalog = Catalog.open()
-    decision = catalog.match(
-        OperationMatchRequest(
-            need="decide whether this integer set is Sidon and return a collision",
-            limit=5,
-        )
-    )
-    extension = catalog.match(
-        OperationMatchRequest(
-            need="partition supplied candidate integers by whether each extends this Sidon set and return collision obstructions",
-            limit=5,
-        )
-    )
-
-    assert decision.matches[0].operation_id == (
-        "combinatorics.integer_set.sidon.decide"
-    )
-    assert extension.matches[0].operation_id == (
-        "combinatorics.integer_set.sidon.extension_profile.compute"
-    )
 
 
 @pytest.mark.parametrize(

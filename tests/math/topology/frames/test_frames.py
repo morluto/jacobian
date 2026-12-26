@@ -502,25 +502,23 @@ def test_sic_profile_rejects_forged_structural_residuals() -> None:
 
 
 @pytest.mark.parametrize(
-    ("operation", "expected_code", "request_type"),
+    ("operation", "expected_code"),
     (
-        (_tight_equiangular_profile, "frames.vector_family_type", VectorFamily),
-        (_complex_frame_profile, "frames.request_type", ComplexFrameProfileRequest),
+        (_tight_equiangular_profile, "frames.vector_family_type"),
+        (_complex_frame_profile, "frames.request_type"),
         (
             _mutually_unbiased_bases,
             "frames.request_type",
-            MutuallyUnbiasedBasesRequest,
         ),
-        (_sic_profile, "frames.request_type", SicProfileRequest),
-        (_gram, "frames.vector_family_type", None),
-        (_coherence, "frames.vector_family_type", None),
-        (_frame_potential, "frames.vector_family_type", None),
+        (_sic_profile, "frames.request_type"),
+        (_gram, "frames.vector_family_type"),
+        (_coherence, "frames.vector_family_type"),
+        (_frame_potential, "frames.vector_family_type"),
     ),
 )
 def test_frame_operations_reject_untyped_native_requests(
     operation: object,
     expected_code: str,
-    request_type: type[object] | None,
 ) -> None:
     with pytest.raises(OperationDomainValidationError) as error:
         operation({})  # type: ignore[operator]

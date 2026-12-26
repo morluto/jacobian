@@ -239,22 +239,13 @@ def test_profile_budget_charges_only_the_single_producing_pass() -> None:
     assert result.entries[-1].multiplicity == 1
 
 
-@pytest.mark.parametrize(
-    ("prefix", "message"),
-    [
-        ("", "integer exceeds the decimal digit bound"),
-        ("-", "integer exceeds the decimal digit bound"),
-    ],
-)
-def test_profile_entry_sum_digit_bound_applies_to_either_sign(
-    prefix: str,
-    message: str,
-) -> None:
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_profile_entry_sum_digit_bound_applies_to_either_sign(sign: int) -> None:
+    bound = 10**MAX_SUBSET_SUM_SUM_DIGITS
+    accepted = sign * (bound - 1)
+    assert SubsetSumProfileEntry(sum=accepted, multiplicity=1).sum == accepted
     with pytest.raises(ValidationError) as exc_info:
-        SubsetSumProfileEntry(
-            sum=(-1 if prefix else 1) * (10 ** (MAX_SUBSET_SUM_SUM_DIGITS + 1) - 1),
-            multiplicity=1,
-        )
+        SubsetSumProfileEntry(sum=sign * bound, multiplicity=1)
     assert exc_info.value.errors()[0]["type"] == "exact_integer.digit_bound"
 
 

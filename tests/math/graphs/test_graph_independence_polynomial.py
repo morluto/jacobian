@@ -296,16 +296,15 @@ def test_result_rejects_a_polynomial_inconsistent_with_dense_coefficients() -> N
 
 
 @pytest.mark.parametrize(
-    ("field", "replacement", "message"),
+    ("field", "replacement"),
     [
-        ("independence_number", 1, "must equal the dense coefficient degree"),
-        ("independent_set_count", "7", "count must equal the dense coefficient sum"),
+        ("independence_number", 1),
+        ("independent_set_count", "7"),
     ],
 )
 def test_result_rejects_mutated_derived_values(
     field: str,
     replacement: object,
-    message: str,
 ) -> None:
     valid = _run_independence(
         TreeIndependencePolynomialRequest(graph=_path(4))

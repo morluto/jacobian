@@ -52,8 +52,8 @@ def test_left_zero_has_no_identity() -> None:
 def test_enumeration_z3() -> None:
     result = ideal_enumeration(_z3())
     assert result.ideals == (("0", "1", "2"),)
-    assert ("0",) in result.subsemigroups
-    assert ("0", "1", "2") in result.subsemigroups
+    assert len(result.subsemigroups) == 2
+    assert set(result.subsemigroups) == {("0",), ("0", "1", "2")}
 
 
 def test_enumeration_bound() -> None:

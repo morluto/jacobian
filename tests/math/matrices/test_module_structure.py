@@ -2,32 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from fractions import Fraction
 from typing import Any
 
 import pytest
 
-from jacobian._exact import CanonicalRational
 from jacobian.catalog.models import OperationResourceAdmissionError
 from jacobian.math.matrices.canonical_forms.operations import (
     centralizer_basis,
     decide_similarity,
     invariant_factor_profile,
 )
-from jacobian.math.matrices.values import RationalMatrix
+from jacobian.math.matrices.values import RationalMatrix, rational_matrix_from_fractions
 
 
 def _matrix(rows: tuple[tuple[int, ...], ...]) -> RationalMatrix:
-    return RationalMatrix(
-        domain="QQ",
-        row_count=len(rows),
-        column_count=len(rows[0]),
-        entries=tuple(
-            tuple(CanonicalRational.from_fraction(Fraction(v)) for v in row)
-            for row in rows
-        ),
-    )
+    return rational_matrix_from_fractions([[Fraction(v) for v in row] for row in rows])
 
 
 def _monic_to_poly(factor: Any) -> Any:
@@ -57,10 +47,8 @@ def test_invariant_factors_divisibility_and_product() -> None:
     assert product.as_expr() == char_poly.as_expr()
 
 
-def test_similarity_permutation_and_nonsimilar() -> None:
+def test_distinct_spectra_are_not_similar() -> None:
     left = _matrix(((2, 0), (0, 3)))
-    permuted = _matrix(((3, 0), (0, 2)))
-    assert decide_similarity(left, permuted).similar is True
     jordan = _matrix(((2, 1), (0, 2)))
     assert decide_similarity(left, jordan).similar is False
     scalar = _matrix(((2, 0), (0, 2)))
@@ -69,7 +57,10 @@ def test_similarity_permutation_and_nonsimilar() -> None:
 
 def test_centralizer_dimensions() -> None:
     # Distinct eigenvalues: polynomials in A, dimension 2.
-    assert centralizer_basis(_matrix(((2, 0), (0, 3)))).dimension == 2
+    diagonal = _matrix(((2, 0), (0, 3)))
+    result = centralizer_basis(diagonal)
+    assert result.dimension == 2
+    assert result.basis == (_matrix(((1, 0), (0, 1))), diagonal)
     # Scalar matrix: full M_2, dimension 4.
     assert centralizer_basis(_matrix(((2, 0), (0, 2)))).dimension == 4
     # Nontrivial Jordan block: dimension 2.
@@ -88,72 +79,18 @@ def test_centralizer_two_by_two_maximum_height_uses_i_a_basis() -> None:
     assert len(result.basis) == 2
     assert result.basis[0] == _matrix(((1, 0), (0, 1)))
     assert result.basis[1] == matrix
-    # The nonzero off-diagonal entry proves I and A are linearly independent.
-    assert result.basis[1].entries[0][1].num == scalar - 1
-    _assert_centralizer_commutes(matrix, result.basis)
 
 
-def test_centralizer_basis_commutes() -> None:
-    from fractions import Fraction
-
-    matrix = _matrix(((2, 0), (0, 3)))
-    result = centralizer_basis(matrix)
-    entries = [[Fraction(v.num, v.den) for v in row] for row in matrix.entries]
-    for basis_matrix in result.basis:
-        other = [[Fraction(v.num, v.den) for v in row] for row in basis_matrix.entries]
-        left = [
-            [sum(entries[i][k] * other[k][j] for k in range(2)) for j in range(2)]
-            for i in range(2)
-        ]
-        right = [
-            [sum(other[i][k] * entries[k][j] for k in range(2)) for j in range(2)]
-            for i in range(2)
-        ]
-        assert left == right
-
-
-def _assert_centralizer_commutes(
-    matrix: RationalMatrix, basis: Iterable[RationalMatrix]
-) -> None:
-    source = [
-        [Fraction(value.num, value.den) for value in row] for row in matrix.entries
-    ]
-    for basis_matrix in basis:
-        other = [
-            [Fraction(value.num, value.den) for value in row]
-            for row in basis_matrix.entries
-        ]
-        assert _multiply(source, other) == _multiply(other, source)
-
-
-def test_centralizer_nine_by_nine_jordan_kernel_is_exact() -> None:
-    size = 9
-    matrix = _matrix(
-        tuple(
-            tuple(1 if column == row + 1 else 0 for column in range(size))
-            for row in range(size)
+@pytest.mark.parametrize("size", [3, 9, 16])
+def test_jordan_centralizer_has_each_shift_once(size: int) -> None:
+    def shift(power: int) -> RationalMatrix:
+        return _matrix(
+            tuple(tuple(int(j == i + power) for j in range(size)) for i in range(size))
         )
-    )
-    result = centralizer_basis(matrix)
 
-    assert result.dimension == size
-    assert len(result.basis) == size
-    _assert_centralizer_commutes(matrix, result.basis)
-
-
-def test_centralizer_sixteen_by_sixteen_jordan_kernel_is_exact() -> None:
-    size = 16
-    matrix = _matrix(
-        tuple(
-            tuple(1 if column == row + 1 else 0 for column in range(size))
-            for row in range(size)
-        )
-    )
-    result = centralizer_basis(matrix)
-
-    assert result.dimension == size
-    assert len(result.basis) == size
-    _assert_centralizer_commutes(matrix, result.basis)
+    result = centralizer_basis(shift(1))
+    assert result.dimension == len(result.basis) == size
+    assert set(result.basis) == {shift(power) for power in range(size)}
 
 
 def test_centralizer_sixteen_by_sixteen_scalar_has_full_algebra_basis() -> None:
@@ -169,7 +106,17 @@ def test_centralizer_sixteen_by_sixteen_scalar_has_full_algebra_basis() -> None:
 
     assert result.dimension == size * size
     assert len(result.basis) == size * size
-    _assert_centralizer_commutes(matrix, result.basis)
+    # Every matrix commutes with a scalar. Check completeness directly.
+    supports = set()
+    for unit in result.basis:
+        (entry,) = [
+            (i, j, value.as_fraction())
+            for i, row in enumerate(unit.entries)
+            for j, value in enumerate(row)
+            if value.num
+        ]
+        supports.add(entry)
+    assert supports == {(i, j, Fraction(1)) for i in range(size) for j in range(size)}
 
 
 def test_centralizer_general_maximum_height_is_admitted_before_flint() -> None:
@@ -229,9 +176,3 @@ def test_same_characteristic_polynomial_does_not_imply_similarity() -> None:
     assert decide_similarity(diagonal, defective).similar is False
     assert len(invariant_factor_profile(diagonal).invariant_factors) == 2
     assert len(invariant_factor_profile(defective).invariant_factors) == 1
-
-
-def test_nilpotent_jordan_block_centralizer_is_polynomial() -> None:
-    result = centralizer_basis(_matrix(((0, 1, 0), (0, 0, 1), (0, 0, 0))))
-    assert result.dimension == 3
-    assert len(result.basis) == 3

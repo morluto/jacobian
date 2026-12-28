@@ -65,7 +65,7 @@ jobs:
       - run: make docs-linkcheck
       - run: make npm-test
       - run: make build
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/
@@ -151,7 +151,7 @@ jobs:
           .github/scripts/manage-test-timings prepare \
             --suite math \
             --output .ci/math-test-durations.json
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.math_shard_count == '4'
         with:
           name: math-test-durations-input
@@ -226,7 +226,7 @@ jobs:
             --output .ci/math-test-durations.json \
             --source-sha "${{ github.sha }}" \
             --python-version 3.12
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: math-test-durations
           path: .ci/math-test-durations.json
@@ -483,7 +483,7 @@ jobs:
             cat coverage-report.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-3.12
           path: coverage.xml

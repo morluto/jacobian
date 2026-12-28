@@ -103,7 +103,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload benchmark plan
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-plan
           path: ${{ runner.temp }}/jacobian-benchmark-plan/plan.json
@@ -118,7 +118,7 @@ jobs:
             --output .ci/benchmark-test-durations.json
       - name: Upload benchmark pytest timing hint
         if: steps.plan.outputs.run-benchmark-host-validation == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-test-durations-input
           path: .ci/benchmark-test-durations.json
@@ -208,7 +208,7 @@ jobs:
             --total-workers 8 --max-parallel 4 --store-durations
       - name: Upload host timing receipt
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-host-timing-${{ matrix.name }}
           path: ${{ runner.temp }}/benchmark-host-timing/**/pytest-receipt.json
@@ -216,7 +216,7 @@ jobs:
           retention-days: 90
       - name: Upload benchmark shard durations
         if: matrix.splits > 0 && !cancelled()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:
           name: benchmark-duration-shard-${{ matrix.group }}
@@ -278,7 +278,7 @@ jobs:
         run: make harbor-oracle-task DATASET="$DATASET" TASKS="$TASKS"
       - name: Upload Oracle evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-oracle-${{ matrix.dataset }}-${{ matrix.shard }}
           path: |
@@ -430,7 +430,7 @@ jobs:
             --python-version "3.12"
           echo "complete=true" >> "$GITHUB_OUTPUT"
       - name: Upload timing evidence
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-timings-${{ github.sha }}
           path: |
@@ -440,7 +440,7 @@ jobs:
           retention-days: 90
       - name: Publish benchmark pytest timing hint
         if: steps.benchmark-durations.outputs.complete == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-test-durations
           path: .ci/benchmark-test-durations.json

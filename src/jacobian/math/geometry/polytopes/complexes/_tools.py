@@ -248,6 +248,14 @@ def _run_smoothness(request: PiecewiseSmoothnessRequest) -> PiecewiseSmoothnessR
     return piecewise_polynomial_smoothness(request)
 
 
+def _run_continuity_profile(
+    request: PiecewiseContinuityProfileRequest,
+) -> PiecewiseContinuityProfileResult:
+    return piecewise_polynomial_continuity_profile(
+        request.complex, request.pieces, request.max_smoothness
+    )
+
+
 def _run_spline(request: Any) -> Any:
     return spline_space(request.complex, request.degree, request.smoothness)
 
@@ -836,7 +844,7 @@ TOOLS: tuple[MathTool[Any, Any], ...] = (
         description="On a pure rational complex, return the shared-face restriction ledger and the bounded C^r order on each interior facet, together with the minimum facet order.",
         request_type=PiecewiseContinuityProfileRequest,
         result_type=PiecewiseContinuityProfileResult,
-        run=piecewise_polynomial_continuity_profile,
+        run=_run_continuity_profile,
         tags=("geometry", "piecewise-polynomial", "continuity", "exact-rational"),
         discovery_terms=("piecewise polynomial continuity", "facet smoothness"),
         examples=(

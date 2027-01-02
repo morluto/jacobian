@@ -30,7 +30,6 @@ from jacobian.math.geometry.polytopes.complexes._models import (
     GlobalPolynomialProfileResult,
     PieceAssignment,
     PieceCompatibilityRow,
-    PiecewiseContinuityProfileRequest,
     PiecewiseContinuityProfileResult,
     PiecewiseEvaluationResult,
     PiecewiseFacetSmoothness,
@@ -129,7 +128,23 @@ def _point_values(face: Any) -> tuple[Fraction, ...]:
     return tuple(c.as_fraction() for c in face.coordinates)
 
 
-def _admit_complex(  # noqa: C901
+def _admit_complex_carrier(
+    value: object,
+) -> PolytopalComplexClosureResult:
+    """Validate canonical carrier shape of a polytopal complex before reading fields."""
+    if not isinstance(value, PolytopalComplexClosureResult):
+        _reject("complex_type", "expected a canonical polytopal complex")
+    try:
+        payload = value.model_dump(mode="python", warnings=False)
+        canonical = PolytopalComplexClosureResult.model_validate(payload)
+    except Exception:
+        _reject("complex_malformed", "polytopal complex carriers are malformed")
+    if canonical.model_dump(mode="python", warnings=False) != payload:
+        _reject("complex_malformed", "polytopal complex must be canonical")
+    return canonical
+
+
+def _admit_complex(
     value: PolytopalComplexClosureResult,
 ) -> PolytopalComplexClosureResult:
     """Re-establish the complete closure relation at consumer boundaries.
@@ -141,15 +156,8 @@ def _admit_complex(  # noqa: C901
     claims without trusting any derived field.
     """
 
-    if not isinstance(value, PolytopalComplexClosureResult):
-        _reject("complex_type", "expected a canonical polytopal complex")
-    try:
-        payload = value.model_dump(mode="python")
-        canonical = PolytopalComplexClosureResult.model_validate(payload)
-    except Exception:
-        _reject("complex_malformed", "polytopal complex carriers are malformed")
-    if canonical.model_dump(mode="python") != payload:
-        _reject("complex_malformed", "polytopal complex must be canonical")
+    canonical = _admit_complex_carrier(value)
+    payload = canonical.model_dump(mode="python", warnings=False)
     try:
         source_count = len(canonical.source_cell_map)
         if source_count > 64:
@@ -459,10 +467,12 @@ def piecewise_polynomial_from_maximal_pieces(
         symbols = ()
         polynomials = {}
     for face in compatibility_faces:
+        request_checkpoint("during piecewise polynomial shared-face reduction")
         supports = tuple(sorted(face.maximal_cell_ids))
         ideal = _affine_ideal(face, symbols)
         basis = sp.groebner(ideal, *symbols, domain=sp.QQ)
         for first, second in combinations(supports, 2):
+            request_checkpoint("during piecewise polynomial shared-face pair reduction")
             difference = polynomials[first] - polynomials[second]
             remainder = basis.reduce(difference.as_expr())[1]
             reduced = _from_poly(
@@ -1281,26 +1291,35 @@ def piecewise_polynomial_smoothness(
 
 
 def piecewise_polynomial_continuity_profile(
-    request: PiecewiseContinuityProfileRequest,
+    complex_value: PolytopalComplexClosureResult,
+    pieces: tuple[PieceAssignment, ...],
+    max_smoothness: int,
 ) -> PiecewiseContinuityProfileResult:
     """Compute shared-face restrictions and facet orders from maximal-cell pieces."""
-    request = _admit_request(
-        request,
-        PiecewiseContinuityProfileRequest,
-        "continuity_request",
-        "expected a canonical continuity profile request",
-    )
-    _require_pure_complex(request.complex)
-    function = piecewise_polynomial_from_maximal_pieces(request.complex, request.pieces)
-    facets = _facet_smoothness(function, request.max_smoothness)
+    request_checkpoint("before continuity profile admission")
+    if type(max_smoothness) is not int:
+        _reject(
+            "continuity_max_smoothness_type",
+            "max_smoothness must be an exact integer",
+        )
+    if max_smoothness < 0 or max_smoothness > 4:
+        _reject(
+            "continuity_max_smoothness_range",
+            "max_smoothness must be in [0, 4]",
+        )
+    complex_value = _admit_complex_carrier(complex_value)
+    _require_pure_complex(complex_value)
+    request_checkpoint("before continuity profile compatibility reduction")
+    function = piecewise_polynomial_from_maximal_pieces(complex_value, pieces)
+    request_checkpoint("before continuity profile facet smoothness")
+    facets = _facet_smoothness(function, max_smoothness)
+    request_checkpoint("before continuity profile result construction")
     return PiecewiseContinuityProfileResult(
         complex=function.complex,
         function=function,
-        max_smoothness=request.max_smoothness,
+        max_smoothness=max_smoothness,
         facets=facets,
-        smoothness=min(
-            (row.smoothness for row in facets), default=request.max_smoothness
-        ),
+        smoothness=min((row.smoothness for row in facets), default=max_smoothness),
     )
 
 
@@ -1334,11 +1353,13 @@ def _facet_smoothness(
     symbols = _poly_symbols(next(iter(cells.values())))
     rows: list[PiecewiseFacetSmoothness] = []
     for face in facets:
+        request_checkpoint("during facet smoothness profile")
         first, second = face.maximal_cell_ids
         difference = _to_poly(cells[first], symbols) - _to_poly(cells[second], symbols)
         defining_form = _linear_form(face, symbols)
         order_found = -1
         for order in range(max_smoothness + 1):
+            request_checkpoint("during facet smoothness divisibility check")
             _, remainder = sp.div(difference, defining_form ** (order + 1))
             if not remainder.is_zero:
                 break

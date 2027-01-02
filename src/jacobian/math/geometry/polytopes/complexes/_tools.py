@@ -6,6 +6,8 @@ from jacobian.catalog.models import MathTool, OperationExample
 from jacobian.math.geometry.polytopes.complexes._models import (
     CommonRefinementRequest,
     CommonRefinementResult,
+    PiecewiseContinuityProfileRequest,
+    PiecewiseContinuityProfileResult,
     PiecewiseEvaluationRequest,
     PiecewiseEvaluationResult,
     PiecewisePolynomialAdditionRequest,
@@ -32,6 +34,7 @@ from jacobian.math.geometry.polytopes.complexes._models import (
 )
 from jacobian.math.geometry.polytopes.complexes.operations import (
     piecewise_polynomial_add,
+    piecewise_polynomial_continuity_profile,
     piecewise_polynomial_evaluate,
     piecewise_polynomial_from_maximal_pieces,
     piecewise_polynomial_multiply,
@@ -103,6 +106,104 @@ _COMPLEX: dict[str, Any] = {
     "pairwise_intersections": [],
     "source_cell_map": [{"source_index": 0, "cell_id": "M0"}],
     "f_vector": [1, 2, 1],
+    "euler_characteristic": 1,
+    "reduced_euler_characteristic": 0,
+    "component_count": 1,
+    "empty_face_admitted": True,
+}
+_TWO_SEGMENTS = {
+    "space": {"axes": ["x"]},
+    "dimension": 1,
+    "faces": [
+        {
+            "face_id": "f0",
+            "dimension": -1,
+            "vertices": [],
+            "maximal_cell_ids": ["M0", "M1"],
+        },
+        {
+            "face_id": "f1",
+            "dimension": 0,
+            "vertices": [{"coordinates": [{"num": "0", "den": "1"}]}],
+            "maximal_cell_ids": ["M0"],
+        },
+        {
+            "face_id": "f2",
+            "dimension": 0,
+            "vertices": [{"coordinates": [{"num": "1", "den": "1"}]}],
+            "maximal_cell_ids": ["M0", "M1"],
+        },
+        {
+            "face_id": "f3",
+            "dimension": 0,
+            "vertices": [{"coordinates": [{"num": "2", "den": "1"}]}],
+            "maximal_cell_ids": ["M1"],
+        },
+        {
+            "face_id": "f4",
+            "dimension": 1,
+            "vertices": [
+                {"coordinates": [{"num": "0", "den": "1"}]},
+                {"coordinates": [{"num": "1", "den": "1"}]},
+            ],
+            "maximal_cell_ids": ["M0"],
+        },
+        {
+            "face_id": "f5",
+            "dimension": 1,
+            "vertices": [
+                {"coordinates": [{"num": "1", "den": "1"}]},
+                {"coordinates": [{"num": "2", "den": "1"}]},
+            ],
+            "maximal_cell_ids": ["M1"],
+        },
+    ],
+    "maximal_cells": [
+        {
+            "cell_id": "M0",
+            "source_indices": [0],
+            "dimension": 1,
+            "vertices": [
+                {"coordinates": [{"num": "0", "den": "1"}]},
+                {"coordinates": [{"num": "1", "den": "1"}]},
+            ],
+            "facet_face_ids": ["f1", "f2"],
+        },
+        {
+            "cell_id": "M1",
+            "source_indices": [1],
+            "dimension": 1,
+            "vertices": [
+                {"coordinates": [{"num": "1", "den": "1"}]},
+                {"coordinates": [{"num": "2", "den": "1"}]},
+            ],
+            "facet_face_ids": ["f2", "f3"],
+        },
+    ],
+    "cover_relations": [
+        {"lower_face_id": "f0", "upper_face_id": "f1"},
+        {"lower_face_id": "f0", "upper_face_id": "f2"},
+        {"lower_face_id": "f0", "upper_face_id": "f3"},
+        {"lower_face_id": "f1", "upper_face_id": "f4"},
+        {"lower_face_id": "f2", "upper_face_id": "f4"},
+        {"lower_face_id": "f2", "upper_face_id": "f5"},
+        {"lower_face_id": "f3", "upper_face_id": "f5"},
+    ],
+    "pairwise_intersections": [
+        {
+            "first_cell_id": "M0",
+            "second_cell_id": "M1",
+            "first_source_index": 0,
+            "second_source_index": 1,
+            "status": "face",
+            "intersection_face_id": "f2",
+        }
+    ],
+    "source_cell_map": [
+        {"source_index": 0, "cell_id": "M0"},
+        {"source_index": 1, "cell_id": "M1"},
+    ],
+    "f_vector": [1, 3, 2],
     "euler_characteristic": 1,
     "reduced_euler_characteristic": 0,
     "component_count": 1,
@@ -725,6 +826,30 @@ TOOLS: tuple[MathTool[Any, Any], ...] = (
                     "smoothness": 0,
                     "basis_coefficients": [{"num": "3", "den": "1"}],
                     "point": {"coordinates": [{"num": "1", "den": "2"}]},
+                },
+            ),
+        ),
+    ),
+    MathTool(
+        operation_id="piecewise_polynomial.continuity_profile.compute",
+        title="Compute facet continuity from maximal-cell polynomial pieces",
+        description="On a pure rational complex, return the shared-face restriction ledger and the bounded C^r order on each interior facet, together with the minimum facet order.",
+        request_type=PiecewiseContinuityProfileRequest,
+        result_type=PiecewiseContinuityProfileResult,
+        run=piecewise_polynomial_continuity_profile,
+        tags=("geometry", "piecewise-polynomial", "continuity", "exact-rational"),
+        discovery_terms=("piecewise polynomial continuity", "facet smoothness"),
+        examples=(
+            OperationExample(
+                name="equal_constants_on_two_segments",
+                description="Equal constants agree through order four at the shared endpoint.",
+                input={
+                    "complex": _TWO_SEGMENTS,
+                    "pieces": [
+                        {"cell_id": "M0", "polynomial": _POLY},
+                        {"cell_id": "M1", "polynomial": _POLY},
+                    ],
+                    "max_smoothness": 4,
                 },
             ),
         ),

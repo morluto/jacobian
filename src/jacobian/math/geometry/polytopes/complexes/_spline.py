@@ -30,6 +30,8 @@ from jacobian.math.geometry.polytopes.complexes._models import (
     GlobalPolynomialProfileResult,
     PieceAssignment,
     PieceCompatibilityRow,
+    PiecewiseContinuityProfileRequest,
+    PiecewiseContinuityProfileResult,
     PiecewiseEvaluationResult,
     PiecewiseFacetSmoothness,
     PiecewisePolynomialAdditionRequest,
@@ -1263,14 +1265,57 @@ def piecewise_polynomial_smoothness(
             "smoothness_request", "request fields must satisfy the smoothness schema"
         )
     function = request.function
-    complex_value = _admit_pieces(function.complex, function.pieces)
+    _require_pure_complex(function.complex)
+    function = piecewise_polynomial_from_maximal_pieces(
+        function.complex, function.pieces
+    )
+    facets = _facet_smoothness(function, request.max_smoothness)
+    return PiecewiseSmoothnessResult(
+        function=function,
+        max_smoothness=request.max_smoothness,
+        facets=facets,
+        smoothness=min(
+            (row.smoothness for row in facets), default=request.max_smoothness
+        ),
+    )
+
+
+def piecewise_polynomial_continuity_profile(
+    request: PiecewiseContinuityProfileRequest,
+) -> PiecewiseContinuityProfileResult:
+    """Compute shared-face restrictions and facet orders from maximal-cell pieces."""
+    request = _admit_request(
+        request,
+        PiecewiseContinuityProfileRequest,
+        "continuity_request",
+        "expected a canonical continuity profile request",
+    )
+    _require_pure_complex(request.complex)
+    function = piecewise_polynomial_from_maximal_pieces(request.complex, request.pieces)
+    facets = _facet_smoothness(function, request.max_smoothness)
+    return PiecewiseContinuityProfileResult(
+        complex=function.complex,
+        function=function,
+        max_smoothness=request.max_smoothness,
+        facets=facets,
+        smoothness=min(
+            (row.smoothness for row in facets), default=request.max_smoothness
+        ),
+    )
+
+
+def _require_pure_complex(complex_value: PolytopalComplexClosureResult) -> None:
     if any(
         cell.dimension != complex_value.dimension
         for cell in complex_value.maximal_cells
     ):
         _reject("smoothness_purity", "facet smoothness profiles require a pure complex")
-    # Recompute the supplied continuity claim from its exact cell pieces.
-    function = piecewise_polynomial_from_maximal_pieces(complex_value, function.pieces)
+
+
+def _facet_smoothness(
+    function: PiecewisePolynomialResult, max_smoothness: int
+) -> tuple[PiecewiseFacetSmoothness, ...]:
+    complex_value = function.complex
     cells = {row.cell_id: row.polynomial for row in function.pieces}
     dimension = complex_value.dimension
     facets = tuple(
@@ -1279,9 +1324,7 @@ def piecewise_polynomial_smoothness(
         if face.dimension == dimension - 1 and len(face.maximal_cell_ids) == 2
     )
     term_count = max((len(poly.polynomial.terms) for poly in cells.values()), default=1)
-    work = (
-        len(facets) * term_count * (dimension + 1) ** 3 * (request.max_smoothness + 1)
-    )
+    work = len(facets) * term_count * (dimension + 1) ** 3 * (max_smoothness + 1)
     if work > MAX_PIECE_COMPATIBILITY_WORK:
         raise OperationResourceAdmissionError(
             location=("function",),
@@ -1295,7 +1338,7 @@ def piecewise_polynomial_smoothness(
         difference = _to_poly(cells[first], symbols) - _to_poly(cells[second], symbols)
         defining_form = _linear_form(face, symbols)
         order_found = -1
-        for order in range(request.max_smoothness + 1):
+        for order in range(max_smoothness + 1):
             _, remainder = sp.div(difference, defining_form ** (order + 1))
             if not remainder.is_zero:
                 break
@@ -1308,13 +1351,7 @@ def piecewise_polynomial_smoothness(
                 smoothness=order_found,
             )
         )
-    global_order = min((row.smoothness for row in rows), default=request.max_smoothness)
-    return PiecewiseSmoothnessResult(
-        function=function,
-        max_smoothness=request.max_smoothness,
-        facets=tuple(rows),
-        smoothness=global_order,
-    )
+    return tuple(rows)
 
 
 MAX_SPLINE_CONSTRAINT_CELLS = 1_048_576

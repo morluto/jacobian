@@ -72,6 +72,7 @@ from jacobian.math.geometry.polytopes.complexes._models import (
 )
 from jacobian.math.geometry.polytopes.complexes._spline import (
     piecewise_polynomial_add,
+    piecewise_polynomial_continuity_profile,
     piecewise_polynomial_evaluate,
     piecewise_polynomial_from_maximal_pieces,
     piecewise_polynomial_global_profile,
@@ -89,6 +90,7 @@ from jacobian.math.geometry.polytopes.values import Vertex
 
 __all__ = [
     "piecewise_polynomial_add",
+    "piecewise_polynomial_continuity_profile",
     "piecewise_polynomial_evaluate",
     "piecewise_polynomial_from_maximal_pieces",
     "piecewise_polynomial_global_profile",

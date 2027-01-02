@@ -428,6 +428,12 @@ class PiecewiseEvaluationResult(StrictModel):
         return self
 
 
+class PiecewiseContinuityProfileRequest(PiecewisePolynomialRequest):
+    """Profile the assigned maximal-cell polynomials through the requested order."""
+
+    max_smoothness: int = Field(ge=0, le=4)
+
+
 class PiecewiseSmoothnessRequest(StrictModel):
     """Profile exact C^r continuity across the interior facets of a piecewise polynomial."""
 
@@ -456,6 +462,37 @@ class PiecewiseSmoothnessResult(StrictModel):
             raise _validation_error(
                 "smoothness_profile",
                 "global smoothness must be the minimum facet smoothness",
+            )
+        return self
+
+
+class PiecewiseContinuityProfileResult(PiecewiseSmoothnessResult):
+    complex: PolytopalComplexClosureResult
+
+    @model_validator(mode="after")
+    def require_complex_facets(self) -> Self:
+        if self.complex != self.function.complex or any(
+            cell.dimension != self.complex.dimension
+            for cell in self.complex.maximal_cells
+        ):
+            raise _validation_error(
+                "continuity_complex", "profile requires the function's pure complex"
+            )
+        expected = tuple(
+            (face.face_id, *face.maximal_cell_ids)
+            for face in self.complex.faces
+            if face.dimension == self.complex.dimension - 1
+            and len(face.maximal_cell_ids) == 2
+        )
+        actual = tuple(
+            (row.face_id, row.first_cell_id, row.second_cell_id) for row in self.facets
+        )
+        if actual != expected or any(
+            row.smoothness > self.max_smoothness for row in self.facets
+        ):
+            raise _validation_error(
+                "continuity_facets",
+                "profile requires the ordered interior facets and bounded orders",
             )
         return self
 
@@ -974,6 +1011,8 @@ __all__ = [
     "PairwiseIntersectionRecord",
     "PieceAssignment",
     "PieceCompatibilityRow",
+    "PiecewiseContinuityProfileRequest",
+    "PiecewiseContinuityProfileResult",
     "PiecewiseEvaluationRequest",
     "PiecewiseEvaluationResult",
     "PiecewiseFacetSmoothness",

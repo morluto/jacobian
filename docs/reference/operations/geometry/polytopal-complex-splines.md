@@ -16,6 +16,16 @@ minimum over interior facets, or the requested maximum when there are no such
 facets. This reports continuity across codimension-one interfaces; it does not
 claim geometric (`G^r`) continuity under reparameterization.
 
+`piecewise_polynomial.continuity_profile.compute` takes a pure face-closed
+`complex`, one rational polynomial in its coordinate axes per maximal cell
+in `pieces`, and a `max_smoothness` from 0 through 4. The result binds the
+same complex to the reconstructed `function`. Its `function.compatibility`
+records the reduced difference on each nonempty shared face for each incident
+cell pair. The `facets` and `smoothness` fields use the facet orders and
+minimum convention above. On adjacent intervals with pieces zero and
+`(x-1)^2` meeting at 1, the shared-face difference vanishes and the facet
+order is 1 when tested through order 4.
+
 The divisibility criterion is standard for multivariate polynomial splines on
 face-to-face partitions; see the [AlgebraicSplines package documentation](https://www.macaulay2.com/doc/Macaulay2/share/doc/Macaulay2/AlgebraicSplines/html/index.html)
 and the discussion of the classical analytic approach in this
